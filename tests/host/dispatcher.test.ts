@@ -39,6 +39,7 @@ import {
 } from "../../src/domain/repository-placement";
 import {
   type Lane,
+  type LaunchedWork,
   laneOf,
   type Run,
   type RunRequest,
@@ -1044,7 +1045,10 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
     "issues are considered by number, oldest first, after the repository's epics",
     async () => {
       await issues({ number: 9 }, { number: 7 });
-      const summary = await invoke();
+      const chosen = backend();
+      const tick = await dispatcher({ select: chosen.select });
+      if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
+      const summary = tick.summary;
       expect(summary.considered).toEqual([
         { repository: "product", epic: 101 },
         { repository: "product", issue: 7 },
@@ -1058,6 +1062,42 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
         { repository: "product", issue: 9, reason: "issue lane full" },
       ]);
       expect(summary.running_after).toEqual({ epic: 1, issue: 1 });
+      // Each of its own kind, so in its own lane, on that kind's branch, with its invocation.
+      const run = { checkout: files.checkout, base: "origin/main" };
+      const agent = { provider: "codex", model: "configured-model", mode: "default" };
+      const epic: RunRequest = {
+        ...run,
+        launch: { kind: "epic", repository: "product", workItem: 101, attempt: "20261109T070503Z" },
+        branch: "dispatch/epic-101-20261109T070503Z",
+        invocation: invocation(),
+        agent,
+      };
+      const issue: RunRequest = {
+        ...run,
+        launch: { ...ISSUE_7, attempt: "20261109T070503Z" },
+        branch: "dispatch/issue-7-20261109T070503Z",
+        invocation: issueInvocation(7),
+        agent,
+      };
+      expect(chosen.calls).toEqual([
+        { method: "runs", lane: "epic" },
+        { method: "runs", lane: "issue" },
+        { method: "runs", work: { kind: "epic", repository: "product", workItem: 101 } },
+        { method: "startRun", request: epic },
+        { method: "runs", work: ISSUE_7 },
+        { method: "startRun", request: issue },
+      ]);
+      // Each gets its own pickup comment, on its own number.
+      const comment = (n: number, work: LaunchedWork) => ({
+        args: ["issue", "comment", `${n}`, "--repo", "acme/product", "--body-file", "-"],
+        marker: "the caller's",
+        stdin: pickupComment(pickup({ work })),
+        launched: true,
+      });
+      expect(await posted()).toEqual([
+        comment(101, { kind: "epic", repository: "product", workItem: 101 }),
+        comment(7, ISSUE_7),
+      ]);
     },
     SLOW,
   );
