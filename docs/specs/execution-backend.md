@@ -357,6 +357,7 @@ outside the allow-list that names:
 | Paseo's unit | `paseo.service` |
 | Paseo's package | `@getpaseo` |
 | Paseo's auth wrapper | `paseo-auth.sh` |
+| Paseo's labels | a launch-identity label with its value: `factory-dispatch`, `factory-repository`, `factory-epic`, `factory-issue`, `factory-lane` or `factory-dispatched-at` followed by `=` (`factory-epic=101`, `"factory-lane=" + lane`); or any of them but `factory-dispatch` quoted as a name alone (`"factory-epic"`), since `factory-dispatch` alone is the schedule's and the Python dispatcher's name |
 
 The word "Paseo" in prose, and the backend's name `paseo` in the registration
 record (`["paseo"]`, `repositoryRegistration("paseo", [])`), are not behavior.
@@ -374,7 +375,7 @@ fails the check unless it is another such adapter or asset.
 
 | Entry | Names | Why it stays |
 | --- | --- | --- |
-| `src/host/paseo-backend.ts` | the CLI and its handles, the auth wrapper, the unit, the package, the environment a launch drops (`PASEO_AGENT_ID`, `PASEO_WORKSPACE_ID`), a path (the Python dispatcher's lock, `RETIRED_DISPATCH_LOCK`, until no worker runs a release from before #142) | stays: the `ExecutionBackend` adapter |
+| `src/host/paseo-backend.ts` | the CLI and its handles, the auth wrapper, the unit, the package, the launch identity's labels, the environment a launch drops (`PASEO_AGENT_ID`, `PASEO_WORKSPACE_ID`), a path (the Python dispatcher's lock, `RETIRED_DISPATCH_LOCK`, until no worker runs a release from before #142) | stays: the `ExecutionBackend` adapter |
 | `src/host/paseo-trigger.ts` | the environment (`PASEO_HOME`, `FACTORY_PASEO_BIN`), the auth wrapper | stays: the `DispatchTrigger` adapter |
 | `src/infrastructure/paseo-control-plane.ts` | the port, by `PASEO_PORT` | stays: the operator-side `ControlPlane` adapter |
 | `assets/steps/control-plane/**` | everything: install, config, auth wrapper, unit, pin, and their tests | stays: the backend's shipped assets |

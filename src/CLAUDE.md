@@ -20,7 +20,7 @@ Dependencies point inward: `domain <- application <- infrastructure, cli`, and
 
 - Define a port in `application/` only when a use case calls it. No speculative ports.
 - Only the files on the execution-backend boundary's allow-list name Paseo's behavior: its
-  CLI, paths, environment, port, unit, package or auth wrapper
+  CLI, paths, environment, port, unit, package, auth wrapper or labels
   (`docs/specs/execution-backend.md` §The boundary, `tests/execution-backend-boundary.test.ts`).
   In `src/` those are the three Paseo adapters, `host/paseo-backend.ts`, `host/paseo-trigger.ts`
   and `infrastructure/paseo-control-plane.ts`. New code reaches the execution backend through
