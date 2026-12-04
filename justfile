@@ -40,6 +40,22 @@ coverage:
 repository-skills:
     ./scripts/repository-skills.sh
 
+# TODO(re-evaluate when .ffflow/audit.yaml registers a CLAUDE.md or .dependency-cruiser.cjs exists): run check-docs and check-architecture in check-all and CI
+
+# Fail if a registered CLAUDE.md's scope drifted past 5 commits or 30 days since its stamp
+check-docs:
+    python3 .ffflow/bin/doc_staleness.py --max-commits 5 --max-days 30
+
+# Check layer rules with dependency-cruiser; no-op when no rules file exists
+check-architecture:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f .dependency-cruiser.cjs ]; then
+        ./node_modules/.bin/depcruise src --config .dependency-cruiser.cjs
+    else
+        echo "check-architecture: no layer rules configured"
+    fi
+
 # Build the fffactory executable for this host, or for the named targets (darwin-arm64, linux-x64)
 build *targets:
     bun scripts/build.ts {{targets}}
