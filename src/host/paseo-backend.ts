@@ -17,7 +17,15 @@ import {
   type CheckoutRegistration,
   repositoryRegistration,
 } from "../domain/repository-registration";
-import type { LaunchedWork, Run, RunRequest, RunStart, WorkerRuns } from "../domain/run";
+import {
+  type Lane,
+  type LaunchedWork,
+  laneOf,
+  type Run,
+  type RunRequest,
+  type RunStart,
+  type WorkerRuns,
+} from "../domain/run";
 import type { SecretMaterial } from "../domain/secrets";
 import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
 import type { ApplySystem } from "./apply";
@@ -143,9 +151,12 @@ const STATE_OF: Readonly<Record<string, AgentState | "running">> = {
 const LIST = ["ls", "--global", "--background"] as const;
 /**
  * A launch identity as Paseo's labels: every run dispatch launches carries them, and `ls
- * --label` keeps only the agents carrying every label given. Paseo's list prints no label.
+ * --label` keeps only the agents carrying every label given. Paseo's list prints no label. A
+ * work's labels leave out its lane, which runs launched before lanes lack, so they still count
+ * as launched for it.
  */
 const DISPATCHED = ["--label", "factory-dispatch=true"] as const;
+// TODO(re-evaluate when dispatch launches an issue): label an issue's number factory-issue
 const workLabels = (work: LaunchedWork) => [
   ...DISPATCHED,
   "--label",
@@ -153,6 +164,7 @@ const workLabels = (work: LaunchedWork) => [
   "--label",
   `factory-epic=${work.workItem}`,
 ];
+const laneLabels = (lane: Lane) => [...DISPATCHED, "--label", `factory-lane=${lane}`];
 /** The scheduled agent's own identity, which would make a launch its child, in its workspace. */
 const AGENT_IDENTITY = new Set(["PASEO_AGENT_ID", "PASEO_WORKSPACE_ID"]);
 
@@ -212,7 +224,7 @@ async function stateOf(paseo: PaseoCommand, agent: Row): Promise<AgentState | Un
 async function translated(
   paseo: PaseoCommand,
   rows: readonly Row[],
-  mark: (row: Row) => Pick<Run, "dispatched" | "work">,
+  mark: (row: Row) => Pick<Run, "dispatched" | "work" | "lane">,
 ): Promise<WorkerRuns> {
   if (rows.some((agent) => !Object.hasOwn(STATE_OF, agent.status)))
     return unread("Paseo reported an agent status fffactory does not know");
@@ -228,18 +240,23 @@ async function translated(
 /**
  * The worker's runs in fffactory's states (`docs/specs/control-plane.md` §Agent states). The
  * only code that knows Paseo's statuses: it lists every agent, marks the ones dispatch
- * labelled, and inspects only the running ones for a pending permission; given `work`, it lists
- * only the agents labelled for it. Anything it cannot read makes the whole answer unknown, never
- * a guess.
+ * labelled, and inspects only the running ones for a pending permission; given a work or a lane,
+ * it lists only the agents labelled for it. Anything it cannot read makes the whole answer
+ * unknown, never a guess.
  */
-async function paseoRuns(paseo: PaseoCommand, work?: LaunchedWork): Promise<WorkerRuns> {
-  if (work !== undefined) {
-    const launched = listed(await paseo([...LIST, ...workLabels(work), "--json"]));
+async function paseoRuns(paseo: PaseoCommand, asked?: LaunchedWork | Lane): Promise<WorkerRuns> {
+  if (typeof asked === "string") {
+    const labelled = listed(await paseo([...LIST, ...laneLabels(asked), "--json"]));
+    if ("kind" in labelled) return labelled;
+    return translated(paseo, labelled, () => ({ dispatched: true, lane: asked }));
+  }
+  if (asked !== undefined) {
+    const launched = listed(await paseo([...LIST, ...workLabels(asked), "--json"]));
     if ("kind" in launched) return launched;
-    const { repository, workItem } = work;
+    const { kind, repository, workItem } = asked;
     return translated(paseo, launched, () => ({
       dispatched: true,
-      work: { repository, workItem },
+      work: { kind, repository, workItem },
     }));
   }
   const all = listed(await paseo([...LIST, "--json"]));
@@ -253,7 +270,7 @@ async function paseoRuns(paseo: PaseoCommand, work?: LaunchedWork): Promise<Work
 /**
  * `paseo run`'s arguments for `request`: top-level, without waiting (never `--background`, its
  * deprecated alias), in a new branch-off worktree workspace made from the checkout, labelled
- * with its launch identity, the prompt last.
+ * with its launch identity and its lane, the prompt last.
  */
 function launchArguments(request: RunRequest): readonly string[] {
   const { launch, agent } = request;
@@ -262,6 +279,7 @@ function launchArguments(request: RunRequest): readonly string[] {
     ...["--mode", agent.mode, "--new-workspace", "worktree", "--worktree-mode", "branch-off"],
     ...["--new-branch", request.branch, "--base", request.base, "--cwd", request.checkout],
     ...workLabels(launch),
+    ...["--label", `factory-lane=${laneOf(launch)}`],
     ...["--label", `factory-dispatched-at=${launch.attempt}`],
     request.invocation,
   ];
@@ -356,7 +374,7 @@ export function paseoBackend(
       const env = withoutAgentIdentity(cli.env);
       return started(await runWithin(argv, { env, cwd: request.checkout }));
     },
-    runs: (work) => paseoRuns(paseo, work),
+    runs: (asked) => paseoRuns(paseo, asked),
     async install(projection, password) {
       const input = setupInput(projection.paseo_password_secret, password);
       if (!input.ok) return { kind: "failed", reason: input.reason };

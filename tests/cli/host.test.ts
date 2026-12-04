@@ -158,12 +158,12 @@ describe("fffactory host dispatch", () => {
 describe("fffactory host dispatch run (dispatch §The dispatcher)", () => {
   const SUMMARY: DispatchSummary = {
     host: "test-host",
-    cap: 1,
-    running: 0,
+    cap: { epic: 1, issue: 1 },
+    running: { epic: 0, issue: 1 },
     considered: [{ repository: "product", epic: 101 }],
     skipped: [],
     started: [{ repository: "product", epic: 101, agent_id: "agent-1" }],
-    running_after: 1,
+    running_after: { epic: 1, issue: 1 },
   };
 
   function dispatching(tick: DispatchTick, isRoot = false) {
@@ -184,6 +184,16 @@ describe("fffactory host dispatch run (dispatch §The dispatcher)", () => {
     expect(cli.out).toEqual([dispatchSummaryJson(SUMMARY)]);
     expect(cli.err).toEqual([]);
     expect(cli.calls).toEqual([false]);
+  });
+
+  test("prints the slots of each lane: its cap, and how many ran before and after", async () => {
+    const cli = dispatching({ kind: "dispatched", summary: SUMMARY });
+    expect(await run(["host", "dispatch", "run"], cli.context)).toBe(0);
+    expect(JSON.parse(cli.out.join("\n"))).toMatchObject({
+      cap: { epic: 1, issue: 1 },
+      running: { epic: 0, issue: 1 },
+      running_after: { epic: 1, issue: 1 },
+    });
   });
 
   test.each([

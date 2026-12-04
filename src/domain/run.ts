@@ -1,13 +1,24 @@
 /**
  * Runs on the worker's execution backend (`docs/specs/execution-backend.md` §The run contract):
  * what starting one asks, what it answers, a run as the backend reports it in fffactory's states,
- * and the launch identity's equality the duplicate check uses. No backend's flags, labels or
- * statuses: the adapter translates them.
+ * the launch identity's equality the duplicate check uses, and its lane. No backend's flags,
+ * labels or statuses: the adapter translates them.
  */
 import type { Agent, WorkerAgents } from "./control-plane";
 
-/** The work a run is launched for: a placed repository, by its alias, and the work item (the epic). */
+/** The kinds of work dispatch launches: an epic (`work-epic`), a standalone issue (`work-issue`). */
+export const WORK_KINDS = ["epic", "issue"] as const;
+export type WorkKind = (typeof WORK_KINDS)[number];
+
+/** A dispatch lane (`docs/specs/dispatch.md` §Capacity): each kind of work has its own. */
+export type Lane = WorkKind;
+
+/**
+ * The work a run is launched for: its kind, a placed repository, by its alias, and the work item
+ * (the epic's or the issue's number).
+ */
 export interface LaunchedWork {
+  readonly kind: WorkKind;
   readonly repository: string;
   readonly workItem: number;
 }
@@ -17,9 +28,12 @@ export interface LaunchIdentity extends LaunchedWork {
   readonly attempt: string;
 }
 
+/** The lane a launch runs in: its work's kind's own. */
+export const laneOf = (work: LaunchedWork): Lane => work.kind;
+
 /** Whether two launches are for the same work, whatever their attempts: the duplicate rule. */
 export const sameWork = (a: LaunchedWork, b: LaunchedWork): boolean =>
-  a.repository === b.repository && a.workItem === b.workItem;
+  a.kind === b.kind && a.repository === b.repository && a.workItem === b.workItem;
 
 /** The coding agent a run starts. */
 export interface AgentSettings {
@@ -55,11 +69,13 @@ export type RunStart =
 
 /**
  * A run the backend holds: its agent's ID and fffactory state, whether dispatch launched it, and
- * the work dispatch launched it for when the backend reports it (it always does for the runs
- * asked for by their work).
+ * the work dispatch launched it for and the lane it launched it in when the backend reports them
+ * (it always does for the runs asked for by their work, or by their lane). A run launched before
+ * lanes has none.
  */
 export interface Run extends Agent {
   readonly work?: LaunchedWork;
+  readonly lane?: Lane;
 }
 
 /** A worker's runs as its backend read them, or why they could not be read. */
@@ -70,6 +86,10 @@ export type WorkerRuns =
 /** The runs dispatch launched for `work`, in any state: an epic is never launched twice. */
 export const launchedFor = (runs: readonly Run[], work: LaunchedWork): readonly Run[] =>
   runs.filter((run) => run.dispatched && run.work !== undefined && sameWork(run.work, work));
+
+/** The runs dispatch launched in `lane`, in any state; one launched before lanes is in none. */
+export const inLane = (runs: readonly Run[], lane: Lane): readonly Run[] =>
+  runs.filter((run) => run.dispatched && run.lane === lane);
 
 /** A worker's runs as its agents (`docs/specs/control-plane.md` §Agent states). */
 export function workerAgents(runs: WorkerRuns): WorkerAgents {

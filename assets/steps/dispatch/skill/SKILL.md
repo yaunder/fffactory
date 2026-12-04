@@ -16,9 +16,9 @@ is that release's own dispatcher. The command refuses root and a different worki
 directory. Never run it from a worktree the execution backend created, an
 unmerged branch, or a laptop checkout when operating a host.
 Print its JSON summary to the timeline, including considered epics, skip reasons,
-agents started, and the current host agent count. When it exits non-zero, print its
-one-line error instead. Do not manually start agents to work around a skip or a
-failed run.
+agents started, and each dispatch lane's cap and running agents before and after.
+When it exits non-zero, print its one-line error instead. Do not manually start
+agents to work around a skip or a failed run.
 
 The command uses the v2 host's repository and dispatch projections, the active
 release's FFFlow adoption and repository synchronization programs, and GitHub

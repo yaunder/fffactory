@@ -228,7 +228,7 @@ rules are `src/domain/dispatch-policy.ts`, its reads and launch
    `/home/factory/.paseo/factory-dispatch.lock` too (the upgrade above); either
    lock another tick holds fails the tick (`another dispatch tick holds its
    lock`), holding neither. It holds both to the tick's end.
-4. Reads the worker's runs for [capacity](#capacity).
+4. Reads each lane's runs for [capacity](#capacity).
 5. For each repository: runs the active release's FFFlow adoption check
    (`check-ffflow-adoption.sh REMOTE BRANCH`); a repository failing it is
    skipped with `FFFlow adoption check failed: ` and the check's error, and its
@@ -242,17 +242,19 @@ rules are `src/domain/dispatch-policy.ts`, its reads and launch
    epic (`Depends on: #N` at a line's start in its body or a comment), none
    named by an open pull request's title or body (`#N`, the exact number), and
    no remote `epic/N` branch exists.
-   A ready epic is launched unless the worker has no slot (`host cap reached`)
-   or the backend's `runs`, asked for the epic's work (the repository's alias
-   and the epic's number), holds a run dispatch launched for it, finished or
-   not (`existing dispatched agent`): an epic is never launched twice. Before the
+   A ready epic is launched unless the epic lane has no slot (`host cap
+   reached`) or the backend's `runs`, asked for the epic's work (its kind,
+   `epic`, the repository's alias and the epic's number), holds a run dispatch
+   launched for it, finished or not (`existing dispatched agent`): an epic is
+   never launched twice. That ask names no lane, so a run launched before
+   lanes still holds its epic. Before the
    launch, the release's repository program plans then applies the placed
    checkouts (`sync-repositories.sh --plan`, `--apply`), the checkout is checked
    again as above, fetched, and must be at `origin/BRANCH`; any refusal skips
    the epic with its reason (a diverged checkout's `DIVERGED`, from `--plan`).
    It launches through the backend's `startRun`
    ([execution backend §Start](execution-backend.md#start)): the epic's launch
-   identity, the checkout, `origin/BRANCH`, the branch
+   identity, in the epic lane, the checkout, `origin/BRANCH`, the branch
    `dispatch/epic-N-STAMP`, the `/fff:work-epic N` invocation, which tells the
    agent to create `epic/N` from `origin/BRANCH` in "this fresh worktree"
    (`workEpicInvocation`), and the schedule's provider, model and mode.
@@ -277,7 +279,10 @@ What it prints is the agent's timeline's, not a protocol document, JSON
 indented by two spaces: `host`, `cap`, `running`, `considered` (`repository`,
 `epic`), `skipped` (`repository`, `epic` but for an adoption failure,
 `reason`), `started` (`repository`, `epic`, `agent_id`) and `running_after`;
-exit 0. A reason may carry a command's error, as the Python's did. Anything
+exit 0. `cap`, `running` and `running_after` are per lane, each an object
+naming every lane: the lane's slots, those taken when the tick read the lanes,
+and those taken once its launches took theirs, for example `"cap": {"epic":
+1, "issue": 1}`. A reason may carry a command's error, as the Python's did. Anything
 else fails the tick, exit 1: nothing on standard output, `factory dispatch:
 REASON` on one line on standard error, and what it launched before stays
 launched.
@@ -306,33 +311,51 @@ command's output and exit codes, root refused among them.
 
 ## Capacity
 
-A worker runs at most one dispatched epic agent at a time
-(`DISPATCH_CAPACITY`). The dispatcher counts the runs holding that slot from
-the execution backend's `runs`
-([execution backend §The `ExecutionBackend` contract](execution-backend.md#the-executionbackend-contract)),
-in process, within 90 seconds, never from a Paseo status: the backend's
-adapter translates Paseo's agents as for every other gate
-([control plane §Agent states](control-plane.md#agent-states)). It counts the
-agents it launched (`dispatched`) that are `working` or `needs_input`, by the
-[busy rule](control-plane.md#the-busy-rule) (`workerActivity`, `busyDispatched`):
-an agent waiting on a permission holds the slot, and a `finished`, `failed` or
-`stopped` one never does, however long it stays listed. An agent dispatch did
-not launch, such as the scheduled agent running the dispatcher, never counts.
+A worker has two dispatch lanes, `epic` and `issue`, one slot each
+(`LANES`), so neither kind of work waits on the other. Each kind of work runs
+in the lane named for it (`WorkKind`, `laneOf`), and every run dispatch
+launches carries its lane in its launch identity
+([execution backend §Start](execution-backend.md#start)). Only epics are
+dispatched yet, so the `issue` lane stays empty. The lanes and their slots are
+fixed: `TODO(re-evaluate when an operator needs another lane or more than one
+slot in one)`: declare lanes in factory.json.
 
-When the backend cannot read the agents, the tick fails (exit 1) before it
-reads an epic or launches anything, so an unreadable worker never reads as a
-free slot: `the worker's agents could not be read: REASON`, the backend's
+Capacity is per lane. The dispatcher counts the runs holding a lane's slot
+from the execution backend's `runs` asked for that lane
+([execution backend §Inspect](execution-backend.md#inspect)), every lane
+within 90 seconds together, in process, never from a Paseo status: the
+backend's adapter translates Paseo's agents as for every other gate
+([control plane §Agent states](control-plane.md#agent-states)). It counts the
+lane's agents it launched (`dispatched`) that are `working` or `needs_input`,
+by the [busy rule](control-plane.md#the-busy-rule) (`workerActivity`,
+`busyDispatched`): an agent waiting on a permission holds the slot, and a
+`finished`, `failed` or `stopped` one never does, however long it stays
+listed. An agent dispatch did not launch, such as the scheduled agent running
+the dispatcher, never counts, and neither does a run dispatch launched before
+lanes, which carries none: it counts in no lane. A full lane skips only its
+own kind of work: an epic with `host cap reached`, whatever the `issue` lane
+holds.
+
+When the backend cannot read a lane's agents, the tick fails (exit 1) before
+it reads an epic or launches anything, so an unreadable worker never reads as
+a free slot: `the worker's agents could not be read: REASON`, the backend's
 reason in fffactory's words, never Paseo's output. The adapter reads one
 malformed agent (no or an unknown status, a missing or malformed ID) as the
 whole list unreadable rather than skipping it, since skipping it could free a
 slot it holds, and ignores fields it does not know.
 
-Tested in `tests/host/dispatcher.test.ts`: each state, dispatched or not,
-holding the slot or not; the agents of `tests/host/fixtures/activity-agents.json`,
-as `host agents` prints them; an unknown answer failing the tick with no epic
-read and nothing listed or launched; through the real Paseo adapter, a
-malformed agent failing it, fields it does not know ignored, and a failing
-list's reason as the tick's one-line error; and no Paseo list for capacity.
+Tested in `tests/domain/dispatch-policy.test.ts` (`LANES`, each lane's count
+and cap, a run counting only in its own lane and one without a lane in none)
+and `tests/host/dispatcher.test.ts`: each state, dispatched or not, holding
+the slot or not; both lanes asked, within one budget; a busy run without a
+lane filling none, a busy run in the `issue` lane leaving the `epic` lane
+free, and a run launched before lanes still holding its epic; the summary per
+lane; the agents of `tests/host/fixtures/activity-agents.json`, as `host
+agents` prints them, in the `epic` lane; an unknown answer failing the tick
+with no epic read and nothing listed or launched; through the real Paseo
+adapter, each lane read by its label, a malformed agent failing it, fields it
+does not know ignored, and a failing list's reason as the tick's one-line
+error; and no Paseo list for capacity.
 
 ## The `WorkflowQueue` connector
 
@@ -508,8 +531,8 @@ configuration flag alone.
 | The FFFlow/GitHub adapter over `HostTransport` | infrastructure | `src/infrastructure/ffflow-github-workflow-queue.ts` |
 | The versioned desired and observed dispatch documents, the not-requested projection that stops dispatch and how stopping ended (`DispatchStop`) | domain (pure) | `src/domain/dispatch-projection.ts` |
 | The root endpoint, asset installation, privilege drop, persisted observation, the trigger reconciled and inspected through `DispatchTrigger`, and registering the placed checkouts present on disk after the schedule | host | `src/host/dispatch.ts` |
-| Dispatch policy: the placed repositories, readiness, capacity by the busy rule, the launch's names and invocation, and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
-| The dispatcher: GitHub and Git reads as `factory`, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check (also in process from root for `dispatch adoption`), the runs from the backend for capacity and the duplicate check, the launch through its `startRun`, naming no backend's command | host | `src/host/dispatcher.ts` |
+| Dispatch policy: the placed repositories, readiness, the lanes (`LANES`) and each lane's capacity by the busy rule, the launch's names and invocation, and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
+| The dispatcher: GitHub and Git reads as `factory`, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check (also in process from root for `dispatch adoption`), the runs from the backend for each lane's capacity and the duplicate check, the launch through its `startRun`, naming no backend's command | host | `src/host/dispatcher.ts` |
 | `host dispatch run [--adoption-only]`, refused as root | host (driving) | `src/cli/commands/host.ts` |
 | The dispatch skill | release assets | `assets/steps/dispatch/skill/` |
 
@@ -534,4 +557,5 @@ Narrowed to policy and activation, the trigger and the backend split out:
 TypeScript, `host dispatch run`: [#142](https://github.com/yaunder/fffactory/issues/142)
 ([#107](https://github.com/yaunder/fffactory/issues/107)). The skill and the
 workflow queue's words backend-neutral:
-[#145](https://github.com/yaunder/fffactory/issues/145).
+[#145](https://github.com/yaunder/fffactory/issues/145). Dispatch lanes:
+[#164](https://github.com/yaunder/fffactory/issues/164).

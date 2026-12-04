@@ -131,9 +131,9 @@ for a human to type a command. It is deliberately small:
 - That agent runs a factory-owned dispatch skill. The skill lists `ready`
   issues across the repositories placed on that host, applies the readiness
   checks, counts the agents it started that are still working or waiting on
-  a person (asking the worker's own `fffactory`, whose execution backend
-  translates the agents, never reading a backend's status itself), and
-  starts at most `cap - running` new agents.
+  a person in each dispatch lane (asking the worker's own `fffactory`, whose
+  execution backend translates the agents, never reading a backend's status
+  itself), and starts at most `cap - running` new agents in each.
 - The execution backend starts each new agent in a fresh worktree off the
   repository's declared branch with an initial prompt of
   `/fff:work-epic <id>`. Dispatching
@@ -142,7 +142,9 @@ for a human to type a command. It is deliberately small:
   worktrees. Cleanup after merge is a separate reviewed policy, matching the
   repository synchronization precedent.
 
-The cap is one unit of work per host. The dispatcher depends on the trigger,
+The cap is one unit of work per lane on each host: an `epic` lane and an
+`issue` lane, one slot each
+([dispatch §Capacity](docs/specs/dispatch.md#capacity)). The dispatcher depends on the trigger,
 the execution backend's worktree isolation and the FFFlow plugin, all pinned in
 the release (Paseo in `assets/steps/control-plane/versions.env`, FFFlow in
 `assets/steps/plugins.json`). The PR-checkpoint protocol inside

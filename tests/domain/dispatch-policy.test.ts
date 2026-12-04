@@ -6,12 +6,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type Agent, AGENT_STATES, parseActivityDocument } from "../../src/domain/control-plane";
+import { AGENT_STATES, parseActivityDocument } from "../../src/domain/control-plane";
 import {
   adoptionReportJson,
   busyDispatched,
   capacityReached,
-  DISPATCH_CAPACITY,
   dispatchBranch,
   dispatchRepositories,
   dispatchStamp,
@@ -21,26 +20,30 @@ import {
   githubSlug,
   isClosed,
   isOpen,
+  LANES,
   pullRequestFor,
   SKIPS,
   toolText,
   workEpicInvocation,
 } from "../../src/domain/dispatch-policy";
+import type { Run } from "../../src/domain/run";
 
-describe("capacity (dispatch §Capacity)", () => {
-  test("a worker runs one dispatched epic agent at a time", () => {
-    expect(DISPATCH_CAPACITY).toBe(1);
-    expect(capacityReached(0)).toBe(false);
-    expect(capacityReached(1)).toBe(true);
-    expect(capacityReached(2)).toBe(true);
+describe("capacity by lane (dispatch §Capacity)", () => {
+  test("a worker has two lanes, epic and issue, one slot each", () => {
+    expect(LANES).toEqual({ epic: 1, issue: 1 });
+    for (const lane of ["epic", "issue"] as const) {
+      expect(capacityReached(lane, 0)).toBe(false);
+      expect(capacityReached(lane, 1)).toBe(true);
+      expect(capacityReached(lane, 2)).toBe(true);
+    }
   });
 
-  test("counts only dispatched agents working or needing input, by the busy rule", () => {
+  test("counts only the lane's dispatched runs working or needing input, by the busy rule", () => {
     const counted = AGENT_STATES.flatMap((state) =>
       [true, false].map((dispatched) => ({
         state,
         dispatched,
-        busy: busyDispatched([{ id: "a", state, dispatched }]),
+        busy: busyDispatched([{ id: "a", state, dispatched, lane: "epic" }], "epic"),
       })),
     );
     expect(counted.filter(({ busy }) => busy === 1)).toEqual([
@@ -50,19 +53,31 @@ describe("capacity (dispatch §Capacity)", () => {
     expect(counted.filter(({ busy }) => busy !== 0 && busy !== 1)).toEqual([]);
   });
 
-  test("the activity document host agents prints holds one slot", async () => {
+  test("a run counts only in its own lane, and one without a lane in none", () => {
+    const runs: Run[] = [
+      { id: "a", state: "working", dispatched: true, lane: "issue" },
+      { id: "b", state: "needs_input", dispatched: true },
+    ];
+    expect(busyDispatched(runs, "epic")).toBe(0);
+    expect(busyDispatched(runs, "issue")).toBe(1);
+  });
+
+  test("the activity document host agents prints, its agents launched before lanes, holds no slot", async () => {
     const text = await readFile(
       join(import.meta.dir, "../host/fixtures/activity-agents.json"),
       "utf8",
     );
     const parsed = parseActivityDocument(text);
     if (!parsed.ok || parsed.document.kind !== "listed") throw new Error("fixture unreadable");
-    expect(busyDispatched(parsed.document.agents)).toBe(1);
+    expect(busyDispatched(parsed.document.agents, "epic")).toBe(0);
+    const inEpic = parsed.document.agents.map((agent) => ({ ...agent, lane: "epic" as const }));
+    expect(busyDispatched(inEpic, "epic")).toBe(1);
   });
 
   test("a launch takes the slot it found free", () => {
-    const launched: Agent[] = [{ id: "agent-1", state: "working", dispatched: true }];
-    expect(capacityReached(busyDispatched(launched))).toBe(true);
+    const launched: Run[] = [{ id: "agent-1", state: "working", dispatched: true, lane: "epic" }];
+    expect(capacityReached("epic", busyDispatched(launched, "epic"))).toBe(true);
+    expect(capacityReached("issue", busyDispatched(launched, "issue"))).toBe(false);
   });
 });
 
@@ -224,12 +239,12 @@ describe("how the dispatcher reads its tools' text", () => {
 });
 
 describe("the printed summaries, as JSON indented by two", () => {
-  test("the tick's summary", () => {
+  test("the tick's summary, its slots per lane", () => {
     expect(
       dispatchSummaryJson({
         host: "test-host",
-        cap: 1,
-        running: 0,
+        cap: { epic: 1, issue: 1 },
+        running: { epic: 0, issue: 1 },
         considered: [{ repository: "product", epic: 101 }],
         skipped: [
           {
@@ -239,10 +254,10 @@ describe("the printed summaries, as JSON indented by two", () => {
           },
         ],
         started: [],
-        running_after: 0,
+        running_after: { epic: 0, issue: 1 },
       }),
     ).toBe(
-      '{\n  "host": "test-host",\n  "cap": 1,\n  "running": 0,\n  "considered": [\n    {\n      "repository": "product",\n      "epic": 101\n    }\n  ],\n  "skipped": [\n    {\n      "repository": "product",\n      "epic": 101,\n      "reason": "checkout is not at origin/main: café 😀"\n    }\n  ],\n  "started": [],\n  "running_after": 0\n}',
+      '{\n  "host": "test-host",\n  "cap": {\n    "epic": 1,\n    "issue": 1\n  },\n  "running": {\n    "epic": 0,\n    "issue": 1\n  },\n  "considered": [\n    {\n      "repository": "product",\n      "epic": 101\n    }\n  ],\n  "skipped": [\n    {\n      "repository": "product",\n      "epic": 101,\n      "reason": "checkout is not at origin/main: café 😀"\n    }\n  ],\n  "started": [],\n  "running_after": {\n    "epic": 0,\n    "issue": 1\n  }\n}',
     );
   });
 

@@ -35,7 +35,13 @@ import {
   REPOSITORY_MANIFEST_PATH,
   SYNC_SCRIPT,
 } from "../../src/domain/repository-placement";
-import type { Run, RunRequest, WorkerRuns } from "../../src/domain/run";
+import {
+  type Lane,
+  laneOf,
+  type Run,
+  type RunRequest,
+  type WorkerRuns,
+} from "../../src/domain/run";
 import type { ApplySystem } from "../../src/host/apply";
 import {
   DISPATCH_LOCK,
@@ -128,7 +134,8 @@ console.log(JSON.stringify(value));
  * Paseo behind the auth wrapper, for the cases through the real adapter. A work's labelled list
  * answers the test's dispatched runs for that repository and epic (`idle` for any state but
  * `working`); the launch records how it was run and adds a working dispatched run for its
- * labels. The adapter's own lists answer the rows a test writes.
+ * labels. The adapter's own lists answer the rows a test writes, a lane's list those dispatched
+ * in it (`lane`).
  */
 const PASEO = String.raw`
 const read = (path, empty) => existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : empty;
@@ -138,15 +145,17 @@ if (a[0] === "ls") {
   const epic = label("factory-epic");
   if (epic !== undefined) {
     const repository = label("factory-repository");
-    const runs = read(files.agents, { agents: [] }).agents.filter((run) =>
-      run.dispatched && run.work?.repository === repository && String(run.work?.workItem) === epic);
+    const runs = read(files.agents, { agents: [] }).agents.filter((run) => run.dispatched &&
+      run.work?.kind === "epic" && run.work?.repository === repository && String(run.work?.workItem) === epic);
     console.log(JSON.stringify(runs.map(({ id, state }) => ({ id, status: state === "working" ? "initializing" : "idle" }))));
   } else if (existsSync(files.rowsFail)) {
     console.error("connect ECONNREFUSED 127.0.0.1\nat the daemon");
     process.exit(1);
   } else {
     const rows = read(files.rows, []);
-    console.log(JSON.stringify(a.includes("--label") ? rows.filter((row) => row.dispatched) : rows));
+    const lane = label("factory-lane");
+    console.log(JSON.stringify(lane !== undefined ? rows.filter((row) => row.dispatched && row.lane === lane)
+      : a.includes("--label") ? rows.filter((row) => row.dispatched) : rows));
   }
 } else if (a[0] === "agent" && a[1] === "inspect") {
   console.log(JSON.stringify({ Id: a[2], PendingPermissions: [], Extra: true }));
@@ -156,8 +165,8 @@ if (a[0] === "ls") {
     workspace: process.env.PASEO_WORKSPACE_ID ?? null, marker: process.env.MOCK_MARKER ?? null,
   }));
   const document = read(files.agents, { agents: [] });
-  const work = { repository: label("factory-repository"), workItem: Number(label("factory-epic")) };
-  document.agents.push({ id: "agent-1", state: "working", dispatched: true, work });
+  const work = { kind: "epic", repository: label("factory-repository"), workItem: Number(label("factory-epic")) };
+  document.agents.push({ id: "agent-1", state: "working", dispatched: true, work, lane: label("factory-lane") });
   writeFileSync(files.agents, JSON.stringify(document));
   console.log(JSON.stringify({ agentId: "agent-1", status: "running" }));
 } else { console.error("unexpected paseo command: " + a); process.exit(1); }
@@ -171,16 +180,23 @@ function git(args: string[], cwd?: string): string {
 
 /**
  * The worker's runs in fffactory's states: (id, state, dispatched, and for a dispatched one the
- * epic it was launched for, 101 unless given, and its repository, `product` unless given) each.
+ * work item it was launched for, 101 unless given, its repository, `product` unless given, and
+ * its lane, `epic` unless given, or `null` for one launched before lanes, an epic's) each. A run
+ * in the issue lane is launched for an issue.
  */
-async function agents(...list: [string, AgentState, boolean, number?, string?][]) {
-  const runs: Run[] = list.map(([id, state, dispatched, epic, repository]) =>
+async function agents(...list: [string, AgentState, boolean, number?, string?, (Lane | null)?][]) {
+  const runs: Run[] = list.map(([id, state, dispatched, item, repository, lane = "epic"]) =>
     dispatched
       ? {
           id,
           state,
           dispatched,
-          work: { repository: repository ?? "product", workItem: epic ?? 101 },
+          work: {
+            kind: lane ?? "epic",
+            repository: repository ?? "product",
+            workItem: item ?? 101,
+          },
+          ...(lane === null ? {} : { lane }),
         }
       : { id, state, dispatched },
   );
@@ -291,12 +307,13 @@ function backend() {
     startRun: async (request) => {
       await writeFile(files.run, JSON.stringify(request));
       const document = await world();
-      const { repository, workItem } = request.launch;
+      const { kind, repository, workItem } = request.launch;
       document.agents.push({
         id: "agent-1",
         state: "working",
         dispatched: true,
-        work: { repository, workItem },
+        work: { kind, repository, workItem },
+        lane: laneOf(request.launch),
       });
       await writeFile(files.agents, JSON.stringify(document));
       return { kind: "started", handle: { id: "agent-1" } };
@@ -399,7 +416,7 @@ describe("launching (dispatch §The dispatcher)", () => {
         model: "configured-model",
         mode: "default",
       });
-      expect(request.launch).toMatchObject({ repository: "product", workItem: 101 });
+      expect(request.launch).toMatchObject({ kind: "epic", repository: "product", workItem: 101 });
       expect(request.invocation.startsWith("/fff:work-epic 101\n")).toBe(true);
       expect(request.invocation).not.toContain("epic:<id>");
       expect(request.invocation).toContain("create epic/101 from origin/main");
@@ -411,13 +428,13 @@ describe("launching (dispatch §The dispatcher)", () => {
   );
 
   test(
-    "asks the backend for the epic's runs, then to start it, acting for the caller",
+    "asks the backend for each lane's runs and the epic's, then to start it, acting for the caller",
     async () => {
       const chosen = backend();
       const tick = await dispatcher({ select: chosen.select });
       if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
       const request: RunRequest = {
-        launch: { repository: "product", workItem: 101, attempt: "20261109T070503Z" },
+        launch: { kind: "epic", repository: "product", workItem: 101, attempt: "20261109T070503Z" },
         checkout: files.checkout,
         base: "origin/main",
         branch: "dispatch/epic-101-20261109T070503Z",
@@ -425,12 +442,13 @@ describe("launching (dispatch §The dispatcher)", () => {
         agent: { provider: "codex", model: "configured-model", mode: "default" },
       };
       expect(chosen.calls).toEqual([
-        { method: "runs" },
-        { method: "runs", work: { repository: "product", workItem: 101 } },
+        { method: "runs", lane: "epic" },
+        { method: "runs", lane: "issue" },
+        { method: "runs", work: { kind: "epic", repository: "product", workItem: 101 } },
         { method: "startRun", request },
       ]);
-      // Capacity within the agents' budget; the duplicate check and the launch each within a
-      // command's, in the caller's own environment.
+      // Capacity, both lanes, within the agents' budget; the duplicate check and the launch each
+      // within a command's, in the caller's own environment.
       expect(chosen.budgets).toEqual([90_000, 900_000, 900_000]);
       const callerEnvironment = { ...environment, MOCK_READINESS: "ready" };
       expect(chosen.environments).toEqual([undefined, callerEnvironment, callerEnvironment]);
@@ -439,12 +457,12 @@ describe("launching (dispatch §The dispatcher)", () => {
       expect(new Set(gh.map(({ marker }) => marker))).toEqual(new Set(["the caller's"]));
       expect(tick.summary).toEqual({
         host: HOST,
-        cap: 1,
-        running: 0,
+        cap: { epic: 1, issue: 1 },
+        running: { epic: 0, issue: 0 },
         considered: [{ repository: "product", epic: 101 }],
         skipped: [],
         started: [{ repository: "product", epic: 101, agent_id: "agent-1" }],
-        running_after: 1,
+        running_after: { epic: 1, issue: 0 },
       });
     },
     SLOW,
@@ -485,6 +503,8 @@ describe("launching (dispatch §The dispatcher)", () => {
         "factory-repository=product",
         "--label",
         "factory-epic=101",
+        "--label",
+        "factory-lane=epic",
         "--label",
         "factory-dispatched-at=20261109T070503Z",
         invocation(),
@@ -544,7 +564,7 @@ describe("launching (dispatch §The dispatcher)", () => {
     async () => {
       await agents(["agent-old", "finished", true]);
       const summary = await invoke();
-      expect(summary.running).toBe(0);
+      expect(summary.running).toEqual({ epic: 0, issue: 0 });
       expect(summary.started).toEqual([]);
       expect(summary.skipped[0]?.reason).toBe("existing dispatched agent");
     },
@@ -571,7 +591,8 @@ describe("launching (dispatch §The dispatcher)", () => {
         const real = chosen.select(system, budgetMs, env);
         return {
           ...real,
-          runs: (work) => (work === undefined ? real.runs() : Promise.resolve(unknown)),
+          runs: (asked) =>
+            typeof asked === "object" ? Promise.resolve(unknown) : real.runs(asked),
         };
       };
       expect(await dispatcher({ select })).toEqual({
@@ -627,7 +648,10 @@ describe("capacity (dispatch §Capacity)", () => {
         if (tick.kind !== "dispatched") throw new Error("the tick failed");
         return tick.summary;
       })();
-      expect(chosen.calls).toEqual([{ method: "runs" }]);
+      expect(chosen.calls).toEqual([
+        { method: "runs", lane: "epic" },
+        { method: "runs", lane: "issue" },
+      ]);
       expect(chosen.budgets).toEqual([90_000]);
       expect(await lines(files.ls)).toEqual([]);
       expect(summary.skipped[0]?.reason).toBe("host cap reached");
@@ -664,7 +688,7 @@ describe("capacity (dispatch §Capacity)", () => {
     async (_name, list, running, started, skipped) => {
       await agents(...list);
       const summary = await invoke();
-      expect(summary.running).toBe(running);
+      expect(summary.running).toEqual({ epic: running, issue: 0 });
       expect({
         started: summary.started.map(({ agent_id }) => agent_id),
         skipped: summary.skipped.map(({ reason }) => reason),
@@ -674,20 +698,57 @@ describe("capacity (dispatch §Capacity)", () => {
   );
 
   test(
-    "counts the agents of the activity document host agents prints",
+    "a busy run launched before lanes fills no lane",
+    async () => {
+      await agents(["agent-old", "working", true, 102, "product", null]);
+      const summary = await invoke();
+      expect(summary.running).toEqual({ epic: 0, issue: 0 });
+      expect(summary.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
+      expect(summary.running_after).toEqual({ epic: 1, issue: 0 });
+    },
+    SLOW,
+  );
+
+  test(
+    "a busy run in the issue lane leaves the epic lane free",
+    async () => {
+      await agents(["agent-issue", "needs_input", true, 7, "product", "issue"]);
+      const summary = await invoke();
+      expect(summary.cap).toEqual({ epic: 1, issue: 1 });
+      expect(summary.running).toEqual({ epic: 0, issue: 1 });
+      expect(summary.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
+      expect(summary.running_after).toEqual({ epic: 1, issue: 1 });
+    },
+    SLOW,
+  );
+
+  test(
+    "a run launched before lanes still prevents the epic's duplicate",
+    async () => {
+      await agents(["agent-old", "finished", true, 101, "product", null]);
+      const summary = await invoke();
+      expect(summary.started).toEqual([]);
+      expect(summary.skipped[0]?.reason).toBe("existing dispatched agent");
+    },
+    SLOW,
+  );
+
+  test(
+    "counts the agents of the activity document host agents prints, launched in the epic lane",
     async () => {
       // One dispatched agent needs input; the other busy one was not dispatched, and the other
       // dispatched one finished.
       const text = await readFile(join(import.meta.dir, "fixtures/activity-agents.json"), "utf8");
       const parsed = parseActivityDocument(text);
       if (!parsed.ok || parsed.document.kind !== "listed") throw new Error("fixture unreadable");
-      const runs: WorkerRuns = { kind: "listed", runs: parsed.document.agents };
+      const inEpic = parsed.document.agents.map((agent) => ({ ...agent, lane: "epic" as const }));
+      const runs: WorkerRuns = { kind: "listed", runs: inEpic };
       const summary = await (async () => {
         const tick = await dispatcher({ select: fakeExecutionBackend({ runs }).select });
         if (tick.kind !== "dispatched") throw new Error("the tick failed");
         return tick.summary;
       })();
-      expect(summary.running).toBe(1);
+      expect(summary.running).toEqual({ epic: 1, issue: 0 });
       expect(summary.skipped[0]?.reason).toBe("host cap reached");
     },
     SLOW,
@@ -713,20 +774,26 @@ describe("capacity (dispatch §Capacity)", () => {
     SLOW,
   );
 
-  /** The Paseo adapter's own list, as Paseo 0.15.0 prints it, read by the real backend. */
+  /**
+   * The Paseo adapter's own list, as Paseo 0.15.0 prints it, read by the real backend: a row's
+   * `dispatched` and `lane` stand for its labels.
+   */
   async function paseoRows(rows: unknown) {
     await writeFile(files.rows, JSON.stringify(rows));
   }
   const viaPaseo = () => dispatcher({ select: executionBackend });
 
   test.each([
-    ["an empty row", [{}]],
-    ["an unknown status", [{ id: "busy", status: "unexpected", dispatched: true }]],
-    ["no status", [{ id: "busy", dispatched: true }]],
-    ["no ID", [{ status: "running", dispatched: true }]],
-    ["an ID read as an option", [{ id: "-busy", status: "running", dispatched: true }]],
-    ["an ID with a newline", [{ id: "busy\n", status: "running", dispatched: true }]],
-    ["an ID that is not a string", [{ id: 7, status: "running", dispatched: true }]],
+    ["a row with no field of Paseo's", [{ dispatched: true, lane: "epic" }]],
+    ["an unknown status", [{ id: "busy", status: "unexpected", dispatched: true, lane: "epic" }]],
+    ["no status", [{ id: "busy", dispatched: true, lane: "epic" }]],
+    ["no ID", [{ status: "running", dispatched: true, lane: "epic" }]],
+    [
+      "an ID read as an option",
+      [{ id: "-busy", status: "running", dispatched: true, lane: "epic" }],
+    ],
+    ["an ID with a newline", [{ id: "busy\n", status: "running", dispatched: true, lane: "epic" }]],
+    ["an ID that is not a string", [{ id: 7, status: "running", dispatched: true, lane: "epic" }]],
     ["not a list", { agents: [] }],
   ])(
     "an agent the backend cannot read, %s, fails the tick and never frees a slot",
@@ -746,14 +813,42 @@ describe("capacity (dispatch §Capacity)", () => {
     "ignores fields the backend's agents carry that it does not know",
     async () => {
       // The adapter's rows gain fields within a Paseo version; readers ignore them.
-      await paseoRows([{ id: "busy", status: "running", dispatched: true, title: "x" }]);
+      await paseoRows([
+        { id: "busy", status: "running", dispatched: true, lane: "epic", title: "x" },
+      ]);
       const summary = await (async () => {
         const tick = await viaPaseo();
         if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
         return tick.summary;
       })();
-      expect(summary.running).toBe(1);
+      expect(summary.running).toEqual({ epic: 1, issue: 0 });
       expect(summary.skipped[0]?.reason).toBe("host cap reached");
+    },
+    SLOW,
+  );
+
+  test(
+    "through the Paseo backend, reads each lane by its label, a busy run without one in none",
+    async () => {
+      await paseoRows([
+        { id: "old", status: "running", dispatched: true },
+        { id: "issue-run", status: "running", dispatched: true, lane: "issue" },
+      ]);
+      const summary = await (async () => {
+        const tick = await viaPaseo();
+        if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
+        return tick.summary;
+      })();
+      expect(summary.running).toEqual({ epic: 0, issue: 1 });
+      expect(summary.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
+      const listed = ((await lines(files.ls)) as { args: string[] }[]).map(({ args }) =>
+        args.filter((arg) => arg.startsWith("factory-")),
+      );
+      expect(listed).toEqual([
+        ["factory-dispatch=true", "factory-lane=epic"],
+        ["factory-dispatch=true", "factory-lane=issue"],
+        ["factory-dispatch=true", "factory-repository=product", "factory-epic=101"],
+      ]);
     },
     SLOW,
   );

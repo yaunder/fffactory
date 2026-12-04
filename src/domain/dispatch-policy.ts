@@ -1,15 +1,24 @@
 /**
  * Dispatch policy (`docs/specs/dispatch.md` §The dispatcher, §Capacity): the pure rules the
  * worker's dispatcher (`host/dispatcher.ts`) applies to what it observed: which repositories it
- * considers, when an epic is ready, how many slots are taken, what a launch is named, and the
- * summary it prints. Its expressions are the Python dispatcher's it replaces, so readiness is
- * unchanged by the port for the ASCII, LF or CRLF text GitHub's markers are written in.
+ * considers, when an epic is ready, its lanes and the slots taken in each, what a launch is
+ * named, and the summary it prints. Its expressions are the Python dispatcher's it replaces, so
+ * readiness is unchanged by the port for the ASCII, LF or CRLF text GitHub's markers are
+ * written in.
  */
-import { type Agent, workerActivity } from "./control-plane";
+import { workerActivity } from "./control-plane";
 import { array, type Fields, Invalid, record } from "./protocol-fields";
+import { inLane, type Lane, type Run } from "./run";
 
-/** A worker runs at most this many dispatched epic agents at a time. */
-export const DISPATCH_CAPACITY = 1;
+// TODO(re-evaluate when an operator needs another lane or more than one slot in one): declare lanes in factory.json
+/**
+ * A worker's dispatch lanes, each with how many dispatched runs it holds at a time: one epic and
+ * one issue, so neither kind of work waits on the other.
+ */
+export const LANES: Readonly<Record<Lane, number>> = { epic: 1, issue: 1 };
+
+/** A count for each lane, as the summary prints it. */
+export type PerLane = Readonly<Record<Lane, number>>;
 
 /** A tool's output, its surrounding whitespace stripped. */
 export const toolText = (raw: string) => raw.trim();
@@ -162,17 +171,17 @@ export const workEpicInvocation = (epic: number, base: string) =>
   "This fresh worktree starts on a dispatch branch; create " +
   `${epicBranch(epic)} from ${base} here as work-epic requires.`;
 
-/** The slots dispatch's agents hold: the dispatched ones the busy rule counts. */
-export function busyDispatched(agents: readonly Agent[]): number {
-  const activity = workerActivity({
-    kind: "listed",
-    agents: agents.filter((agent) => agent.dispatched),
-  });
+/**
+ * The slots taken in `lane`: its dispatched runs the busy rule counts. A run launched before
+ * lanes counts in none.
+ */
+export function busyDispatched(runs: readonly Run[], lane: Lane): number {
+  const activity = workerActivity({ kind: "listed", agents: inLane(runs, lane) });
   return activity.kind === "busy" ? activity.working + activity.needsInput : 0;
 }
 
-/** Whether `running` dispatched agents leave no slot. */
-export const capacityReached = (running: number) => running >= DISPATCH_CAPACITY;
+/** Whether `running` dispatched runs leave `lane` no slot. */
+export const capacityReached = (lane: Lane, running: number) => running >= LANES[lane];
 
 /** Why an epic, or a repository's epics, were not launched. */
 export const SKIPS = {
@@ -202,15 +211,15 @@ export interface Started {
   readonly agent_id: string;
 }
 
-/** What one tick considered, skipped and started, as it prints it. */
+/** What one tick considered, skipped and started, as it prints it, its slots by lane. */
 export interface DispatchSummary {
   readonly host: string;
-  readonly cap: number;
-  readonly running: number;
+  readonly cap: PerLane;
+  readonly running: PerLane;
   readonly considered: readonly ConsideredEpic[];
   readonly skipped: readonly Skipped[];
   readonly started: readonly Started[];
-  readonly running_after: number;
+  readonly running_after: PerLane;
 }
 
 /** The adoption-only run's report. */

@@ -19,7 +19,6 @@ import {
   busyDispatched,
   capacityReached,
   type ConsideredEpic,
-  DISPATCH_CAPACITY,
   type DispatchRepository,
   type DispatchSummary,
   dispatchBranch,
@@ -30,6 +29,8 @@ import {
   githubSlug,
   isClosed,
   isOpen,
+  LANES,
+  type PerLane,
   type PullRequest,
   pullRequestFor,
   SKIPS,
@@ -45,7 +46,7 @@ import {
   REPOSITORY_MANIFEST_PATH,
   SYNC_SCRIPT,
 } from "../domain/repository-placement";
-import { type LaunchedWork, launchedFor } from "../domain/run";
+import { type Lane, type LaunchedWork, launchedFor } from "../domain/run";
 import { WORK_ROOTS } from "../domain/work-inspection";
 import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
 import type { ApplySystem } from "./apply";
@@ -64,7 +65,7 @@ import { FACTORY_HOME } from "./runtime-account";
  * Python dispatcher waited on its commands without one.
  */
 const COMMAND_TIMEOUT_MS = 15 * 60_000;
-/** The backend's runs for capacity, every call of it together, as `host agents` bounded them. */
+/** The backend's runs for capacity, every lane's together, as `host agents` bounded them. */
 const AGENTS_BUDGET_MS = 90_000;
 /** The whole adoption from root, as the activator's adoption ran the Python program. */
 const ADOPTION_TIMEOUT_MS = 15 * 60_000;
@@ -310,7 +311,8 @@ interface Tick {
   readonly considered: ConsideredEpic[];
   readonly skipped: Skipped[];
   readonly started: Started[];
-  running: number;
+  /** The slots taken in each lane, a launch taking its own. */
+  running: Record<Lane, number>;
 }
 
 /** Whether the backend holds any run dispatch launched for `work`, finished or not. */
@@ -325,7 +327,7 @@ async function launch(tick: Tick, reads: RepositoryReads, epic: number, base: st
   const attempt = dispatchStamp(tick.system.now());
   const { provider, model, mode } = tick.schedule;
   const start = await tick.backend().startRun({
-    launch: { repository: reads.repository.alias, workItem: epic, attempt },
+    launch: { kind: "epic", repository: reads.repository.alias, workItem: epic, attempt },
     checkout: reads.checkout,
     base,
     branch: dispatchBranch(epic, attempt),
@@ -428,15 +430,15 @@ function prepared(tick: Tick, reads: RepositoryReads, remoteRef: string) {
 /** Why the ready epic was not launched, or undefined once it is. */
 async function launched(tick: Tick, reads: RepositoryReads, epic: number) {
   const alias = reads.repository.alias;
-  if (capacityReached(tick.running)) return SKIPS.capReached;
-  if (await previouslyDispatched(tick, { repository: alias, workItem: epic }))
+  if (capacityReached("epic", tick.running.epic)) return SKIPS.capReached;
+  if (await previouslyDispatched(tick, { kind: "epic", repository: alias, workItem: epic }))
     return SKIPS.dispatched;
   const remoteRef = `origin/${reads.repository.branch}`;
   const refused = await prepared(tick, reads, remoteRef);
   if (refused !== undefined) return refused;
   const agentId = await launch(tick, reads, epic, remoteRef);
   tick.started.push({ repository: alias, epic, agent_id: agentId });
-  tick.running += 1;
+  tick.running.epic += 1;
   return undefined;
 }
 
@@ -496,22 +498,32 @@ async function repositoryTick(tick: Tick, repository: DispatchRepository) {
   for (const epic of [...epics].sort((a, b) => a - b)) await epicTick(tick, reads, epic);
 }
 
-/** The tick under its lock: the runs first, then every placed repository's ready epics. */
+/** The slots taken in each lane, from the backend's runs asked for that lane. */
+async function lanesTaken(system: ApplySystem, select: BackendSelection): Promise<PerLane> {
+  const backend = select(system, AGENTS_BUDGET_MS);
+  const taken: [Lane, number][] = [];
+  for (const lane of Object.keys(LANES) as Lane[]) {
+    const runs = await backend.runs(lane);
+    if (runs.kind !== "listed")
+      throw new Error(`the worker's agents could not be read: ${runs.reason}`);
+    taken.push([lane, busyDispatched(runs.runs, lane)]);
+  }
+  return Object.fromEntries(taken) as PerLane;
+}
+
+/** The tick under its lock: each lane's runs first, then every placed repository's ready epics. */
 async function locked(tick: Tick, select: BackendSelection, placed: readonly DispatchRepository[]) {
-  const runs = await select(tick.system, AGENTS_BUDGET_MS).runs();
-  if (runs.kind !== "listed")
-    throw new Error(`the worker's agents could not be read: ${runs.reason}`);
-  tick.running = busyDispatched(runs.runs);
-  const running = tick.running;
+  const running = await lanesTaken(tick.system, select);
+  tick.running = { ...running };
   for (const repository of placed) await repositoryTick(tick, repository);
   return {
     host: tick.host,
-    cap: DISPATCH_CAPACITY,
+    cap: { ...LANES },
     running,
     considered: tick.considered,
     skipped: tick.skipped,
     started: tick.started,
-    running_after: tick.running,
+    running_after: { ...tick.running },
   };
 }
 
@@ -566,7 +578,7 @@ async function dispatchTick(
     const backend = () => select(system, COMMAND_TIMEOUT_MS, caller.environment);
     const tick: Tick = {
       ...{ system, caller, run, backend, host, schedule },
-      ...{ considered: [], skipped: [], started: [], running: 0 },
+      ...{ considered: [], skipped: [], started: [], running: { epic: 0, issue: 0 } },
     };
     return await locked(tick, select, placed);
   } finally {
