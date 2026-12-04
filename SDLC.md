@@ -69,13 +69,16 @@ convention is:
    point and it happens after planning, on a laptop. Labeling individual task
    issues is not part of the first cut; see [Execution units](#execution-units).
 2. The dispatcher only acts on a `ready` epic when every task issue under it
-   is open with no open pull request, no `epic/<id>` branch already exists, and
-   every dependency of the epic's tasks that lives outside the epic is closed.
+   is open with no open pull request, no `epic/<id>` branch already exists,
+   every dependency of the epic's tasks that lives outside the epic is closed,
+   and no comment by dispatch's own GitHub login carries its pickup marker.
    These checks are computed at dispatch time and stop the factory from
    double-running work.
 
-Removing the label withdraws the item from the queue. The label is the only
-state the factory adds to the tracker.
+Removing the label withdraws the item from the queue. A person sets the label;
+the only state the factory adds to the tracker is the dispatcher's pickup
+comment, and deleting it is how a person lets dispatch pick the work up again
+([Dispatcher](#dispatcher)).
 
 ## Execution units
 
@@ -138,8 +141,13 @@ for a human to type a command. It is deliberately small:
   repository's declared branch with an initial prompt of
   `/fff:work-epic <id>`. Dispatching
   `/fff:work-issue <n>` is added once the task-level logic is agreed upstream.
-- The dispatcher never merges, never force-pushes, and never deletes
-  worktrees. Cleanup after merge is a separate reviewed policy, matching the
+- Right after it starts an agent, the dispatcher comments on the work's issue
+  with a hidden marker; that comment, by dispatch's own GitHub login, holds the
+  work until a person deletes it
+  ([dispatch §The pickup comment](docs/specs/dispatch.md#the-pickup-comment)).
+  It is the dispatcher's only GitHub write: it never merges, never
+  force-pushes, never deletes worktrees, and never closes, labels or edits
+  issues. Cleanup after merge is a separate reviewed policy, matching the
   repository synchronization precedent.
 
 The cap is one unit of work per lane on each host: an `epic` lane and an

@@ -165,8 +165,9 @@ also removes `/usr/local/bin/factory-dispatch`, the Python dispatcher a release
 before [#142](https://github.com/yaunder/fffactory/issues/142) installed and
 its skill ran (`TODO(re-evaluate when no worker runs a release from before
 #142)`). The dispatcher pulls ready FFFlow epics into runs the execution
-backend hosts; it never merges, force-pushes, deletes branches, closes issues,
-deploys infrastructure or converges hosts.
+backend hosts. Its only GitHub write is the [pickup comment](#the-pickup-comment)
+on the work it launched; it never merges, force-pushes, deletes branches,
+closes, labels or edits issues, deploys infrastructure or converges hosts.
 
 A run's `/fff:work-epic N` runs the FFFlow the release pins, 0.5.0
 ([host protocol §Plugin installation](host-protocol.md#plugin-installation)).
@@ -220,7 +221,12 @@ rules are `src/domain/dispatch-policy.ts`, its reads and launch
 2. Reads the persisted dispatch projection, which must be for its host,
    requested and active (`dispatch is not active for this host`), and refuses
    to run from any directory but the schedule's declared one
-   (`run from the declared dispatch directory: DIR`).
+   (`run from the declared dispatch directory: DIR`). Reads the host
+   configuration `host apply` keeps (`/var/lib/fffactory/host.json`) for the
+   factory's ID and its host key, which the [pickup comment](#the-pickup-comment)
+   names; one it cannot read (`the host configuration could not be read`) or
+   for another hostname (`the host configuration is for another worker`) fails
+   the tick.
 3. Takes the dispatch lock ([dispatch trigger §The trigger's contract](dispatch-trigger.md#the-triggers-contract)),
    `/home/factory/.local/state/fffactory/dispatch.lock`, in the `factory`
    account's own state directory whatever the backend, created if missing,
@@ -237,8 +243,9 @@ rules are `src/domain/dispatch-policy.ts`, its reads and launch
    manifest declares (not a link, its own Git top level, the declared GitHub
    remote, the declared branch, nothing uncommitted or untracked), or every
    epic is considered and skipped with why. Then lists its open pull requests.
-6. For each epic, by number: it is ready when it has captured tasks (`ffflow-task`
-   and `epic-N`), every one open, none depending on an open issue outside the
+6. For each epic, by number: it is ready when no [pickup comment](#the-pickup-comment)
+   by dispatch's own login holds it (`picked up by dispatch`), read first, and it
+   has captured tasks (`ffflow-task` and `epic-N`), every one open, none depending on an open issue outside the
    epic (`Depends on: #N` at a line's start in its body or a comment), none
    named by an open pull request's title or body (`#N`, the exact number), and
    no remote `epic/N` branch exists.
@@ -257,7 +264,9 @@ rules are `src/domain/dispatch-policy.ts`, its reads and launch
    identity, in the epic lane, the checkout, `origin/BRANCH`, the branch
    `dispatch/epic-N-STAMP`, the `/fff:work-epic N` invocation, which tells the
    agent to create `epic/N` from `origin/BRANCH` in "this fresh worktree"
-   (`workEpicInvocation`), and the schedule's provider, model and mode.
+   (`workEpicInvocation`), and the schedule's provider, model and mode. Once
+   the run started, and only then, it posts the epic's
+   [pickup comment](#the-pickup-comment).
 7. Prints its summary.
 
 Its commands are the Python dispatcher's, with the same arguments, in the
@@ -278,8 +287,8 @@ the same way.
 What it prints is the agent's timeline's, not a protocol document, JSON
 indented by two spaces: `host`, `cap`, `running`, `considered` (`repository`,
 `epic`), `skipped` (`repository`, `epic` but for an adoption failure,
-`reason`), `started` (`repository`, `epic`, `agent_id`) and `running_after`;
-exit 0. `cap`, `running` and `running_after` are per lane, each an object
+`reason`), `started` (`repository`, `epic`, `agent_id`, and `warning` only
+when its pickup comment was not posted) and `running_after`; exit 0. `cap`, `running` and `running_after` are per lane, each an object
 naming every lane: the lane's slots, those taken when the tick read the lanes,
 and those taken once its launches took theirs, for example `"cap": {"epic":
 1, "issue": 1}`. A reason may carry a command's error, as the Python's did. Anything
@@ -296,18 +305,69 @@ placed repository passed ([The `WorkflowQueue` connector](#the-workflowqueue-con
 
 Tested in `tests/host/dispatcher.test.ts`, in process against a worker laid out
 in a temporary root: a real local Git remote standing in for GitHub's, the
-release's real adoption check and repository program, a stand-in `gh`, and a
-fake execution backend holding the runs (the real Paseo backend over a stand-in
+release's real adoption check and repository program, a stand-in `gh` keeping
+the issues' comments, and a fake execution backend holding the runs (the real Paseo backend over a stand-in
 auth wrapper where a case goes through it end to end). It covers every
 scenario the Python tests held, and the exact run request and GitHub commands,
 the caller's environment reaching them and the backend, a run for another epic
 or another repository's run for the same epic being no duplicate, the
 end-to-end launch and duplicate list through the Paseo backend, the lock and
 the Python dispatcher's, the failures of a tick (the epic's runs unreadable, a
-run not started) and output that is not UTF-8.
+run not started, the host configuration missing or another worker's) and output
+that is not UTF-8.
 `tests/domain/dispatch-policy.test.ts` covers the rules,
 `tests/host/dispatch.test.ts` the root adoption, `tests/cli/host.test.ts` the
 command's output and exit codes, root refused among them.
+
+### The pickup comment
+
+Right after dispatch started a run, it comments on the work's issue (an epic's
+today), so the pickup shows on GitHub. The comment (`pickupComment`) names the
+factory by its ID, the worker by its host key, the run's agent by the
+backend's ID and the UTC launch time (to the second, `2026-11-09T07:05:03Z`, the
+attempt stamp's instant), says how to let dispatch pick the work up again, and
+ends with a hidden marker:
+
+```text
+<!-- fffactory:dispatched kind=epic repository=product work_item=101 factory=fff-aaaa1111 worker=builder-1 agent=agent-1 launched_at=2026-11-09T07:05:03Z -->
+```
+
+The marker's pairs are separated by single spaces, each value with whitespace,
+`%`, `<` and `>` percent-encoded (read back with `decodeURIComponent`), so it
+stays one HTML comment whatever the agent's ID. It is posted with `gh issue
+comment N --repo OWNER/NAME --body-file -`, the body on standard input, never an
+argument, in the caller's environment within a command's 15 minutes, only once
+`startRun` answered `started`: a launch that fails posts nothing (and fails the
+tick). A post that fails (`gh` exiting non-zero or timing out) leaves the run
+launched and its slot taken; its `started` entry carries `warning`, `pickup
+comment failed: ` and the error, and the tick goes on and exits 0.
+
+The marker also holds the work. Dispatch reads its own GitHub login once a
+tick, when the first epic's readiness needs it (`gh api user --jq .login`), and
+each epic's comments first in its readiness (`gh issue view N --repo OWNER/NAME
+--json comments`, which reads every comment, however many pages). A comment
+carrying the marker and written by that login, compared regardless of case
+(`isPickupMarker`), holds the epic: it is skipped `picked up by dispatch`,
+whatever worker or factory picked it up, and nothing more of it is read. A
+marker by any other author, a person's quoted or pasted one, holds nothing. A
+login it cannot read (`gh` failing, or answering an empty one: `dispatch's
+GitHub login could not be read`) or comments it cannot read fail the tick
+before that epic is launched, so missing comments never launch work twice.
+
+Re-dispatching held work is a human act: delete the marker comment on the
+work's issue. That lifts only the marker's hold: a run the worker's backend
+holds for it (`existing dispatched agent`) and its remote `epic/N` branch still
+hold it. Dispatch never edits or deletes a comment, its own included.
+
+Tested in `tests/domain/dispatch-policy.test.ts` (the comment's text, the
+marker's encoding, recognition by author and case, the skip and failure words)
+and `tests/host/dispatcher.test.ts` with the stand-in `gh`: exactly one comment
+after the launch, its body on standard input and in no argument; dispatch's own
+marker holding the epic before its tasks are read, also for another worker's
+next tick; another author's marker holding nothing; the login read once a
+tick and each epic's comments; a failed post reported in the summary with the
+run launched and the tick ending; no comment when the launch fails; and a
+login or comments it cannot read failing the tick with nothing launched.
 
 ## Capacity
 
@@ -531,8 +591,8 @@ configuration flag alone.
 | The FFFlow/GitHub adapter over `HostTransport` | infrastructure | `src/infrastructure/ffflow-github-workflow-queue.ts` |
 | The versioned desired and observed dispatch documents, the not-requested projection that stops dispatch and how stopping ended (`DispatchStop`) | domain (pure) | `src/domain/dispatch-projection.ts` |
 | The root endpoint, asset installation, privilege drop, persisted observation, the trigger reconciled and inspected through `DispatchTrigger`, and registering the placed checkouts present on disk after the schedule | host | `src/host/dispatch.ts` |
-| Dispatch policy: the placed repositories, readiness, the lanes (`LANES`) and each lane's capacity by the busy rule, the launch's names and invocation, and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
-| The dispatcher: GitHub and Git reads as `factory`, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check (also in process from root for `dispatch adoption`), the runs from the backend for each lane's capacity and the duplicate check, the launch through its `startRun`, naming no backend's command | host | `src/host/dispatcher.ts` |
+| Dispatch policy: the placed repositories, readiness, the lanes (`LANES`) and each lane's capacity by the busy rule, the launch's names and invocation, the pickup comment and its marker's hold (`pickupComment`, `isPickupMarker`), and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
+| The dispatcher: GitHub and Git reads as `factory`, the host configuration's factory and host key, dispatch's login and each epic's comments, the pickup comment posted after a launch, its only GitHub write, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check (also in process from root for `dispatch adoption`), the runs from the backend for each lane's capacity and the duplicate check, the launch through its `startRun`, naming no backend's command | host | `src/host/dispatcher.ts` |
 | `host dispatch run [--adoption-only]`, refused as root | host (driving) | `src/cli/commands/host.ts` |
 | The dispatch skill | release assets | `assets/steps/dispatch/skill/` |
 
@@ -558,4 +618,5 @@ TypeScript, `host dispatch run`: [#142](https://github.com/yaunder/fffactory/iss
 ([#107](https://github.com/yaunder/fffactory/issues/107)). The skill and the
 workflow queue's words backend-neutral:
 [#145](https://github.com/yaunder/fffactory/issues/145). Dispatch lanes:
-[#164](https://github.com/yaunder/fffactory/issues/164).
+[#164](https://github.com/yaunder/fffactory/issues/164). The pickup comment:
+[#165](https://github.com/yaunder/fffactory/issues/165).

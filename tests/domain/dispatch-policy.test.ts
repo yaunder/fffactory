@@ -20,7 +20,11 @@ import {
   githubSlug,
   isClosed,
   isOpen,
+  isPickupMarker,
   LANES,
+  type Pickup,
+  pickupComment,
+  pickupCommentFailed,
   pullRequestFor,
   SKIPS,
   toolText,
@@ -212,6 +216,71 @@ describe("an epic's readiness", () => {
     expect(SKIPS.capReached).toBe("host cap reached");
     expect(SKIPS.dispatched).toBe("existing dispatched agent");
     expect(SKIPS.adoption("x: y")).toBe("FFFlow adoption check failed: x: y");
+    expect(SKIPS.pickedUp).toBe("picked up by dispatch");
+  });
+});
+
+describe("the pickup comment (dispatch §The pickup comment)", () => {
+  const pickup: Pickup = {
+    work: { kind: "epic", repository: "product", workItem: 101 },
+    factory: "fff-aaaa1111",
+    worker: "builder-1",
+    agentId: "agent-1",
+    launchedAt: new Date("2026-11-09T07:05:03.999Z"),
+  };
+
+  test("names the factory, the worker, the run's agent and its UTC launch time, then its marker", () => {
+    expect(pickupComment(pickup)).toBe(
+      [
+        "Dispatch picked up this epic.",
+        "",
+        "- Factory: `fff-aaaa1111`",
+        "- Worker: `builder-1`",
+        "- Agent: `agent-1`",
+        "- Launched: 2026-11-09T07:05:03Z",
+        "",
+        "Dispatch will not launch it again while this comment stands. Delete it to let " +
+          "dispatch pick the epic up again.",
+        "",
+        "<!-- fffactory:dispatched kind=epic repository=product work_item=101 " +
+          "factory=fff-aaaa1111 worker=builder-1 agent=agent-1 launched_at=2026-11-09T07:05:03Z -->",
+      ].join("\n"),
+    );
+  });
+
+  test("says which kind of work it picked up", () => {
+    const issue = pickupComment({ ...pickup, work: { ...pickup.work, kind: "issue" } });
+    expect(issue).toStartWith("Dispatch picked up this issue.\n");
+    expect(issue).toContain("pick the issue up again.");
+    expect(issue).toContain("<!-- fffactory:dispatched kind=issue ");
+  });
+
+  test("its marker stays one HTML comment, each value encoded, whatever the agent's ID", () => {
+    const body = pickupComment({ ...pickup, agentId: "a --> b" });
+    expect(body).toContain(" agent=a%20--%3E%20b ");
+    expect(body.split("-->")).toHaveLength(3);
+    expect(body.endsWith(" -->")).toBe(true);
+  });
+
+  test("only a marker dispatch's own login wrote holds the work, its login in any case", () => {
+    const body = pickupComment(pickup);
+    expect(isPickupMarker(body, "factory-bot", "factory-bot")).toBe(true);
+    expect(isPickupMarker(body, "Factory-Bot", "factory-bot")).toBe(true);
+    expect(isPickupMarker(`Quoted:\n\n${body}\n`, "factory-bot", "factory-bot")).toBe(true);
+    expect(isPickupMarker(body, "someone-else", "factory-bot")).toBe(false);
+    expect(isPickupMarker(body, "", "")).toBe(false);
+    expect(isPickupMarker("Dispatch picked up this epic.", "factory-bot", "factory-bot")).toBe(
+      false,
+    );
+    expect(isPickupMarker("<!-- fffactory:dispatchedx -->", "factory-bot", "factory-bot")).toBe(
+      false,
+    );
+  });
+
+  test("a failed post's words", () => {
+    expect(pickupCommentFailed("gh issue comment: HTTP 403")).toBe(
+      "pickup comment failed: gh issue comment: HTTP 403",
+    );
   });
 });
 

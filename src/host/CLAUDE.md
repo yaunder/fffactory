@@ -73,6 +73,14 @@ Rules:
   backend's command, flag, label or environment. `rootAdoption` is the same adoption check, in
   process for the activator's `dispatch adoption`, as root, each check dropped to `factory`. It
   takes the backend selection as a parameter only so its tests can give a fake.
+- The dispatcher's only GitHub write is the pickup comment (`docs/specs/dispatch.md` §The pickup
+  comment), posted on the work's issue once `startRun` answered `started`, never before, its body
+  on `gh`'s standard input (`RunOptions.stdin`), never an argument, naming the factory ID and host
+  key read from the host configuration (`host.json`); a failed post is the started run's
+  `warning`, never the tick's failure. It reads dispatch's login at most once a tick, when an epic
+  first needs it (`Tick.login`), and each epic's comments first in its readiness, a marker by that
+  login holding the epic; a login or comments it cannot read fail the tick. The comment and the
+  hold take any work (`LaunchedWork`), not only an epic. It never edits or deletes a comment.
 - The worker reaches its execution backend only through `ExecutionBackend` and its trigger only
   through `DispatchTrigger`, each chosen in one place; `paseo-backend.ts` and `paseo-trigger.ts`
   are the only code here naming Paseo's behavior (`tests/execution-backend-boundary.test.ts`;

@@ -61,6 +61,9 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   root, a real bare Git remote that `GIT_CONFIG_GLOBAL`'s `insteadOf` puts in GitHub's place,
   the release's real FFFlow adoption check and repository program (the latter behind a wrapper
   recording each mode), a stand-in `gh` on the caller's `PATH` answering by `MOCK_READINESS`,
+  keeping each issue's comments (a posted one, its body read from standard input, added as
+  dispatch's login's, `factory-bot`, or refused while `commentFails` is there), the host
+  configuration `host apply` keeps, of factory `test`'s worker `host`,
   and the runs from `support/fake-execution-backend.ts`, read afresh from the test's world
   (each dispatched run with the work it was launched for and its lane, or none for one launched
   before lanes), whose `startRun` records the request and takes its lane's slot. Where a case

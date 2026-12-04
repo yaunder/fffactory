@@ -28,8 +28,10 @@ import {
   dispatchProjection,
   dispatchProjectionJson,
 } from "../../src/domain/dispatch-projection";
+import { type Pickup, pickupComment } from "../../src/domain/dispatch-policy";
+import { hostProjection, hostProjectionJson } from "../../src/domain/host-projection";
 import { WORKER_PATHS } from "../../src/domain/host-protocol";
-import type { Release } from "../../src/domain/instance";
+import type { FactoryId, HostKey, Release } from "../../src/domain/instance";
 import {
   ADOPTION_CHECK,
   REPOSITORY_MANIFEST_PATH,
@@ -58,6 +60,8 @@ import { fakeExecutionBackend } from "../support/fake-execution-backend";
 const REPOSITORY_STEPS = join(import.meta.dir, "../../assets/steps/repositories");
 const HOST = "test-host";
 const REMOTE = "https://github.com/acme/product.git";
+/** Dispatch's own GitHub login, as the stand-in `gh` answers `gh api user`. */
+const LOGIN = "factory-bot";
 /** Each case clones, commits and runs the release's real repository programs. */
 const SLOW = 60_000;
 
@@ -85,6 +89,8 @@ function paths(base: string) {
     run: join(base, "run.json"),
     ls: join(base, "ls.jsonl"),
     gh: join(base, "gh.jsonl"),
+    comments: join(base, "comments.json"),
+    commentFails: join(base, "comment-fails"),
     sync: join(base, "sync-calls"),
     gitconfig: join(base, "gitconfig"),
   };
@@ -107,16 +113,37 @@ async function standIn(path: string, body: string) {
   });
 }
 
-/** GitHub as the Python test's mock answered it, by MOCK_READINESS. */
+/**
+ * GitHub as the Python test's mock answered it, by MOCK_READINESS, and its issues' comments: read
+ * from the test's world by issue, a posted one, its body from standard input, added to it as
+ * dispatch's login's (`factory-bot`), and refused while `commentFails` is there.
+ */
 const GH = String.raw`
-appendFileSync(files.gh, JSON.stringify({ args: a, marker: process.env.MOCK_MARKER ?? null }) + "\n");
+const entry = { args: a, marker: process.env.MOCK_MARKER ?? null };
+const posting = a[0] === "issue" && a[1] === "comment";
+if (posting) Object.assign(entry, { stdin: readFileSync(0, "utf8"), launched: existsSync(files.run) });
+appendFileSync(files.gh, JSON.stringify(entry) + "\n");
 const mode = process.env.MOCK_READINESS ?? "ready";
 if (mode === "undecodable") { process.stdout.write(new Uint8Array([0x5b, 0xff, 0x5d])); process.exit(0); }
 if (mode === "invalid") { console.log("not JSON"); process.exit(0); }
+const comments = existsSync(files.comments) ? JSON.parse(readFileSync(files.comments, "utf8")) : {};
 let value;
-if (a[0] === "issue" && a[1] === "list")
+if (a[0] === "api" && a[1] === "user") {
+  if (mode === "login-fails") { console.error("HTTP 401: Bad credentials"); process.exit(1); }
+  console.log(mode === "no-login" ? "" : "factory-bot");
+  process.exit(0);
+} else if (posting) {
+  if (existsSync(files.commentFails)) { console.error("HTTP 403: Resource not accessible"); process.exit(1); }
+  (comments[a[2]] ??= []).push({ author: { login: "factory-bot" }, body: entry.stdin });
+  writeFileSync(files.comments, JSON.stringify(comments));
+  console.log("https://github.com/acme/product/issues/" + a[2] + "#issuecomment-1");
+  process.exit(0);
+} else if (a[0] === "issue" && a[1] === "view" && a.at(-1) === "comments") {
+  if (mode === "comments-fail") { console.error("HTTP 502: Bad Gateway"); process.exit(1); }
+  value = { comments: comments[a[2]] ?? [] };
+} else if (a[0] === "issue" && a[1] === "list")
   value = a.includes("ready")
-    ? [{ number: 101, title: "Epic: Test", state: "OPEN" }]
+    ? [{ number: 101, title: "Epic: Test", state: "OPEN" }, ...(mode === "two-epics" ? [{ number: 103, title: "Epic: Other", state: "OPEN" }] : [])]
     : [{ number: 102, title: "T1: Test", state: "OPEN", body: "Acceptance criteria" }];
 else if (a[0] === "issue" && a[1] === "view")
   value = a[2] === "300"
@@ -213,6 +240,12 @@ async function writeProjection(active = true) {
   await writeFile(join(root, DISPATCH_PROJECTION_PATH), dispatchProjectionJson(projection));
 }
 
+/** The host configuration `host apply` keeps, of factory `test`'s worker `host` (`test-host`). */
+async function writeConfiguration(factory = "test") {
+  const projection = hostProjection(factory as FactoryId, "host" as HostKey, "0.3.0" as Release);
+  await writeFile(join(root, WORKER_PATHS.configuration), hostProjectionJson(projection));
+}
+
 async function writeManifest(branch = "main") {
   await writeFile(
     join(root, REPOSITORY_MANIFEST_PATH),
@@ -269,6 +302,7 @@ beforeEach(async () => {
   git(["push", "--quiet", "origin", "main"], files.checkout);
   git(["remote", "set-url", "origin", REMOTE], files.checkout);
   await writeManifest();
+  await writeConfiguration();
   schedule = {
     cron: "*/17 * * * *",
     timezone: "America/Chicago",
@@ -404,6 +438,36 @@ const invocation = (base = "origin/main") =>
   "/fff:work-epic 101\n\nThis fresh worktree starts on a dispatch branch; create " +
   `epic/101 from ${base} here as work-epic requires.`;
 
+interface GhCall {
+  readonly args: string[];
+  readonly marker: string | null;
+  readonly stdin?: string;
+  readonly launched?: boolean;
+}
+
+/** Every command the stand-in `gh` was run with, in order. */
+const ghCalls = async () => (await lines(files.gh)) as GhCall[];
+
+/** The comments dispatch asked `gh` to post. */
+const posted = async () =>
+  (await ghCalls()).filter(({ args }) => args[0] === "issue" && args[1] === "comment");
+
+/** The pickup this worker's launch of epic 101 makes, at the worker's clock. */
+const pickup = (overrides: Partial<Pickup> = {}): Pickup => ({
+  work: { kind: "epic", repository: "product", workItem: 101 },
+  factory: "test",
+  worker: "host",
+  agentId: "agent-1",
+  launchedAt: new Date("2026-11-09T07:05:03Z"),
+  ...overrides,
+});
+
+/** Comments on `issue` in GitHub's world, each by its author. */
+async function commented(issue: number, ...comments: [author: string, body: string][]) {
+  const list = comments.map(([login, body]) => ({ author: { login }, body }));
+  await writeFile(files.comments, JSON.stringify({ [issue]: list }));
+}
+
 describe("launching (dispatch §The dispatcher)", () => {
   test(
     "starts one run, then respects the cap",
@@ -420,6 +484,8 @@ describe("launching (dispatch §The dispatcher)", () => {
       expect(request.invocation.startsWith("/fff:work-epic 101\n")).toBe(true);
       expect(request.invocation).not.toContain("epic:<id>");
       expect(request.invocation).toContain("create epic/101 from origin/main");
+      // Its pickup comment deleted, the epic is held by the lane's slot alone.
+      await rm(files.comments);
       const second = await invoke();
       expect(second.started).toEqual([]);
       expect(second.skipped[0]?.reason).toBe("host cap reached");
@@ -630,6 +696,147 @@ describe("launching (dispatch §The dispatcher)", () => {
       const request = await launchRequest();
       expect(request.base).toBe("origin/develop");
       expect(request.invocation).toBe(invocation("origin/develop"));
+    },
+    SLOW,
+  );
+});
+
+describe("the pickup comment (dispatch §The pickup comment)", () => {
+  test(
+    "a launched epic gets exactly one, posted after the launch, its body on standard input",
+    async () => {
+      const summary = await invoke();
+      expect(summary.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
+      const comments = await posted();
+      expect(comments).toEqual([
+        {
+          args: ["issue", "comment", "101", "--repo", "acme/product", "--body-file", "-"],
+          marker: "the caller's",
+          stdin: pickupComment(pickup()),
+          launched: true,
+        },
+      ]);
+      // Its body only ever on standard input: no argument of any gh command carries it.
+      const marker = "fffactory:dispatched";
+      for (const { args } of await ghCalls())
+        expect(args.some((arg) => arg.includes(marker))).toBe(false);
+    },
+    SLOW,
+  );
+
+  test(
+    "dispatch's own marker holds the epic, read before its tasks, and nothing else runs",
+    async () => {
+      await commented(101, ["someone", "Looks good"], [LOGIN, pickupComment(pickup())]);
+      const summary = await invoke();
+      expect(summary.considered).toEqual([{ repository: "product", epic: 101 }]);
+      expect(summary.skipped).toEqual([
+        { repository: "product", epic: 101, reason: "picked up by dispatch" },
+      ]);
+      expect(summary.started).toEqual([]);
+      expect((await ghCalls()).map(({ args }) => args.slice(0, 3))).toEqual([
+        ["issue", "list", "--repo"],
+        ["pr", "list", "--repo"],
+        ["api", "user", "--jq"],
+        ["issue", "view", "101"],
+      ]);
+      expect(await readFile(files.sync).catch(() => "")).toBe("");
+      expect(await launched()).toBe(false);
+    },
+    SLOW,
+  );
+
+  test(
+    "another worker's tick, holding none of the runs, finds the epic picked up",
+    async () => {
+      expect((await invoke()).started).toHaveLength(1);
+      await agents();
+      await rm(files.run);
+      const summary = await invoke();
+      expect(summary.skipped).toEqual([
+        { repository: "product", epic: 101, reason: "picked up by dispatch" },
+      ]);
+      expect(await launched()).toBe(false);
+      expect(await posted()).toHaveLength(1);
+    },
+    SLOW,
+  );
+
+  test(
+    "another author's marker holds nothing",
+    async () => {
+      await commented(101, ["someone", pickupComment(pickup({ agentId: "agent-0" }))]);
+      const summary = await invoke();
+      expect(summary.skipped).toEqual([]);
+      expect(summary.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
+      expect(await posted()).toHaveLength(1);
+    },
+    SLOW,
+  );
+
+  test(
+    "reads dispatch's login once a tick, and each epic's comments",
+    async () => {
+      const summary = await invoke("two-epics");
+      expect(summary.skipped).toEqual([
+        { repository: "product", epic: 103, reason: "host cap reached" },
+      ]);
+      const calls = (await ghCalls()).map(({ args }) => args);
+      expect(calls.filter((args) => args[0] === "api")).toEqual([
+        ["api", "user", "--jq", ".login"],
+      ]);
+      expect(calls.filter((args) => args.at(-1) === "comments")).toEqual([
+        ["issue", "view", "101", "--repo", "acme/product", "--json", "comments"],
+        ["issue", "view", "103", "--repo", "acme/product", "--json", "comments"],
+      ]);
+    },
+    SLOW,
+  );
+
+  test(
+    "a post that fails leaves the run launched and says so in the summary, and the tick ends",
+    async () => {
+      await writeFile(files.commentFails, "");
+      const tick = await dispatcher();
+      expect(tick).toMatchObject({ kind: "dispatched" });
+      if (tick.kind !== "dispatched") return;
+      expect(tick.summary.started).toEqual([
+        {
+          repository: "product",
+          epic: 101,
+          agent_id: "agent-1",
+          warning: "pickup comment failed: gh issue comment: HTTP 403: Resource not accessible",
+        },
+      ]);
+      expect(tick.summary.running_after).toEqual({ epic: 1, issue: 0 });
+      expect(await launched()).toBe(true);
+    },
+    SLOW,
+  );
+
+  test(
+    "no comment when the launch fails",
+    async () => {
+      const chosen = fakeExecutionBackend({
+        startRun: { kind: "failed", reason: "starting a Paseo run exited with status 1" },
+      });
+      expect(await dispatcher({ select: chosen.select })).toMatchObject({ kind: "failed" });
+      expect(await posted()).toEqual([]);
+    },
+    SLOW,
+  );
+
+  test.each([
+    ["a login it cannot read", "login-fails", "gh api user: HTTP 401: Bad credentials"],
+    ["an empty login", "no-login", "dispatch's GitHub login could not be read"],
+    ["comments it cannot read", "comments-fail", "gh issue view: HTTP 502: Bad Gateway"],
+  ])(
+    "%s fails the tick before anything is launched",
+    async (_name, mode, reason) => {
+      expect(await dispatcher({ mode })).toEqual({ kind: "failed", reason });
+      expect(await readFile(files.sync).catch(() => "")).toBe("");
+      expect(await launched()).toBe(false);
+      expect(await posted()).toEqual([]);
     },
     SLOW,
   );
@@ -1008,6 +1215,8 @@ describe("readiness (dispatch §The dispatcher)", () => {
           "--json",
           "number,title,body,headRefName",
         ],
+        ["api", "user", "--jq", ".login"],
+        ["issue", "view", "101", "--repo", "acme/product", "--json", "comments"],
         [
           "issue",
           "list",
@@ -1147,6 +1356,16 @@ describe("what fails the tick (exit 1, nothing on standard output)", () => {
       "host test-host is absent from the deployed manifest",
     ],
     ["no manifest", () => rm(join(root, REPOSITORY_MANIFEST_PATH)), undefined],
+    [
+      "no host configuration",
+      () => rm(join(root, WORKER_PATHS.configuration)),
+      "the host configuration could not be read",
+    ],
+    [
+      "a host configuration for another worker",
+      () => writeConfiguration("other"),
+      "the host configuration is for another worker",
+    ],
     ["a pending projection", () => writeProjection(false), "dispatch is not active for this host"],
     [
       "a projection for another worker",

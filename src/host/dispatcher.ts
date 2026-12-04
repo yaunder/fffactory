@@ -4,9 +4,10 @@
  * epics into runs the execution backend hosts, one at a time, judged by `domain/dispatch-policy.ts`
  * over what it reads here: GitHub through `gh`, the checkouts through `git` and the release's
  * repository programs, and the runs through `ExecutionBackend.runs`. It starts a run only
- * through `ExecutionBackend.startRun`, naming no backend's command, flag or label. It never
- * merges, force-pushes, deletes branches, closes issues, deploys infrastructure or converges
- * hosts.
+ * through `ExecutionBackend.startRun`, naming no backend's command, flag or label. Its one GitHub
+ * write is the pickup comment it posts on a launched work's issue; it never merges,
+ * force-pushes, deletes branches, closes, labels or edits issues, deploys infrastructure or
+ * converges hosts.
  *
  * It is the Python `factory-dispatch` it replaces, ported faithfully: the same commands in the
  * environment and directory it was started with, the same rules, summary and exit codes; the
@@ -29,9 +30,12 @@ import {
   githubSlug,
   isClosed,
   isOpen,
+  isPickupMarker,
   LANES,
   type PerLane,
   type PullRequest,
+  pickupComment,
+  pickupCommentFailed,
   pullRequestFor,
   SKIPS,
   type Skipped,
@@ -41,6 +45,8 @@ import {
   workEpicInvocation,
 } from "../domain/dispatch-policy";
 import { DISPATCH_PROJECTION_PATH, parseDispatchProjection } from "../domain/dispatch-projection";
+import { parseHostProjection } from "../domain/host-projection";
+import { WORKER_PATHS } from "../domain/host-protocol";
 import {
   ADOPTION_CHECK,
   REPOSITORY_MANIFEST_PATH,
@@ -109,6 +115,8 @@ class DispatchError extends Error {}
 interface RunOptions {
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
+  /** Text the command reads on standard input. */
+  readonly stdin?: string;
 }
 
 /** Runs a command to its stripped standard output; a non-zero exit is a `DispatchError`. */
@@ -131,6 +139,7 @@ function asCaller(system: ApplySystem, caller: DispatchCaller): Run {
       await system.run(argv, COMMAND_TIMEOUT_MS, {
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         env: options.env ?? caller.environment,
+        ...(options.stdin === undefined ? {} : { stdin: new TextEncoder().encode(options.stdin) }),
       }),
     );
 }
@@ -307,12 +316,22 @@ interface Tick {
   /** The backend for one call, acting for the caller, within a command's timeout. */
   readonly backend: () => ExecutionBackend;
   readonly host: string;
+  /** The factory's ID and the worker's host key, from its host configuration. */
+  readonly worker: WorkerIdentity;
   readonly schedule: { readonly provider: string; readonly model: string; readonly mode: string };
   readonly considered: ConsideredEpic[];
   readonly skipped: Skipped[];
   readonly started: Started[];
   /** The slots taken in each lane, a launch taking its own. */
   running: Record<Lane, number>;
+  /** Dispatch's own GitHub login, read at most once a tick, when an epic first needs it. */
+  login?: Promise<string>;
+}
+
+/** Who dispatches here, as a pickup comment names it. */
+interface WorkerIdentity {
+  readonly factory: string;
+  readonly worker: string;
 }
 
 /** Whether the backend holds any run dispatch launched for `work`, finished or not. */
@@ -322,9 +341,13 @@ async function previouslyDispatched(tick: Tick, work: LaunchedWork): Promise<boo
   return launchedFor(runs.runs, work).length > 0;
 }
 
-/** Starts the epic's run in a fresh workspace from the checkout, its branch off `base`: its ID. */
+/**
+ * Starts the epic's run in a fresh workspace from the checkout, its branch off `base`: its ID and
+ * when it was launched.
+ */
 async function launch(tick: Tick, reads: RepositoryReads, epic: number, base: string) {
-  const attempt = dispatchStamp(tick.system.now());
+  const launchedAt = tick.system.now();
+  const attempt = dispatchStamp(launchedAt);
   const { provider, model, mode } = tick.schedule;
   const start = await tick.backend().startRun({
     launch: { kind: "epic", repository: reads.repository.alias, workItem: epic, attempt },
@@ -336,7 +359,65 @@ async function launch(tick: Tick, reads: RepositoryReads, epic: number, base: st
   });
   if (start.kind !== "started")
     throw new Error(`the epic's run could not be started: ${start.reason}`);
-  return start.handle.id;
+  return { agentId: start.handle.id, launchedAt };
+}
+
+/** Dispatch's own GitHub login, read once a tick. */
+function dispatchLogin(tick: Tick): Promise<string> {
+  tick.login ??= tick.run(["gh", "api", "user", "--jq", ".login"]).then((login) => {
+    if (login === "") throw new Error("dispatch's GitHub login could not be read");
+    return login;
+  });
+  return tick.login;
+}
+
+/**
+ * Whether a pickup comment dispatch's own login wrote holds the work's issue, every comment read.
+ * Comments it cannot read fail the tick, so work is never launched twice for want of them.
+ */
+async function pickedUp(tick: Tick, repo: string, work: LaunchedWork): Promise<boolean> {
+  const login = await dispatchLogin(tick);
+  const view = ["gh", "issue", "view", String(work.workItem), "--repo", repo];
+  const { comments } = fieldsOf(await json(tick.run, [...view, "--json", "comments"]), "an issue");
+  return listOf(comments, "the issue's comments").some((comment) => {
+    const { author, body } = fieldsOf(comment, "a comment");
+    return isPickupMarker(textOf(body), authorLogin(author), login);
+  });
+}
+
+/** A comment's author's login; none for a deleted account's, which GitHub reports as null. */
+const authorLogin = (author: unknown) =>
+  typeof author === "object" && author !== null
+    ? textOf((author as { login?: unknown }).login)
+    : "";
+
+/**
+ * Posts the pickup comment on the launched work's issue, its body on standard input; why not,
+ * or undefined once posted. A failed post never undoes the launch.
+ */
+async function postPickup(
+  tick: Tick,
+  repo: string,
+  work: LaunchedWork,
+  started: { readonly agentId: string; readonly launchedAt: Date },
+): Promise<string | undefined> {
+  const body = pickupComment({ work, ...tick.worker, ...started });
+  const post = [
+    "gh",
+    "issue",
+    "comment",
+    String(work.workItem),
+    "--repo",
+    repo,
+    "--body-file",
+    "-",
+  ];
+  try {
+    await tick.run(post, { stdin: body });
+    return undefined;
+  } catch (error) {
+    return pickupCommentFailed(error instanceof Error ? error.message : String(error));
+  }
 }
 
 /** The repository's GitHub reads for one tick. */
@@ -382,6 +463,8 @@ async function taskBlocker(tick: Tick, reads: RepositoryReads, task: number, tas
 
 /** Why the epic is not ready, or undefined when it is. */
 async function readiness(tick: Tick, reads: RepositoryReads, epic: number) {
+  const work: LaunchedWork = { kind: "epic", repository: reads.repository.alias, workItem: epic };
+  if (await pickedUp(tick, reads.repo, work)) return SKIPS.pickedUp;
   const list = ["gh", "issue", "list", "--repo", reads.repo, "--state", "all"];
   const labels = ["--label", "ffflow-task", "--label", `epic-${epic}`, "--limit", "1000"];
   const tasks = listOf(
@@ -430,15 +513,19 @@ function prepared(tick: Tick, reads: RepositoryReads, remoteRef: string) {
 /** Why the ready epic was not launched, or undefined once it is. */
 async function launched(tick: Tick, reads: RepositoryReads, epic: number) {
   const alias = reads.repository.alias;
+  const work: LaunchedWork = { kind: "epic", repository: alias, workItem: epic };
   if (capacityReached("epic", tick.running.epic)) return SKIPS.capReached;
-  if (await previouslyDispatched(tick, { kind: "epic", repository: alias, workItem: epic }))
-    return SKIPS.dispatched;
+  if (await previouslyDispatched(tick, work)) return SKIPS.dispatched;
   const remoteRef = `origin/${reads.repository.branch}`;
   const refused = await prepared(tick, reads, remoteRef);
   if (refused !== undefined) return refused;
-  const agentId = await launch(tick, reads, epic, remoteRef);
-  tick.started.push({ repository: alias, epic, agent_id: agentId });
+  const started = await launch(tick, reads, epic, remoteRef);
   tick.running.epic += 1;
+  const warning = await postPickup(tick, reads.repo, work, started);
+  tick.started.push({
+    ...{ repository: alias, epic, agent_id: started.agentId },
+    ...(warning === undefined ? {} : { warning }),
+  });
   return undefined;
 }
 
@@ -542,6 +629,21 @@ async function activeSchedule(system: ApplySystem, caller: DispatchCaller, host:
   return schedule;
 }
 
+/** The factory's ID and this worker's host key, from the host configuration `host apply` keeps. */
+async function workerIdentity(system: ApplySystem, host: string): Promise<WorkerIdentity> {
+  let text: string;
+  try {
+    text = await readFile(join(system.root, WORKER_PATHS.configuration), "utf8");
+  } catch {
+    throw new Error("the host configuration could not be read");
+  }
+  const parsed = parseHostProjection(text);
+  if (!parsed.ok) throw new Error("the host configuration could not be read");
+  const { hostname, factory_id, host_key } = parsed.document;
+  if (hostname !== host) throw new Error("the host configuration is for another worker");
+  return { factory: factory_id, worker: host_key };
+}
+
 /**
  * Takes the dispatch lock, created if missing, and the Python dispatcher's while Paseo's home is
  * there; another tick holding either fails this one, with neither held.
@@ -572,12 +674,13 @@ async function dispatchTick(
   const host = system.hostname().split(".")[0] ?? "";
   const placed = await placedOn(system, host);
   const schedule = await activeSchedule(system, caller, host);
+  const worker = await workerIdentity(system, host);
   const held = await dispatchLocks(system);
   try {
     const run = asCaller(system, caller);
     const backend = () => select(system, COMMAND_TIMEOUT_MS, caller.environment);
     const tick: Tick = {
-      ...{ system, caller, run, backend, host, schedule },
+      ...{ system, caller, run, backend, host, worker, schedule },
       ...{ considered: [], skipped: [], started: [], running: { epic: 0, issue: 0 } },
     };
     return await locked(tick, select, placed);

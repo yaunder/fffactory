@@ -16,7 +16,8 @@ is that release's own dispatcher. The command refuses root and a different worki
 directory. Never run it from a worktree the execution backend created, an
 unmerged branch, or a laptop checkout when operating a host.
 Print its JSON summary to the timeline, including considered epics, skip reasons,
-agents started, and each dispatch lane's cap and running agents before and after.
+agents started (with any `pickup comment failed` warning), and each dispatch
+lane's cap and running agents before and after.
 When it exits non-zero, print its one-line error instead. Do not manually start
 agents to work around a skip or a failed run.
 
@@ -36,5 +37,13 @@ criteria, or review cap reached, remain visible in the agent timeline and any
 question or permission queue the execution backend keeps. An enrolled client
 can answer there. Do not silently retry or discard that worktree.
 
-The dispatcher never merges, force-pushes, deletes branches or worktrees,
-closes issues, deploys infrastructure, or runs host convergence.
+Right after it starts an agent, the dispatcher comments on the epic's issue,
+naming the factory, worker, agent and UTC launch time, with a hidden
+`<!-- fffactory:dispatched … -->` marker. An epic carrying that marker in a
+comment by dispatch's own GitHub login is skipped `picked up by dispatch`.
+Re-dispatching such an epic is a human act: a person deletes the marker comment.
+Never delete, edit or post one yourself.
+
+The pickup comment is the dispatcher's only GitHub write. The dispatcher
+never merges, force-pushes, deletes branches or worktrees, closes, labels or
+edits issues, deploys infrastructure, or runs host convergence.

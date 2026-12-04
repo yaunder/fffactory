@@ -670,6 +670,10 @@ dispatch agent's timeline names the exact reason
 - one of its tasks is not open, or an open pull request mentions it;
 - a task depends on an open issue outside the epic;
 - an `epic/<id>` branch already exists on the remote;
+- the epic is `picked up by dispatch`: a comment by dispatch's own GitHub
+  login carries its `<!-- fffactory:dispatched … -->` marker. To dispatch it
+  again, delete that comment on the epic's issue; an existing run or
+  `epic/<id>` branch still holds it;
 - the host is at its cap: an agent dispatch started is working or needs
   input. Wait for it to finish its turn, or answer its permission request;
 - a Paseo agent already dispatched for the epic still exists: the epic stays

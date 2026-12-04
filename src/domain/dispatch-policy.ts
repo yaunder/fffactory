@@ -1,14 +1,15 @@
 /**
- * Dispatch policy (`docs/specs/dispatch.md` §The dispatcher, §Capacity): the pure rules the
- * worker's dispatcher (`host/dispatcher.ts`) applies to what it observed: which repositories it
- * considers, when an epic is ready, its lanes and the slots taken in each, what a launch is
- * named, and the summary it prints. Its expressions are the Python dispatcher's it replaces, so
+ * Dispatch policy (`docs/specs/dispatch.md` §The dispatcher, §Capacity, §The pickup comment): the
+ * pure rules the worker's dispatcher (`host/dispatcher.ts`) applies to what it observed: which
+ * repositories it considers, when an epic is ready, its lanes and the slots taken in each, what a
+ * launch is named, the comment that says a launch picked up its work and holds it, and the
+ * summary it prints. Its expressions are the Python dispatcher's it replaces, so
  * readiness is unchanged by the port for the ASCII, LF or CRLF text GitHub's markers are
  * written in.
  */
 import { workerActivity } from "./control-plane";
 import { array, type Fields, Invalid, record } from "./protocol-fields";
-import { inLane, type Lane, type Run } from "./run";
+import { inLane, type Lane, type LaunchedWork, type Run } from "./run";
 
 // TODO(re-evaluate when an operator needs another lane or more than one slot in one): declare lanes in factory.json
 /**
@@ -194,7 +195,70 @@ export const SKIPS = {
   capReached: "host cap reached",
   dispatched: "existing dispatched agent",
   adoption: (error: string) => `FFFlow adoption check failed: ${error}`,
+  pickedUp: "picked up by dispatch",
 } as const;
+
+/** A launch's pickup, as its comment names it. */
+export interface Pickup {
+  readonly work: LaunchedWork;
+  /** The factory's ID. */
+  readonly factory: string;
+  /** The worker's host key. */
+  readonly worker: string;
+  /** The started run's agent, by the backend's ID for it. */
+  readonly agentId: string;
+  readonly launchedAt: Date;
+}
+
+/** The hidden marker's name: `<!-- fffactory:dispatched key=value ... -->`. */
+const PICKUP_MARKER = "fffactory:dispatched";
+const MARKED = new RegExp(`<!-- ${PICKUP_MARKER}(?: \\S+)* -->`);
+
+/** A marker value with whitespace, `%`, `<` and `>` percent-encoded: never a separator or `-->`. */
+const markerValue = (value: string) => value.replace(/[%\s<>]/gu, encodeURIComponent);
+
+/** `now` in UTC to the second, `YYYY-MM-DDTHH:MM:SSZ`. */
+const utcSecond = (now: Date) => now.toISOString().replace(/\.\d+Z$/, "Z");
+
+/**
+ * The comment dispatch posts on the work's issue once its run started: what picked it up, where,
+ * and when, then its hidden marker, each value percent-encoded so the marker stays one HTML
+ * comment and parses as space-separated `key=value` pairs, decoded with `decodeURIComponent`.
+ */
+export function pickupComment(pickup: Pickup): string {
+  const { work, factory, worker, agentId } = pickup;
+  const launchedAt = utcSecond(pickup.launchedAt);
+  const fields = {
+    ...{ kind: work.kind, repository: work.repository, work_item: String(work.workItem) },
+    ...{ factory, worker, agent: agentId, launched_at: launchedAt },
+  };
+  const marker = Object.entries(fields)
+    .map(([key, value]) => `${key}=${markerValue(value)}`)
+    .join(" ");
+  return [
+    `Dispatch picked up this ${work.kind}.`,
+    "",
+    `- Factory: \`${factory}\``,
+    `- Worker: \`${worker}\``,
+    `- Agent: \`${agentId}\``,
+    `- Launched: ${launchedAt}`,
+    "",
+    "Dispatch will not launch it again while this comment stands. Delete it to let dispatch " +
+      `pick the ${work.kind} up again.`,
+    "",
+    `<!-- ${PICKUP_MARKER} ${marker} -->`,
+  ].join("\n");
+}
+
+/**
+ * Whether a comment holds its work: it carries the pickup marker and dispatch's own GitHub login
+ * wrote it, logins compared regardless of case. Another author's marker never holds.
+ */
+export const isPickupMarker = (body: string, author: string, login: string): boolean =>
+  login !== "" && author.toLowerCase() === login.toLowerCase() && MARKED.test(body);
+
+/** Why a started run's pickup comment was not posted, as its summary says. */
+export const pickupCommentFailed = (error: string) => `pickup comment failed: ${error}`;
 
 export interface ConsideredEpic {
   readonly repository: string;
@@ -209,6 +273,8 @@ export interface Started {
   readonly repository: string;
   readonly epic: number;
   readonly agent_id: string;
+  /** Present only when its pickup comment was not posted (`pickupCommentFailed`). */
+  readonly warning?: string;
 }
 
 /** What one tick considered, skipped and started, as it prints it, its slots by lane. */
