@@ -105,9 +105,11 @@ compose, and that logic should be agreed with the upstream maintainer before
 the factory encodes it.
 
 Stacked epics, where epic two branches off epic one's branch while that pull
-request awaits merge, are deferred. `work-epic` hard-codes `origin/main` as its
-base today. The change is an upstream contribution, not a fork; see
-[Relationship to upstream](#relationship-to-upstream-ffflow).
+request awaits merge, are not dispatched. FFFlow 0.5.0's `work-epic` supports
+them with `--base <branch>`, and otherwise starts from `branches.trunk` and
+targets `branches.pr_base`; the dispatcher passes no `--base` and starts each
+epic from the repository's declared branch
+([dispatch §The dispatcher and skill](docs/specs/dispatch.md#the-dispatcher-and-skill)).
 
 ## Worktree ownership
 
@@ -239,24 +241,24 @@ Each operator's factory.json owns its inventory; this repository holds none.
 
 ## Relationship to upstream FFFlow
 
-Two changes are needed upstream for the full model. Both are to be proposed
-as pull requests to upstream FFFlow, and are recorded here so the factory
-remembers what it needs and why:
+One change is needed upstream for the full model. It is to be proposed as a
+pull request to upstream FFFlow, and is recorded here so the factory remembers
+what it needs and why:
 
 1. **Executor cartridge for `work-fanout`.** The default keeps
    today's in-session subagent behavior. A `paseo` executor starts each task
    as a top-level Paseo agent in its own worktree. The final report format is
    unchanged.
-2. **`--base <branch>` for `work-epic`.** Allows an epic to
-   branch off another epic's branch, enabling stacked pull requests, with a
-   documented rebase step after the base merges.
 
-Both are additive to the first cut, which dispatches epics off `main` with
-`work-epic` as it exists today. A third topic, how task-level dispatch with
-`work-issue` should treat readiness and inter-task dependencies, is a
-conversation to have upstream before the factory encodes any of it. Standalone
-issues are dispatched with `work-issue` already; adding it to FFFlow's
-integration surface for unattended use is a fourth, smaller request.
+It is additive to the first cut, which dispatches epics with `work-epic` as
+FFFlow 0.5.0 ships it. That release already has `--base <branch>` for stacked
+epics and the `branches.trunk` and `branches.pr_base` branch model; a
+start-only option, for a repository whose declared branch differs from its
+`pr_base`, may be a further request (the dispatch spec's TODO). How task-level
+dispatch with `work-issue` should treat readiness and inter-task dependencies
+is a conversation to have upstream before the factory encodes any of it.
+Standalone issues are dispatched with `work-issue` already; adding it to
+FFFlow's integration surface for unattended use is a smaller request.
 
 ## Deferred
 
