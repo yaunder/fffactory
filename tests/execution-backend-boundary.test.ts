@@ -91,6 +91,15 @@ const CLI = new RegExp(
   ].join("|"),
 );
 
+/**
+ * The labels the Paseo adapter carries a launch identity and its lane in: a label given its value
+ * (`factory-epic=101`, `"factory-lane=" + lane`), or a label's name quoted alone
+ * (`"factory-epic"`). `factory-dispatch` quoted alone is no label: it is the schedule's and the
+ * Python dispatcher's name.
+ */
+const LABELS =
+  /\bfactory-(?:dispatch|repository|epic|issue|lane|dispatched-at)=|["'`]factory-(?:repository|epic|issue|lane|dispatched-at)["'`]/;
+
 /** Paseo's behavior, by what it names. The bare word "Paseo" in prose is not behavior. */
 const BEHAVIOR: readonly Token[] = [
   { name: "the Paseo CLI", pattern: CLI },
@@ -100,6 +109,7 @@ const BEHAVIOR: readonly Token[] = [
   { name: "Paseo's unit", pattern: /\bpaseo\.service\b/ },
   { name: "Paseo's package", pattern: /@getpaseo\b/ },
   { name: "Paseo's auth wrapper", pattern: /\bpaseo-auth\.sh\b/ },
+  { name: "Paseo's labels", pattern: LABELS },
 ];
 
 /**
@@ -334,6 +344,14 @@ describe("the boundary's rules", () => {
     ["Paseo's unit", '["/usr/bin/systemctl", "restart", "paseo.service"]'],
     ["Paseo's package", "npm install --global @getpaseo/cli@0.15.0"],
     ["Paseo's auth wrapper", '"steps/control-plane/paseo-auth.sh"'],
+    ["Paseo's labels", 'const DISPATCHED = ["--label", "factory-dispatch=true"];'],
+    ["Paseo's labels", 'const label = "factory-repository=" + work.repository;'],
+    ["Paseo's labels", '"--label", "factory-epic=101"'],
+    ["Paseo's labels", "args = ['--label', 'factory-issue=7']"],
+    ["Paseo's labels", "--label factory-lane=issue --json"],
+    ["Paseo's labels", "--label factory-dispatched-at=20261109T070503Z"],
+    ["Paseo's labels", 'const LABEL = { epic: "factory-epic", issue: "factory-issue" };'],
+    ["Paseo's labels", "label = 'factory-lane'"],
   ])("%s outside the allow-list fails, naming it: %s", (name, text) => {
     expect(violations(FIXTURE, [file("src/host/new-backend.ts", text)])).toEqual([
       { path: "src/host/new-backend.ts", names: [name] },
@@ -359,6 +377,8 @@ describe("the boundary's rules", () => {
       "{'backend': 'paseo', 'logs': []}",
       "backend: paseo\nstatus: ok",
       'backend = "paseo"\nstart = 1',
+      'const RETIRED_DISPATCHER = "/usr/local/bin/factory-dispatch";',
+      'name: "factory-dispatch", "factory-dispatch-extra", factory-epics',
     ].join("\n");
     expect(violations(FIXTURE, [file("src/domain/repository-registration.ts", text)])).toEqual([]);
   });

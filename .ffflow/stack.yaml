@@ -1,0 +1,23 @@
+# Dimension overrides of the FFFlow typescript stack cartridge. This repository runs
+# Bun and Biome, not pnpm, Prettier, ESLint and Vitest, so the ESLint- and
+# Vitest-specific migration-ledger entries (ts-eslint-complexity-in-config,
+# ts-vitest-projects-by-name) do not apply. Biome enforces complexity_limit in
+# biome.json as cognitive complexity (noExcessiveCognitiveComplexity), not the
+# cyclomatic measure the complexity audit cartridge uses. bunfig.toml enforces
+# line and function coverage at 0.95; bun has no branch coverage threshold, so
+# coverage_threshold_branch is null rather than the cartridge's 90.
+package_manager:
+  tool: bun
+formatter:
+  tool: biome
+  command: "biome format --write"
+linter:
+  tool: biome
+  command: "biome lint --write"
+test_runner:
+  tool: bun
+coverage_tool:
+  tool: bun
+coverage_threshold_line: 95
+coverage_threshold_branch: null
+complexity_limit: 10

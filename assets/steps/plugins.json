@@ -5,13 +5,13 @@
       "plugins": [
         {
           "id": "fff@ffflow",
-          "version": "0.4.3",
+          "version": "0.5.0",
           "marketplace": "ffflow",
           "path": "plugin",
           "source": {
             "type": "github",
             "repository": "zerotechdebt/ffflow",
-            "revision": "527c1a8ea204a9745b16713218fe9557943b8a10"
+            "revision": "1b3504c1da891b11bb9cc93b7c66aa21ebb457cf"
           }
         }
       ]

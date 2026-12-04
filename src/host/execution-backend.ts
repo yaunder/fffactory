@@ -8,7 +8,7 @@
 import type { ControlPlaneAction } from "../domain/control-plane";
 import type { HostProjection } from "../domain/host-projection";
 import type { RepositoryRegistration } from "../domain/repository-registration";
-import type { LaunchedWork, RunRequest, RunStart, WorkerRuns } from "../domain/run";
+import type { Lane, LaunchedWork, RunRequest, RunStart, WorkerRuns } from "../domain/run";
 import type { SecretMaterial } from "../domain/secrets";
 import type { WorkRoot } from "../domain/work-inspection";
 import type { ApplySystem } from "./apply";
@@ -44,10 +44,11 @@ export interface ExecutionBackend {
   startRun(request: RunRequest): Promise<RunStart>;
   /**
    * The runs the backend holds, in fffactory's states, each with whether dispatch launched it;
-   * given `work`, only the runs dispatch launched for it, in any state, each with that work.
-   * Unknown, with fffactory's reason, when any of it cannot be read.
+   * given a work, only the runs dispatch launched for it, in any state, each with that work, and
+   * given a lane, only the runs dispatch launched in it, in any state, each with that lane (none
+   * launched before lanes). Unknown, with fffactory's reason, when any of it cannot be read.
    */
-  runs(work?: LaunchedWork): Promise<WorkerRuns>;
+  runs(asked?: LaunchedWork | Lane): Promise<WorkerRuns>;
   /**
    * Installs the backend's software for the host `projection` describes, with the password the
    * projection references, read by the caller (none when it references none). Never starts or

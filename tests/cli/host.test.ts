@@ -82,6 +82,8 @@ describe("fffactory host inspect", () => {
     expect(out).toContain("       fffactory host work inspect");
     expect(out).toContain("       fffactory host agents --json");
     expect(out).toContain("       fffactory host collect --once");
+    const dispatchRun = out.findIndex((line) => line.startsWith("  dispatch run "));
+    expect(out[dispatchRun + 1]).toContain("the ready FFFlow epics and standalone issues");
   });
 });
 
@@ -158,12 +160,12 @@ describe("fffactory host dispatch", () => {
 describe("fffactory host dispatch run (dispatch §The dispatcher)", () => {
   const SUMMARY: DispatchSummary = {
     host: "test-host",
-    cap: 1,
-    running: 0,
+    cap: { epic: 1, issue: 1 },
+    running: { epic: 0, issue: 1 },
     considered: [{ repository: "product", epic: 101 }],
     skipped: [],
     started: [{ repository: "product", epic: 101, agent_id: "agent-1" }],
-    running_after: 1,
+    running_after: { epic: 1, issue: 1 },
   };
 
   function dispatching(tick: DispatchTick, isRoot = false) {
@@ -184,6 +186,38 @@ describe("fffactory host dispatch run (dispatch §The dispatcher)", () => {
     expect(cli.out).toEqual([dispatchSummaryJson(SUMMARY)]);
     expect(cli.err).toEqual([]);
     expect(cli.calls).toEqual([false]);
+  });
+
+  test("prints the slots of each lane: its cap, and how many ran before and after", async () => {
+    const cli = dispatching({ kind: "dispatched", summary: SUMMARY });
+    expect(await run(["host", "dispatch", "run"], cli.context)).toBe(0);
+    expect(JSON.parse(cli.out.join("\n"))).toMatchObject({
+      cap: { epic: 1, issue: 1 },
+      running: { epic: 0, issue: 1 },
+      running_after: { epic: 1, issue: 1 },
+    });
+  });
+
+  test("prints a standalone issue's entries with `issue: N` where an epic's carry `epic: N`", async () => {
+    const summary: DispatchSummary = {
+      ...SUMMARY,
+      considered: [
+        { repository: "product", epic: 101 },
+        { repository: "product", issue: 7 },
+      ],
+      skipped: [{ repository: "product", epic: 101, reason: "host cap reached" }],
+      started: [{ repository: "product", issue: 7, agent_id: "agent-1" }],
+    };
+    const cli = dispatching({ kind: "dispatched", summary });
+    expect(await run(["host", "dispatch", "run"], cli.context)).toBe(0);
+    expect(cli.out).toEqual([dispatchSummaryJson(summary)]);
+    expect(JSON.parse(cli.out.join("\n"))).toMatchObject({
+      considered: [
+        { repository: "product", epic: 101 },
+        { repository: "product", issue: 7 },
+      ],
+      started: [{ repository: "product", issue: 7, agent_id: "agent-1" }],
+    });
   });
 
   test.each([

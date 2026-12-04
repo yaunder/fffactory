@@ -278,4 +278,21 @@ describe("the pins and the plugin manifest", () => {
       pluginPins(JSON.parse(await readFile(join(STEPS, "plugins.json"), "utf8"))),
     ).toHaveLength(1);
   });
+
+  test("the release pins FFFlow 0.5.0 at its commit, from path plugin", async () => {
+    const [pin] = pluginPins(JSON.parse(await readFile(join(STEPS, "plugins.json"), "utf8")));
+    expect({
+      id: pin?.id,
+      version: pin?.version,
+      path: pin?.path,
+      repository: pin?.source.repository,
+      revision: pin?.source.revision,
+    }).toEqual({
+      id: "fff@ffflow",
+      version: "0.5.0",
+      path: "plugin",
+      repository: "zerotechdebt/ffflow",
+      revision: "1b3504c1da891b11bb9cc93b7c66aa21ebb457cf",
+    });
+  });
 });

@@ -1,16 +1,19 @@
 /**
  * The worker's dispatcher (`docs/specs/dispatch.md` §The dispatcher): `fffactory host dispatch
  * run`, which the dispatch skill runs as `factory` on the trigger's cadence. It pulls ready FFFlow
- * epics into runs the execution backend hosts, one at a time, judged by `domain/dispatch-policy.ts`
- * over what it reads here: GitHub through `gh`, the checkouts through `git` and the release's
- * repository programs, and the runs through `ExecutionBackend.runs`. It starts a run only
- * through `ExecutionBackend.startRun`, naming no backend's command, flag or label. It never
- * merges, force-pushes, deletes branches, closes issues, deploys infrastructure or converges
- * hosts.
+ * epics and standalone issues into runs the execution backend hosts, one at a time in each lane,
+ * judged by `domain/dispatch-policy.ts` over what it reads here: GitHub through `gh`, the
+ * checkouts through `git` and the release's repository programs, and the runs through
+ * `ExecutionBackend.runs`. It starts a run only through `ExecutionBackend.startRun`, naming no
+ * backend's command, flag or label. Its one GitHub write is the pickup comment it posts on a
+ * launched work's issue; it never merges, force-pushes, deletes branches, closes, labels or edits
+ * issues, deploys infrastructure or converges hosts.
  *
- * It is the Python `factory-dispatch` it replaces, ported faithfully: the same commands in the
- * environment and directory it was started with, the same rules, summary and exit codes; the
- * backend acts for it in that environment.
+ * It is the Python `factory-dispatch` it replaces, ported faithfully (#107) and since extended by
+ * #164 to #166 with lanes, standalone issues, the pickup comment and the host configuration's
+ * read: the same commands in the environment and directory it was started with and the same exit
+ * codes, its rules and summary as the spec now gives them; the backend acts for it in that
+ * environment.
  */
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -18,8 +21,6 @@ import {
   type AdoptionReport,
   busyDispatched,
   capacityReached,
-  type ConsideredEpic,
-  DISPATCH_CAPACITY,
   type DispatchRepository,
   type DispatchSummary,
   dispatchBranch,
@@ -28,24 +29,34 @@ import {
   epicBranch,
   externalDependencies,
   githubSlug,
+  invocationFor,
   isClosed,
   isOpen,
+  isPickupMarker,
+  LANES,
+  type PerLane,
   type PullRequest,
+  pickupComment,
+  pickupCommentFailed,
   pullRequestFor,
   SKIPS,
   type Skipped,
   type Started,
+  type SummaryWork,
+  standaloneIssue,
+  summaryWork,
   type TaskIssue,
   toolText,
-  workEpicInvocation,
 } from "../domain/dispatch-policy";
 import { DISPATCH_PROJECTION_PATH, parseDispatchProjection } from "../domain/dispatch-projection";
+import { parseHostProjection } from "../domain/host-projection";
+import { WORKER_PATHS } from "../domain/host-protocol";
 import {
   ADOPTION_CHECK,
   REPOSITORY_MANIFEST_PATH,
   SYNC_SCRIPT,
 } from "../domain/repository-placement";
-import { type LaunchedWork, launchedFor } from "../domain/run";
+import { type Lane, type LaunchedWork, laneOf, launchedFor, type WorkKind } from "../domain/run";
 import { WORK_ROOTS } from "../domain/work-inspection";
 import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
 import type { ApplySystem } from "./apply";
@@ -60,11 +71,11 @@ import { RETIRED_DISPATCH_LOCK } from "./paseo-backend";
 import { FACTORY_HOME } from "./runtime-account";
 
 /**
- * Each command's timeout, and the backend's for the epic's runs and for its launch, each. The
+ * Each command's timeout, and the backend's for the work's runs and for its launch, each. The
  * Python dispatcher waited on its commands without one.
  */
 const COMMAND_TIMEOUT_MS = 15 * 60_000;
-/** The backend's runs for capacity, every call of it together, as `host agents` bounded them. */
+/** The backend's runs for capacity, every lane's together, as `host agents` bounded them. */
 const AGENTS_BUDGET_MS = 90_000;
 /** The whole adoption from root, as the activator's adoption ran the Python program. */
 const ADOPTION_TIMEOUT_MS = 15 * 60_000;
@@ -108,6 +119,8 @@ class DispatchError extends Error {}
 interface RunOptions {
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
+  /** Text the command reads on standard input. */
+  readonly stdin?: string;
 }
 
 /** Runs a command to its stripped standard output; a non-zero exit is a `DispatchError`. */
@@ -130,6 +143,7 @@ function asCaller(system: ApplySystem, caller: DispatchCaller): Run {
       await system.run(argv, COMMAND_TIMEOUT_MS, {
         ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         env: options.env ?? caller.environment,
+        ...(options.stdin === undefined ? {} : { stdin: new TextEncoder().encode(options.stdin) }),
       }),
     );
 }
@@ -306,35 +320,109 @@ interface Tick {
   /** The backend for one call, acting for the caller, within a command's timeout. */
   readonly backend: () => ExecutionBackend;
   readonly host: string;
+  /** The factory's ID and the worker's host key, from its host configuration. */
+  readonly worker: WorkerIdentity;
   readonly schedule: { readonly provider: string; readonly model: string; readonly mode: string };
-  readonly considered: ConsideredEpic[];
+  readonly considered: SummaryWork[];
   readonly skipped: Skipped[];
   readonly started: Started[];
-  running: number;
+  /** The slots taken in each lane, a launch taking its own. */
+  running: Record<Lane, number>;
+  /** Dispatch's own GitHub login, read at most once a tick, when a work item first needs it. */
+  login?: Promise<string>;
+}
+
+/** Who dispatches here, as a pickup comment names it. */
+interface WorkerIdentity {
+  readonly factory: string;
+  readonly worker: string;
 }
 
 /** Whether the backend holds any run dispatch launched for `work`, finished or not. */
 async function previouslyDispatched(tick: Tick, work: LaunchedWork): Promise<boolean> {
   const runs = await tick.backend().runs(work);
-  if (runs.kind !== "listed") throw new Error(`the epic's runs could not be read: ${runs.reason}`);
+  if (runs.kind !== "listed")
+    throw new Error(`the ${work.kind}'s runs could not be read: ${runs.reason}`);
   return launchedFor(runs.runs, work).length > 0;
 }
 
-/** Starts the epic's run in a fresh workspace from the checkout, its branch off `base`: its ID. */
-async function launch(tick: Tick, reads: RepositoryReads, epic: number, base: string) {
-  const attempt = dispatchStamp(tick.system.now());
+/**
+ * Starts the work's run in its lane, in a fresh workspace from the checkout, its branch off
+ * `base`: its ID and when it was launched.
+ */
+async function launch(tick: Tick, reads: RepositoryReads, work: LaunchedWork, base: string) {
+  const launchedAt = tick.system.now();
+  const attempt = dispatchStamp(launchedAt);
   const { provider, model, mode } = tick.schedule;
   const start = await tick.backend().startRun({
-    launch: { repository: reads.repository.alias, workItem: epic, attempt },
+    launch: { ...work, attempt },
     checkout: reads.checkout,
     base,
-    branch: dispatchBranch(epic, attempt),
-    invocation: workEpicInvocation(epic, base),
+    branch: dispatchBranch(work.kind, work.workItem, attempt),
+    invocation: invocationFor(work, base),
     agent: { provider, model, mode },
   });
   if (start.kind !== "started")
-    throw new Error(`the epic's run could not be started: ${start.reason}`);
-  return start.handle.id;
+    throw new Error(`the ${work.kind}'s run could not be started: ${start.reason}`);
+  return { agentId: start.handle.id, launchedAt };
+}
+
+/** Dispatch's own GitHub login, read once a tick. */
+function dispatchLogin(tick: Tick): Promise<string> {
+  tick.login ??= tick.run(["gh", "api", "user", "--jq", ".login"]).then((login) => {
+    if (login === "") throw new Error("dispatch's GitHub login could not be read");
+    return login;
+  });
+  return tick.login;
+}
+
+/**
+ * Whether a pickup comment dispatch's own login wrote holds the work's issue, every comment read.
+ * Comments it cannot read fail the tick, so work is never launched twice for want of them.
+ */
+async function pickedUp(tick: Tick, repo: string, work: LaunchedWork): Promise<boolean> {
+  const login = await dispatchLogin(tick);
+  const view = ["gh", "issue", "view", String(work.workItem), "--repo", repo];
+  const { comments } = fieldsOf(await json(tick.run, [...view, "--json", "comments"]), "an issue");
+  return listOf(comments, "the issue's comments").some((comment) => {
+    const { author, body } = fieldsOf(comment, "a comment");
+    return isPickupMarker(textOf(body), authorLogin(author), login);
+  });
+}
+
+/** A comment's author's login; none for a deleted account's, which GitHub reports as null. */
+const authorLogin = (author: unknown) =>
+  typeof author === "object" && author !== null
+    ? textOf((author as { login?: unknown }).login)
+    : "";
+
+/**
+ * Posts the pickup comment on the launched work's issue, its body on standard input; why not,
+ * or undefined once posted. A failed post never undoes the launch.
+ */
+async function postPickup(
+  tick: Tick,
+  repo: string,
+  work: LaunchedWork,
+  started: { readonly agentId: string; readonly launchedAt: Date },
+): Promise<string | undefined> {
+  const body = pickupComment({ work, ...tick.worker, ...started });
+  const post = [
+    "gh",
+    "issue",
+    "comment",
+    String(work.workItem),
+    "--repo",
+    repo,
+    "--body-file",
+    "-",
+  ];
+  try {
+    await tick.run(post, { stdin: body });
+    return undefined;
+  } catch (error) {
+    return pickupCommentFailed(error instanceof Error ? error.message : String(error));
+  }
 }
 
 /** The repository's GitHub reads for one tick. */
@@ -367,7 +455,10 @@ async function dependencyClosed(tick: Tick, reads: RepositoryReads, dependency: 
   return isClosed(state);
 }
 
-/** Why the open task holds its epic, or undefined. */
+/**
+ * Why the open task holds its epic, or a standalone issue (a task with no siblings) itself, or
+ * undefined.
+ */
 async function taskBlocker(tick: Tick, reads: RepositoryReads, task: number, tasks: Set<number>) {
   const view = ["gh", "issue", "view", String(task), "--repo", reads.repo];
   const issue = issueOf(await json(tick.run, [...view, "--json", "number,state,body,comments"]));
@@ -379,7 +470,9 @@ async function taskBlocker(tick: Tick, reads: RepositoryReads, task: number, tas
 }
 
 /** Why the epic is not ready, or undefined when it is. */
-async function readiness(tick: Tick, reads: RepositoryReads, epic: number) {
+async function epicReadiness(tick: Tick, reads: RepositoryReads, work: LaunchedWork) {
+  const epic = work.workItem;
+  if (await pickedUp(tick, reads.repo, work)) return SKIPS.pickedUp;
   const list = ["gh", "issue", "list", "--repo", reads.repo, "--state", "all"];
   const labels = ["--label", "ffflow-task", "--label", `epic-${epic}`, "--limit", "1000"];
   const tasks = listOf(
@@ -425,33 +518,100 @@ function prepared(tick: Tick, reads: RepositoryReads, remoteRef: string) {
   });
 }
 
-/** Why the ready epic was not launched, or undefined once it is. */
-async function launched(tick: Tick, reads: RepositoryReads, epic: number) {
-  const alias = reads.repository.alias;
-  if (capacityReached(tick.running)) return SKIPS.capReached;
-  if (await previouslyDispatched(tick, { repository: alias, workItem: epic }))
-    return SKIPS.dispatched;
+/**
+ * Why the standalone issue is not ready, or undefined when it is: dispatch's own marker, then an
+ * open issue it depends on or an open pull request naming it, as for an epic's task.
+ */
+async function issueReadiness(tick: Tick, reads: RepositoryReads, work: LaunchedWork) {
+  if (await pickedUp(tick, reads.repo, work)) return SKIPS.pickedUp;
+  return taskBlocker(tick, reads, work.workItem, new Set());
+}
+
+/** Why the ready work was not launched, or undefined once it is, in its own lane. */
+async function launched(tick: Tick, reads: RepositoryReads, work: LaunchedWork) {
+  const lane = laneOf(work);
+  if (capacityReached(lane, tick.running[lane])) return SKIPS.laneFull[lane];
+  if (await previouslyDispatched(tick, work)) return SKIPS.dispatched;
   const remoteRef = `origin/${reads.repository.branch}`;
   const refused = await prepared(tick, reads, remoteRef);
   if (refused !== undefined) return refused;
-  const agentId = await launch(tick, reads, epic, remoteRef);
-  tick.started.push({ repository: alias, epic, agent_id: agentId });
-  tick.running += 1;
+  const started = await launch(tick, reads, work, remoteRef);
+  tick.running[lane] += 1;
+  const warning = await postPickup(tick, reads.repo, work, started);
+  tick.started.push({
+    ...summaryWork(work),
+    agent_id: started.agentId,
+    ...(warning === undefined ? {} : { warning }),
+  });
   return undefined;
 }
 
-async function epicTick(tick: Tick, reads: RepositoryReads, epic: number) {
-  const repository = reads.repository.alias;
-  tick.considered.push({ repository, epic });
-  const reason = (await readiness(tick, reads, epic)) ?? (await launched(tick, reads, epic));
-  if (reason !== undefined) tick.skipped.push({ repository, epic, reason });
+/** Why a work item is not ready, or undefined when it is. */
+type Readiness = (
+  tick: Tick,
+  reads: RepositoryReads,
+  work: LaunchedWork,
+) => Promise<string | undefined>;
+
+/** Each kind of work's readiness. */
+const READINESS: Readonly<Record<WorkKind, Readiness>> = {
+  epic: epicReadiness,
+  issue: issueReadiness,
+};
+
+/** Considers one work item: launched once ready and its lane has a slot, or skipped with why. */
+async function workTick(tick: Tick, reads: RepositoryReads, work: LaunchedWork) {
+  const entry = summaryWork(work);
+  tick.considered.push(entry);
+  const reason =
+    (await READINESS[work.kind](tick, reads, work)) ?? (await launched(tick, reads, work));
+  if (reason !== undefined) tick.skipped.push({ ...entry, reason });
 }
+
+const epicTick = (tick: Tick, reads: RepositoryReads, epic: number) =>
+  workTick(tick, reads, { kind: "epic", repository: reads.repository.alias, workItem: epic });
+
+const issueTick = (tick: Tick, reads: RepositoryReads, issue: number) =>
+  workTick(tick, reads, { kind: "issue", repository: reads.repository.alias, workItem: issue });
 
 function epicNumbers(value: unknown): readonly number[] {
   return listOf(value, "the epic list").map((epic) =>
     numberOf(fieldsOf(epic, "an epic").number, "an epic"),
   );
 }
+
+/** A listed issue's label names. */
+function labelNames(issue: Readonly<Record<string, unknown>>): readonly string[] {
+  return listOf(issue.labels ?? [], "an issue's labels").map((label) =>
+    textOf(fieldsOf(label, "a label").name),
+  );
+}
+
+/** The listed issues that are standalone work (`standaloneIssue`), by their labels. */
+function standaloneNumbers(value: unknown): readonly number[] {
+  return listOf(value, "the issue list")
+    .map((issue) => fieldsOf(issue, "an issue"))
+    .filter((issue) => standaloneIssue(labelNames(issue)))
+    .map((issue) => numberOf(issue.number, "an issue"));
+}
+
+/** A repository's open `ready` issues carrying `label`, with `fields`. */
+const readyList = (run: Run, repo: string, label: string, fields: string) =>
+  json(run, [
+    ...["gh", "issue", "list", "--repo", repo, "--state", "open"],
+    ...["--label", "ready", "--label", label, "--limit", "1000", "--json", fields],
+  ]);
+
+/** A repository's ready work as listed: its epics, then its standalone issues, one list each. */
+async function readyWork(run: Run, repo: string) {
+  const epics = epicNumbers(await readyList(run, repo, "ffflow-epic", "number,title,state"));
+  const issues = standaloneNumbers(
+    await readyList(run, repo, "ffflow-task", "number,title,state,labels"),
+  );
+  return { epics, issues };
+}
+
+type ReadyWork = Awaited<ReturnType<typeof readyWork>>;
 
 function pullRequests(value: unknown): readonly PullRequest[] {
   return listOf(value, "the pull request list").map((pr) => {
@@ -470,6 +630,18 @@ async function checkoutRefusal(run: Run, checkout: string, repository: DispatchR
   return refusal(() => primaryCheckout(run, checkout, repository));
 }
 
+/** Every listed work item considered and skipped for a checkout it cannot use, as listed. */
+function refuseAll(tick: Tick, alias: string, work: ReadyWork, reason: string) {
+  const entries = [
+    ...work.epics.map((epic) => ({ repository: alias, epic })),
+    ...work.issues.map((issue) => ({ repository: alias, issue })),
+  ];
+  for (const entry of entries) tick.considered.push(entry);
+  for (const entry of entries) tick.skipped.push({ ...entry, reason });
+}
+
+const ascending = (numbers: readonly number[]) => [...numbers].sort((a, b) => a - b);
+
 async function repositoryTick(tick: Tick, repository: DispatchRepository) {
   const { system, run } = tick;
   const alias = repository.alias;
@@ -480,38 +652,46 @@ async function repositoryTick(tick: Tick, repository: DispatchRepository) {
   }
   const checkout = join(system.root, WORK_ROOTS.repositories, repository.path);
   const repo = slug(repository.remote);
-  const list = ["gh", "issue", "list", "--repo", repo, "--state", "open"];
-  const labels = ["--label", "ready", "--label", "ffflow-epic", "--limit", "1000"];
-  const epics = epicNumbers(await json(run, [...list, ...labels, "--json", "number,title,state"]));
-  if (epics.length === 0) return;
+  const work = await readyWork(run, repo);
+  if (work.epics.length === 0 && work.issues.length === 0) return;
   const refused = await checkoutRefusal(run, checkout, repository);
-  if (refused !== undefined) {
-    for (const epic of epics) tick.considered.push({ repository: alias, epic });
-    for (const epic of epics) tick.skipped.push({ repository: alias, epic, reason: refused });
-    return;
-  }
+  if (refused !== undefined) return refuseAll(tick, alias, work, refused);
   const prList = ["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "1000"];
   const prs = pullRequests(await json(run, [...prList, "--json", "number,title,body,headRefName"]));
   const reads = { repository, repo, checkout, prs, dependencies: new Map<number, string>() };
-  for (const epic of [...epics].sort((a, b) => a - b)) await epicTick(tick, reads, epic);
+  for (const epic of ascending(work.epics)) await epicTick(tick, reads, epic);
+  for (const issue of ascending(work.issues)) await issueTick(tick, reads, issue);
 }
 
-/** The tick under its lock: the runs first, then every placed repository's ready epics. */
+/** The slots taken in each lane, from the backend's runs asked for that lane. */
+async function lanesTaken(system: ApplySystem, select: BackendSelection): Promise<PerLane> {
+  const backend = select(system, AGENTS_BUDGET_MS);
+  const taken: [Lane, number][] = [];
+  for (const lane of Object.keys(LANES) as Lane[]) {
+    const runs = await backend.runs(lane);
+    if (runs.kind !== "listed")
+      throw new Error(`the worker's agents could not be read: ${runs.reason}`);
+    taken.push([lane, busyDispatched(runs.runs, lane)]);
+  }
+  return Object.fromEntries(taken) as PerLane;
+}
+
+/**
+ * The tick under its lock: each lane's runs first, then every placed repository's ready epics and
+ * standalone issues.
+ */
 async function locked(tick: Tick, select: BackendSelection, placed: readonly DispatchRepository[]) {
-  const runs = await select(tick.system, AGENTS_BUDGET_MS).runs();
-  if (runs.kind !== "listed")
-    throw new Error(`the worker's agents could not be read: ${runs.reason}`);
-  tick.running = busyDispatched(runs.runs);
-  const running = tick.running;
+  const running = await lanesTaken(tick.system, select);
+  tick.running = { ...running };
   for (const repository of placed) await repositoryTick(tick, repository);
   return {
     host: tick.host,
-    cap: DISPATCH_CAPACITY,
+    cap: { ...LANES },
     running,
     considered: tick.considered,
     skipped: tick.skipped,
     started: tick.started,
-    running_after: tick.running,
+    running_after: { ...tick.running },
   };
 }
 
@@ -528,6 +708,21 @@ async function activeSchedule(system: ApplySystem, caller: DispatchCaller, host:
   if ((await resolved(caller.cwd())) !== (await resolved(join(system.root, schedule.cwd))))
     throw new Error(`run from the declared dispatch directory: ${schedule.cwd}`);
   return schedule;
+}
+
+/** The factory's ID and this worker's host key, from the host configuration `host apply` keeps. */
+async function workerIdentity(system: ApplySystem, host: string): Promise<WorkerIdentity> {
+  let text: string;
+  try {
+    text = await readFile(join(system.root, WORKER_PATHS.configuration), "utf8");
+  } catch {
+    throw new Error("the host configuration could not be read");
+  }
+  const parsed = parseHostProjection(text);
+  if (!parsed.ok) throw new Error("the host configuration could not be read");
+  const { hostname, factory_id, host_key } = parsed.document;
+  if (hostname !== host) throw new Error("the host configuration is for another worker");
+  return { factory: factory_id, worker: host_key };
 }
 
 /**
@@ -560,13 +755,14 @@ async function dispatchTick(
   const host = system.hostname().split(".")[0] ?? "";
   const placed = await placedOn(system, host);
   const schedule = await activeSchedule(system, caller, host);
+  const worker = await workerIdentity(system, host);
   const held = await dispatchLocks(system);
   try {
     const run = asCaller(system, caller);
     const backend = () => select(system, COMMAND_TIMEOUT_MS, caller.environment);
     const tick: Tick = {
-      ...{ system, caller, run, backend, host, schedule },
-      ...{ considered: [], skipped: [], started: [], running: 0 },
+      ...{ system, caller, run, backend, host, worker, schedule },
+      ...{ considered: [], skipped: [], started: [], running: { epic: 0, issue: 0 } },
     };
     return await locked(tick, select, placed);
   } finally {

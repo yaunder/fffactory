@@ -46,9 +46,9 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
 - `control-plane.test.ts` runs the control-plane endpoint and `host agents` over a fake
   `ExecutionBackend` (`support/fake-execution-backend.ts`, which records every call and every
   budget and environment its selection was given, keeps to the run contract: asked for a
-  work's runs, only those `launchedFor` it, and answers Paseo's layout, `PASEO_LAYOUT`, unless
-  given another) and, for install, Secrets Manager answering the
-  Paseo password: privilege, the projection, the password read and handed on, the budgets, and
+  work's runs, only those `launchedFor` it, and for a lane's, only those `inLane`, and answers
+  Paseo's layout, `PASEO_LAYOUT`, unless given another) and, for install, Secrets Manager
+  answering the Paseo password: privilege, the projection, the password read and handed on, the budgets, and
   the backend's answers passed on, its runs read as agents. It runs no backend command.
 - `dispatch.test.ts` runs the dispatch endpoint over a fake `DispatchTrigger`
   (`support/fake-dispatch-trigger.ts`, which keeps one trigger as a reconciler would over the
@@ -60,14 +60,21 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   dispatcher's tests ran it, one case for each of theirs: a worker laid out in the temporary
   root, a real bare Git remote that `GIT_CONFIG_GLOBAL`'s `insteadOf` puts in GitHub's place,
   the release's real FFFlow adoption check and repository program (the latter behind a wrapper
-  recording each mode), a stand-in `gh` on the caller's `PATH` answering by `MOCK_READINESS`,
+  recording each mode), a stand-in `gh` on the caller's `PATH` answering by `MOCK_READINESS`
+  (`no-epics` lists no epic), listing and viewing the test's standalone issues (`issues`, by
+  label and state as GitHub filters) and its open pull requests (`prs`) when given,
+  keeping each issue's comments (a posted one, its body read from standard input, added as
+  dispatch's login's, `factory-bot`, or refused while `commentFails` is there), the host
+  configuration `host apply` keeps, of factory `test`'s worker `host`,
   and the runs from `support/fake-execution-backend.ts`, read afresh from the test's world
-  (each dispatched run with the repository and epic it was launched for), whose `startRun`
-  records the request and takes the slot. Where a case goes through the real Paseo backend end
-  to end (the real selection), a stand-in for the auth wrapper answers a work's labelled list
-  (by repository and epic) and the launch from the test's runs, records how it was run, and
-  answers the adapter's own lists from rows the test writes. Stand-ins are Bun scripts behind a
-  shell wrapper with their paths written in, since the adapter's own calls may get a clean
+  (each dispatched run with the work it was launched for and its lane, or none for one launched
+  before lanes), whose `startRun` records the request and takes its lane's slot. Where a case
+  goes through the real Paseo backend end to end (the real selection), a stand-in for the auth
+  wrapper answers a work's labelled list (by repository and epic or issue, by the label its
+  number carries) and the launch from the
+  test's runs, records how it was run, and answers the adapter's own lists, a lane's among
+  them, from rows the test writes. Stand-ins are Bun scripts behind a shell wrapper with their
+  paths written in, since the adapter's own calls may get a clean
   environment. The exact Paseo commands are
   `paseo-backend.test.ts`'s. It holds the real dispatch lock (`flockExclusive`),
   and the Python dispatcher's under the temporary root's Paseo home where a case needs it.

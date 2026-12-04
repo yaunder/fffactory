@@ -51,6 +51,7 @@ tracked_checkout_skill_files="$(
 [[ $(sed -n '2p' "${dispatch_skill}") == 'name: dispatch' ]] \
   || fail 'shipped dispatch skill must be named dispatch'
 assert_contains "${dispatch_skill}" 'never merges, force-pushes'
+assert_contains "${dispatch_skill}" "the dispatcher's only GitHub write"
 assert_contains "${dispatch_skill}" '/opt/fffactory/current/bin/fffactory host dispatch run'
 [[ ! -e ${dispatch_assets}/factory-dispatch ]] \
   || fail 'the Python dispatch program is back; the dispatcher is fffactory host dispatch run'

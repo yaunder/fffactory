@@ -530,7 +530,7 @@ reports it and the next apply repairs it. Nothing on this path uses SSM.
 | `user` | The runtime account's `/workspace` directories, private `.codex` and `.claude`, login profile, npm prefix, and the system's Git defaults. |
 | `systemd` | `tailscaled.service` enabled and active. |
 | `harness` | Codex's system requirements, then Codex and Claude Code for `factory` at the versions and npm integrity values `versions.env` pins ([Agent pins](#agent-pins)). |
-| `plugins` | The Claude Code plugins `plugins.json` pins, from marketplace checkouts at their pinned revisions; undeclared ones removed. |
+| `plugins` | The Claude Code plugins `plugins.json` pins (FFFlow, `fff@ffflow` 0.5.0), from marketplace checkouts at their pinned revisions; undeclared ones removed. |
 | `credentials` | The API credentials delivered to the host, read from Secrets Manager with the instance role and written to each tool's own store, the material only on standard input; Claude Code's managed settings composed from what fffactory needs (the API key helper while Anthropic is delivered, `cleanupPeriodDays: 3650` while the projection carries `log_archive`), removed when it needs neither only while they are fffactory's own; Claude Code's key file removed when Anthropic is not delivered ([credential delivery](credential-delivery.md)). |
 | `collector` | With the projection's `log_archive`, the log archive's collector configured and its timer enabled; without it, the collector removed, its state kept ([§The collector step](#the-collector-step)). |
 
@@ -738,6 +738,9 @@ verifier; `plugin-manifest.ts` validates the release's `steps/plugins.json`.
 The manifest keeps exact semver versions and full Git commit SHAs, unique
 plugin IDs and marketplace names, safe relative paths, GitHub sources only,
 and no Codex plugins. Invalid or unreadable metadata fails before mutations.
+The release pins one plugin: FFFlow, `fff@ffflow` 0.5.0 from `zerotechdebt/ffflow`
+commit `1b3504c1da891b11bb9cc93b7c66aa21ebb457cf`, at path `plugin`. That
+commit's catalog also lists `ppp`, which is undeclared and so not installed.
 
 The marketplace catalog supplies the marketplace name and the plugin's source
 path. Its catalog version and any per-entry version are not the plugin pin:
