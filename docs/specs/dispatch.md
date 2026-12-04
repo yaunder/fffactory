@@ -225,7 +225,10 @@ The launch and the duplicate check's listing are in
 ### The dispatcher
 
 One run, a tick, is the Python `factory-dispatch` it replaced, ported
-unchanged ([#107](https://github.com/yaunder/fffactory/issues/107)). Its pure
+([#107](https://github.com/yaunder/fffactory/issues/107)), then extended with
+lanes, standalone issues, the pickup comment and the host configuration's read
+([#164](https://github.com/yaunder/fffactory/issues/164) to
+[#166](https://github.com/yaunder/fffactory/issues/166)). Its pure
 rules are `src/domain/dispatch-policy.ts`, its reads and launch
 `src/host/dispatcher.ts`. In order, it:
 
@@ -449,12 +452,12 @@ holds, and a standalone issue with `issue lane full`, whatever the `epic` lane
 holds.
 
 When the backend cannot read a lane's agents, the tick fails (exit 1) before
-it reads an epic or launches anything, so an unreadable worker never reads as
-a free slot: `the worker's agents could not be read: REASON`, the backend's
-reason in fffactory's words, never Paseo's output. The adapter reads one
-malformed agent (no or an unknown status, a missing or malformed ID) as the
-whole list unreadable rather than skipping it, since skipping it could free a
-slot it holds, and ignores fields it does not know.
+it reads an epic or an issue or launches anything, so an unreadable worker
+never reads as a free slot: `the worker's agents could not be read: REASON`,
+the backend's reason in fffactory's words, never Paseo's output. The adapter
+reads one malformed agent (no or an unknown status, a missing or malformed ID)
+as the whole list unreadable rather than skipping it, since skipping it could
+free a slot it holds, and ignores fields it does not know.
 
 Tested in `tests/domain/dispatch-policy.test.ts` (`LANES`, each lane's count
 and cap, a run counting only in its own lane and one without a lane in none)
@@ -464,10 +467,10 @@ lane filling none, a busy run in the `issue` lane leaving the `epic` lane
 free, and a run launched before lanes still holding its epic; the summary per
 lane; the agents of `tests/host/fixtures/activity-agents.json`, as `host
 agents` prints them, in the `epic` lane; an unknown answer failing the tick
-with no epic read and nothing listed or launched; through the real Paseo
-adapter, each lane read by its label, a malformed agent failing it, fields it
-does not know ignored, and a failing list's reason as the tick's one-line
-error; and no Paseo list for capacity.
+with no epic or issue read and nothing listed or launched; through the real
+Paseo adapter, each lane read by its label, a malformed agent failing it,
+fields it does not know ignored, and a failing list's reason as the tick's
+one-line error; and no Paseo list for capacity.
 
 ## The `WorkflowQueue` connector
 

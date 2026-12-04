@@ -9,9 +9,11 @@
  * launched work's issue; it never merges, force-pushes, deletes branches, closes, labels or edits
  * issues, deploys infrastructure or converges hosts.
  *
- * It is the Python `factory-dispatch` it replaces, ported faithfully: the same commands in the
- * environment and directory it was started with, the same rules, summary and exit codes; the
- * backend acts for it in that environment.
+ * It is the Python `factory-dispatch` it replaces, ported faithfully (#107) and since extended by
+ * #164 to #166 with lanes, standalone issues, the pickup comment and the host configuration's
+ * read: the same commands in the environment and directory it was started with and the same exit
+ * codes, its rules and summary as the spec now gives them; the backend acts for it in that
+ * environment.
  */
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
