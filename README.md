@@ -36,9 +36,10 @@ Three pieces work together:
 One local `.fffactory/factory.json` describes your factory: its AWS account,
 worker, repositories, schedule and pinned release. The CLI uses Terraform to
 provision infrastructure and Tailscale SSH to install and verify the worker.
-On each scheduled run, the dispatcher checks for ready FFFlow epics and starts
-eligible work. The current workflow runs Claude Code, with one epic at a time
-per worker; Codex is also installed, but FFFlow dispatch uses Claude Code.
+On each scheduled run, the dispatcher checks for ready FFFlow epics and
+standalone issues and starts eligible work. The current workflow runs Claude
+Code, with one epic and one standalone issue at a time per worker; Codex is
+also installed, but FFFlow dispatch uses Claude Code.
 
 The walkthrough below gets one worker running your first repository and
 opening a pull request. Application hosting and deployment remain part of
@@ -291,8 +292,10 @@ dependencies; the [readiness rules](SDLC.md#readiness) describe the checks.
 On the next scheduled run, the dispatcher starts a Paseo agent running
 `/fff:work-epic <id>` in its own worktree. Watch it in Paseo and answer any
 permission requests. **Your first successful run ends with an open pull
-request.** Review and merge it yourself; the factory never merges. If an epic
-is skipped, see [Mark an epic ready](MACHINE_ONBOARDING.md#12-mark-an-epic-ready).
+request.** Review and merge it yourself; the factory never merges. A `ready`
+standalone `ffflow-task` issue, under no epic, is dispatched the same way with
+`/fff:work-issue <n>`. If an epic or issue is skipped, see
+[Mark an epic or issue ready](MACHINE_ONBOARDING.md#12-mark-an-epic-or-issue-ready).
 
 ## Operate and learn more
 

@@ -25,6 +25,7 @@ import {
   type RunRequest,
   type RunStart,
   type WorkerRuns,
+  type WorkKind,
 } from "../domain/run";
 import type { SecretMaterial } from "../domain/secrets";
 import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
@@ -153,16 +154,19 @@ const LIST = ["ls", "--global", "--background"] as const;
  * A launch identity as Paseo's labels: every run dispatch launches carries them, and `ls
  * --label` keeps only the agents carrying every label given. Paseo's list prints no label. A
  * work's labels leave out its lane, which runs launched before lanes lack, so they still count
- * as launched for it.
+ * as launched for it. Its number is labelled by its kind, so an issue's run is never an epic's.
  */
 const DISPATCHED = ["--label", "factory-dispatch=true"] as const;
-// TODO(re-evaluate when dispatch launches an issue): label an issue's number factory-issue
+const WORK_ITEM_LABEL: Readonly<Record<WorkKind, string>> = {
+  epic: "factory-epic",
+  issue: "factory-issue",
+};
 const workLabels = (work: LaunchedWork) => [
   ...DISPATCHED,
   "--label",
   `factory-repository=${work.repository}`,
   "--label",
-  `factory-epic=${work.workItem}`,
+  `${WORK_ITEM_LABEL[work.kind]}=${work.workItem}`,
 ];
 const laneLabels = (lane: Lane) => [...DISPATCHED, "--label", `factory-lane=${lane}`];
 /** The scheduled agent's own identity, which would make a launch its child, in its workspace. */

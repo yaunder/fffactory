@@ -1,15 +1,16 @@
 /**
  * Dispatch policy (`docs/specs/dispatch.md` §The dispatcher, §Capacity, §The pickup comment): the
  * pure rules the worker's dispatcher (`host/dispatcher.ts`) applies to what it observed: which
- * repositories it considers, when an epic is ready, its lanes and the slots taken in each, what a
- * launch is named, the comment that says a launch picked up its work and holds it, and the
- * summary it prints. Its expressions are the Python dispatcher's it replaces, so
- * readiness is unchanged by the port for the ASCII, LF or CRLF text GitHub's markers are
- * written in.
+ * repositories it considers, which issues are standalone work, when an epic or an issue is ready,
+ * its lanes and the slots taken in each, what a launch is named and asked to do, the comment that
+ * says a launch picked up its work and holds it, and the summary it prints. Its expressions are
+ * the Python dispatcher's it replaces, but for every `#N` a `Depends on` line names, not only its
+ * first, so readiness is otherwise unchanged by the port for the ASCII, LF or CRLF text GitHub's
+ * markers are written in.
  */
 import { workerActivity } from "./control-plane";
 import { array, type Fields, Invalid, record } from "./protocol-fields";
-import { inLane, type Lane, type LaunchedWork, type Run } from "./run";
+import { inLane, type Lane, type LaunchedWork, type Run, type WorkKind } from "./run";
 
 // TODO(re-evaluate when an operator needs another lane or more than one slot in one): declare lanes in factory.json
 /**
@@ -122,19 +123,45 @@ export interface PullRequest {
 export const isOpen = (state: string) => state.toUpperCase() === "OPEN";
 export const isClosed = (state: string) => state.toUpperCase() === "CLOSED";
 
-/** `Depends on: #N` at a line's start. */
-const DEPENDS = /^\s*(?:[-*]\s*)?Depends on:?\s*#(\d+)\b/gim;
+/** An epic's task label, `epic-N`, or any label read as one. */
+const EPIC_LABEL = /^epic-/i;
 
 /**
- * The issues a task's body and comments say it depends on that are not tasks of its own epic,
- * in ascending order: each must be closed for the epic to be ready.
+ * Whether an issue, by its labels, is standalone work dispatch may launch with `work-issue`:
+ * `ready` and `ffflow-task`, but no epic's (`epic-*`) and no epic itself (`ffflow-epic`). Labels
+ * are compared regardless of case, as GitHub names them.
+ */
+export function standaloneIssue(labels: readonly string[]): boolean {
+  const named = new Set(labels.map((label) => label.toLowerCase()));
+  return (
+    named.has("ready") &&
+    named.has("ffflow-task") &&
+    !named.has("ffflow-epic") &&
+    !labels.some((label) => EPIC_LABEL.test(label))
+  );
+}
+
+/** `Depends on: #N` at a line's start, with the rest of its line. */
+const DEPENDS = /^\s*(?:[-*]\s*)?Depends on:?\s*(#\d+\b.*)/gim;
+
+/** Each `#N` on a `Depends on` line, not running into a word character either side. */
+const DEPENDENCY = /(?<!\w)#(\d+)\b/g;
+
+/**
+ * The issues a task's body and comments say it depends on, every `#N` on a `Depends on` line,
+ * that are not tasks of its own epic, in ascending order: each must be closed for the epic to be
+ * ready. A standalone issue has no siblings: every issue it depends on must be closed.
  */
 export function externalDependencies(
   issue: TaskIssue,
   epicTasks: ReadonlySet<number>,
 ): readonly number[] {
   const text = [issue.body, ...issue.comments].join("\n");
-  const numbers = new Set([...text.matchAll(DEPENDS)].map((match) => Number(match[1])));
+  const numbers = new Set(
+    [...text.matchAll(DEPENDS)].flatMap((line) =>
+      [...(line[1] ?? "").matchAll(DEPENDENCY)].map((match) => Number(match[1])),
+    ),
+  );
   return [...numbers].filter((number) => !epicTasks.has(number)).sort((a, b) => a - b);
 }
 
@@ -155,8 +182,12 @@ export function dispatchStamp(now: Date): string {
   return `${date}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}Z`;
 }
 
-/** The branch a launch's fresh workspace starts on. */
-export const dispatchBranch = (epic: number, stamp: string) => `dispatch/epic-${epic}-${stamp}`;
+/** The branch a launch's fresh workspace starts on: its work's kind and number, and its stamp. */
+export const dispatchBranch = (kind: WorkKind, item: number, stamp: string) =>
+  `dispatch/${kind}-${item}-${stamp}`;
+
+/** The work branch dispatch names for an issue without a `Branch:` line of its own. */
+export const issueBranch = (issue: number) => `issue/${issue}`;
 
 /**
  * The launch's workflow invocation: FFFlow's `work-epic` on the epic, its branch made from the
@@ -173,6 +204,30 @@ export const workEpicInvocation = (epic: number, base: string) =>
   `${epicBranch(epic)} from ${base} here as work-epic requires.`;
 
 /**
+ * The launch's workflow invocation for a standalone issue: FFFlow's `work-issue` on it, its work
+ * branch (the issue's `Branch:` line, or `issue/N` without one) made from the repository's
+ * declared remote branch `base`, where work-issue would otherwise make it from the current HEAD
+ * or, with `branches` configured, from `origin/<branches.trunk>`, FFFlow 0.5.0's branch model.
+ * The pull request targets `branches.pr_base`, as an epic's does (`workEpicInvocation`'s TODO).
+ */
+// TODO(re-evaluate when FFFlow's integration surface covers work-issue): 0.5.0 promises only
+// /fff:work-epic for unattended use; follow the surface's work-issue contract once it ships, and
+// drop this prompt's branch instructions if the surface names the work branch itself.
+export const workIssueInvocation = (issue: number, base: string) =>
+  `/fff:work-issue ${issue}\n\n` +
+  "This fresh worktree starts on a dispatch branch; create the issue's work branch from " +
+  `${base} here, named by its Branch: line, or ${issueBranch(issue)} when it has none.`;
+
+const INVOCATIONS: Readonly<Record<WorkKind, (item: number, base: string) => string>> = {
+  epic: workEpicInvocation,
+  issue: workIssueInvocation,
+};
+
+/** The invocation that launches `work`, by its kind, its branch made from `base`. */
+export const invocationFor = (work: LaunchedWork, base: string) =>
+  INVOCATIONS[work.kind](work.workItem, base);
+
+/**
  * The slots taken in `lane`: its dispatched runs the busy rule counts. A run launched before
  * lanes counts in none.
  */
@@ -184,7 +239,7 @@ export function busyDispatched(runs: readonly Run[], lane: Lane): number {
 /** Whether `running` dispatched runs leave `lane` no slot. */
 export const capacityReached = (lane: Lane, running: number) => running >= LANES[lane];
 
-/** Why an epic, or a repository's epics, were not launched. */
+/** Why an epic or an issue, or a repository's work, were not launched. */
 export const SKIPS = {
   noTasks: "no captured tasks",
   taskNotOpen: (task: number) => `task #${task} is not open`,
@@ -192,7 +247,8 @@ export const SKIPS = {
     `task #${task} has open external dependency #${dependency}`,
   openPullRequest: (task: number, pr: number) => `task #${task} has open PR #${pr}`,
   branchExists: (epic: number) => `remote branch ${epicBranch(epic)} already exists`,
-  capReached: "host cap reached",
+  /** A full lane skips only its own kind of work; the epic lane's words are the Python's. */
+  laneFull: { epic: "host cap reached", issue: "issue lane full" } satisfies Record<Lane, string>,
   dispatched: "existing dispatched agent",
   adoption: (error: string) => `FFFlow adoption check failed: ${error}`,
   pickedUp: "picked up by dispatch",
@@ -260,29 +316,33 @@ export const isPickupMarker = (body: string, author: string, login: string): boo
 /** Why a started run's pickup comment was not posted, as its summary says. */
 export const pickupCommentFailed = (error: string) => `pickup comment failed: ${error}`;
 
-export interface ConsideredEpic {
-  readonly repository: string;
-  readonly epic: number;
-}
+/** A work item as the summary names it: its repository, then `epic: N` or `issue: N`. */
+export type SummaryWork =
+  | { readonly repository: string; readonly epic: number }
+  | { readonly repository: string; readonly issue: number };
+
+/** `work` as the summary names it. */
+export const summaryWork = (work: LaunchedWork): SummaryWork =>
+  work.kind === "epic"
+    ? { repository: work.repository, epic: work.workItem }
+    : { repository: work.repository, issue: work.workItem };
 
 export type Skipped =
   | { readonly repository: string; readonly reason: string }
-  | { readonly repository: string; readonly epic: number; readonly reason: string };
+  | (SummaryWork & { readonly reason: string });
 
-export interface Started {
-  readonly repository: string;
-  readonly epic: number;
+export type Started = SummaryWork & {
   readonly agent_id: string;
   /** Present only when its pickup comment was not posted (`pickupCommentFailed`). */
   readonly warning?: string;
-}
+};
 
 /** What one tick considered, skipped and started, as it prints it, its slots by lane. */
 export interface DispatchSummary {
   readonly host: string;
   readonly cap: PerLane;
   readonly running: PerLane;
-  readonly considered: readonly ConsideredEpic[];
+  readonly considered: readonly SummaryWork[];
   readonly skipped: readonly Skipped[];
   readonly started: readonly Started[];
   readonly running_after: PerLane;

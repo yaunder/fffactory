@@ -44,8 +44,8 @@ tracker plus the pull request.
 | Plan | `plan-chat`, `characterize`, or `audit --plan` | laptop | human with agent | transient plan directory | zero open decision markers |
 | Breakdown | `plan-breakdown` | laptop | human with agent | task files in the plan directory | every task has scope, dependencies, acceptance criteria |
 | Capture | `plan-capture` | laptop | agent | epic and task issues in GitHub | issues exist with dependency comments |
-| Ready | none; a human decision | GitHub | human | `ready` label on the epic issue | see [Readiness](#readiness) |
-| Work | `work-epic` (later `work-issue`) | factory host | agent the execution backend hosts | branch, commits, pull request | level-appropriate gates pass, PR opened |
+| Ready | none; a human decision | GitHub | human | `ready` label on the epic issue, or on a standalone task issue | see [Readiness](#readiness) |
+| Work | `work-epic`, or `work-issue` for a standalone task | factory host | agent the execution backend hosts | branch, commits, pull request | level-appropriate gates pass, PR opened |
 | Review and merge | none; GitHub review | GitHub | human | merged pull request | human approval |
 | Audit | `audit` | laptop or host | agent | audit findings, optionally a plan | above-threshold findings become plans |
 
@@ -65,15 +65,18 @@ FFFlow's capture stage deliberately performs no status transitions. The factory
 therefore needs its own signal for "identified as ready for development." The
 convention is:
 
-1. A human applies the `ready` label to an epic issue. This is the decision
-   point and it happens after planning, on a laptop. Labeling individual task
+1. A human applies the `ready` label to an epic issue, or to a standalone
+   `ffflow-task` issue that belongs to no epic. This is the decision point and
+   it happens after planning, on a laptop. Labeling an epic's individual task
    issues is not part of the first cut; see [Execution units](#execution-units).
 2. The dispatcher only acts on a `ready` epic when every task issue under it
    is open with no open pull request, no `epic/<id>` branch already exists,
    every dependency of the epic's tasks that lives outside the epic is closed,
-   and no comment by dispatch's own GitHub login carries its pickup marker.
-   These checks are computed at dispatch time and stop the factory from
-   double-running work.
+   and no comment by dispatch's own GitHub login carries its pickup marker. It
+   only acts on a `ready` standalone issue when no open pull request names
+   it, every issue it depends on is closed, no run dispatch launched for it
+   exists, and no such pickup comment holds it. These checks are computed at
+   dispatch time and stop the factory from double-running work.
 
 Removing the label withdraws the item from the queue. A person sets the label;
 the only state the factory adds to the tracker is the dispatcher's pickup
@@ -90,11 +93,16 @@ epic granularity also matches how planning produces work: `plan-capture`
 writes one epic per plan or phase, so `ready` on the epic is one label per
 unit of planned work.
 
-`work-issue` as a dispatch unit is deferred. One pull request per task changes
-how readiness, dependencies between tasks, and per-task review compose, and
-that logic should be agreed with the upstream maintainer before the factory
-encodes it. It runs correctly inside the execution backend's worktree today and
-remains available interactively.
+`work-issue` is the second dispatch unit, for standalone issues only: a
+`ready` `ffflow-task` issue with no `epic-*` label, one issue, one branch, one
+pull request, in its own dispatch lane so it never waits on an epic
+([dispatch §The dispatcher](docs/specs/dispatch.md#the-dispatcher)). FFFlow
+0.5.0's integration surface does not yet cover `work-issue` unattended, so the
+factory relies on its interactive behavior until it does (the spec's TODO).
+Dispatching a single task out of an epic is deferred: one pull request per
+task changes how readiness, dependencies between tasks, and per-task review
+compose, and that logic should be agreed with the upstream maintainer before
+the factory encodes it.
 
 Stacked epics, where epic two branches off epic one's branch while that pull
 request awaits merge, are deferred. `work-epic` hard-codes `origin/main` as its
@@ -139,8 +147,9 @@ for a human to type a command. It is deliberately small:
   itself), and starts at most `cap - running` new agents in each.
 - The execution backend starts each new agent in a fresh worktree off the
   repository's declared branch with an initial prompt of
-  `/fff:work-epic <id>`. Dispatching
-  `/fff:work-issue <n>` is added once the task-level logic is agreed upstream.
+  `/fff:work-epic <id>` for an epic, or `/fff:work-issue <n>` for a standalone
+  issue. Dispatching a single task out of an epic waits until the task-level
+  logic is agreed upstream.
 - Right after it starts an agent, the dispatcher comments on the work's issue
   with a hidden marker; that comment, by dispatch's own GitHub login, holds the
   work until a person deletes it
@@ -152,16 +161,21 @@ for a human to type a command. It is deliberately small:
 
 The cap is one unit of work per lane on each host: an `epic` lane and an
 `issue` lane, one slot each
-([dispatch §Capacity](docs/specs/dispatch.md#capacity)). The dispatcher depends on the trigger,
-the execution backend's worktree isolation and the FFFlow plugin, all pinned in
-the release (Paseo in `assets/steps/control-plane/versions.env`, FFFlow in
-`assets/steps/plugins.json`). The PR-checkpoint protocol inside
-`work-issue` is session-local and `work-epic` opens exactly one pull request,
-so an agent started by the dispatcher never hits the checkpoint. `work-epic`
-does stop and ask on unexpected state such as an existing branch or a task
-without acceptance criteria; the readiness checks above are designed to make
-those stops rare, and when one happens it surfaces as a permission request or
-question in the execution backend that any enrolled client can answer.
+([dispatch §Capacity](docs/specs/dispatch.md#capacity)). The dispatcher
+depends on the trigger, the execution backend's worktree isolation and the
+FFFlow plugin, all pinned in the release (Paseo in
+`assets/steps/control-plane/versions.env`, FFFlow in
+`assets/steps/plugins.json`). The PR-checkpoint protocol inside `work-issue`
+is session-local and pauses only once a session has created two pull
+requests, while `work-epic` and a dispatched `work-issue` each open exactly
+one, so an agent started by the dispatcher never hits the checkpoint.
+`work-epic` does stop and ask on unexpected state such as an existing branch
+or a task without acceptance criteria. `work-issue` resumes on an existing
+branch, but stops and asks on a task without its spec back-link, an open
+dependency, new questions once it has read the spec, or no `origin/<trunk>`.
+The readiness checks above are designed to make those stops rare, and when
+one happens it surfaces as a permission request or question in the execution
+backend that any enrolled client can answer.
 
 The factory repository is outside the managed work inventory. The
 dispatch skill therefore ships in the release (`assets/steps/dispatch/`), and
@@ -197,10 +211,11 @@ Each operator's factory.json owns its inventory; this repository holds none.
   work, started by the dispatcher through the execution backend, rather than
   in-session fan-out. The backend, Paseo today, is replaceable behind its
   seam (epic [#136](https://github.com/yaunder/fffactory/issues/136)).
-- **`ready` label on epics as the human gate**, with computed branch,
-  open-PR, and dependency checks at dispatch time. Epics are dispatched with
-  `work-epic` first. Task-level dispatch with `work-issue` waits on a
-  conversation with the upstream maintainer about how that logic should work.
+- **`ready` label on epics and standalone issues as the human gate**, with
+  computed branch, open-PR, and dependency checks at dispatch time. Epics are
+  dispatched with `work-epic`, standalone issues with `work-issue`.
+  Dispatching an epic's single tasks waits on a conversation with the upstream
+  maintainer about how that logic should work.
 - **Factory instances are separate from factory code.** A factory instance is
   one user-owned `.fffactory/factory.json`, selected with `--instance PATH`,
   `FFFACTORY_INSTANCE`, the nearest `.fffactory/factory.json` or
@@ -239,7 +254,9 @@ remembers what it needs and why:
 Both are additive to the first cut, which dispatches epics off `main` with
 `work-epic` as it exists today. A third topic, how task-level dispatch with
 `work-issue` should treat readiness and inter-task dependencies, is a
-conversation to have upstream before the factory encodes any of it.
+conversation to have upstream before the factory encodes any of it. Standalone
+issues are dispatched with `work-issue` already; adding it to FFFlow's
+integration surface for unattended use is a fourth, smaller request.
 
 ## Deferred
 

@@ -3,7 +3,7 @@
 This runbook brings a new v2 factory and its first worker online with
 `fffactory` alone, from a workstation that has no factory checkout. It ends
 with an enrolled worker that Paseo clients can reach and that can dispatch
-ready FFFlow epics.
+ready FFFlow epics and standalone issues.
 
 Each step names who acts, the exact commands, what success looks like and
 what to do otherwise, so that each one can later become a step of the
@@ -69,7 +69,7 @@ chain. Every such command first refuses unless the caller is in factory.json's
 | [9. Verify enrollment](#9-verify-enrollment) | Agent, after plan approval | `fffactory plan`, `fffactory apply --plan-id ID`, `fffactory status` | status exits 0: `Ready on release R`. |
 | [10. Enroll Paseo clients](#10-enroll-paseo-clients) | Human | Paseo Desktop or iOS | The client connects to `HOSTNAME.TAILNET:6767`. |
 | [11. Place repositories and request dispatch](#11-place-repositories-and-request-dispatch) | Agent, after plan approval | edit factory.json, `plan`, `apply --plan-id ID` | Repositories `synchronized`, dispatch `active`. |
-| [12. Mark an epic ready](#12-mark-an-epic-ready) | Human | GitHub | The dispatcher starts a Paseo agent that opens a PR. |
+| [12. Mark an epic or issue ready](#12-mark-an-epic-or-issue-ready) | Human | GitHub | The dispatcher starts a Paseo agent that opens a PR. |
 
 ## 0. Prerequisites
 
@@ -631,7 +631,7 @@ until every placed repository passes the adoption check.
 
 Every dispatch field is required when `enabled` is true; nothing is
 defaulted. `provider`, `model` and `mode` apply to the schedule's dispatch
-agent and to every epic agent it starts; with `mode` `default`, those agents
+agent and to every epic or issue agent it starts; with `mode` `default`, those agents
 ask for permissions through Paseo, to be answered from an enrolled client.
 Then `fffactory validate`, `fffactory plan`, and, once the plan is approved,
 `fffactory apply --plan-id ID`.
@@ -647,7 +647,7 @@ every gate passes. Repositories `unresolved` lists each checkout left untouched
 on the worker as `factory`, then apply again. fffactory never resets, moves or
 deletes a checkout.
 
-## 12. Mark an epic ready
+## 12. Mark an epic or issue ready
 
 **Actor:** human, in GitHub. **Spec:** [SDLC §Readiness](SDLC.md#readiness).
 
@@ -658,12 +658,20 @@ running `/fff:work-epic <id>`, which ends by opening a pull request. Watch it
 from any enrolled Paseo client. Nothing in the factory merges: review and
 merge the pull request yourself.
 
-**Done when** the epic's pull request is open.
+A standalone FFFlow task works the same way: apply `ready` to an open issue
+labelled `ffflow-task` and no `epic-<id>`, and the dispatcher starts an agent
+running `/fff:work-issue <n>` in the host's `issue` lane, beside any epic
+running in the `epic` lane. Its work branch is the issue's `Branch:` line, or
+`issue/<n>` without one. An `epic-<id>` task is never dispatched on its own:
+mark its epic ready instead.
 
-**Otherwise:** the dispatcher skips an epic it cannot start yet, and the
+**Done when** the epic's or issue's pull request is open.
+
+**Otherwise:** the dispatcher skips work it cannot start yet, and the
 dispatch agent's timeline names the exact reason
 ([SDLC §Readiness](SDLC.md#readiness),
-[dispatch §The dispatcher](docs/specs/dispatch.md#the-dispatcher)):
+[dispatch §The dispatcher](docs/specs/dispatch.md#the-dispatcher)). An epic is
+skipped when:
 
 - the epic has no captured tasks (issues labelled `ffflow-task` and
   `epic-<id>`);
@@ -674,8 +682,9 @@ dispatch agent's timeline names the exact reason
   login carries its `<!-- fffactory:dispatched … -->` marker. To dispatch it
   again, delete that comment on the epic's issue; an existing run or
   `epic/<id>` branch still holds it;
-- the host is at its cap: an agent dispatch started is working or needs
-  input. Wait for it to finish its turn, or answer its permission request;
+- the host's epic lane is full (`host cap reached`): an epic agent dispatch
+  started is working or needs input. Wait for it to finish its turn, or answer
+  its permission request;
 - a Paseo agent already dispatched for the epic still exists: the epic stays
   skipped while it does;
 - the repository fails the FFFlow adoption check, or its checkout is not
@@ -689,11 +698,24 @@ dispatch agent's timeline names the exact reason
   the cause remains. A checkout that is only behind is fast-forwarded, not
   skipped.
 
+A standalone issue is skipped when:
+
+- a line of its body or a comment says it depends on an open issue
+  (`task #<n> has open external dependency #<m>`), or an open pull request
+  mentions it (`task #<n> has open PR #<p>`);
+- it is `picked up by dispatch`: delete that comment on the issue to dispatch
+  it again; an existing run still holds it;
+- the host's issue lane is full (`issue lane full`): an issue agent dispatch
+  started is working or needs input. A full epic lane never holds an issue;
+- a Paseo agent already dispatched for the issue still exists;
+- its repository's adoption, checkout or synchronization fails, as for an
+  epic.
+
 A run whose worker cannot read its own agents (the execution backend's, asked
 by `fffactory host dispatch run`) fails before it starts anything, its error
 naming why ([dispatch §Capacity](docs/specs/dispatch.md#capacity)).
 
-Resolve the cause; the next scheduled run considers the epic again. Never
+Resolve the cause; the next scheduled run considers the work again. Never
 start an agent by hand to work around a skip.
 
 ## Operating after onboarding

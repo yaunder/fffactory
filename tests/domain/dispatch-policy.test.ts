@@ -18,17 +18,22 @@ import {
   epicBranch,
   externalDependencies,
   githubSlug,
+  invocationFor,
   isClosed,
   isOpen,
   isPickupMarker,
+  issueBranch,
   LANES,
   type Pickup,
   pickupComment,
   pickupCommentFailed,
   pullRequestFor,
   SKIPS,
+  standaloneIssue,
+  summaryWork,
   toolText,
   workEpicInvocation,
+  workIssueInvocation,
 } from "../../src/domain/dispatch-policy";
 import type { Run } from "../../src/domain/run";
 
@@ -185,6 +190,20 @@ describe("an epic's readiness", () => {
     expect(externalDependencies(issue("\n\n  Depends on: #6"), new Set())).toEqual([6]);
   });
 
+  test("every number on a `Depends on` line, in its body or a comment", () => {
+    expect(
+      externalDependencies(
+        issue("- Depends on: #163, #164, #165\nsee #9", "Depends on #7 and #8"),
+        new Set([164]),
+      ),
+    ).toEqual([7, 8, 163, 165]);
+    expect(externalDependencies(issue("Depends on: #5, #6a, x#7, #8."), new Set())).toEqual([5, 8]);
+  });
+
+  test("a line naming no number first is no `Depends on` line", () => {
+    expect(externalDependencies(issue("Depends on nothing; see #5, #6"), new Set())).toEqual([]);
+  });
+
   test("a number running into a word character is no dependency", () => {
     expect(externalDependencies(issue("Depends on: #7a"), new Set())).toEqual([]);
     expect(externalDependencies(issue("Depends on: #7."), new Set())).toEqual([7]);
@@ -213,10 +232,50 @@ describe("an epic's readiness", () => {
     expect(SKIPS.openDependency(102, 300)).toBe("task #102 has open external dependency #300");
     expect(SKIPS.openPullRequest(102, 8)).toBe("task #102 has open PR #8");
     expect(SKIPS.branchExists(101)).toBe("remote branch epic/101 already exists");
-    expect(SKIPS.capReached).toBe("host cap reached");
+    expect(SKIPS.laneFull).toEqual({ epic: "host cap reached", issue: "issue lane full" });
     expect(SKIPS.dispatched).toBe("existing dispatched agent");
     expect(SKIPS.adoption("x: y")).toBe("FFFlow adoption check failed: x: y");
     expect(SKIPS.pickedUp).toBe("picked up by dispatch");
+  });
+});
+
+describe("a standalone issue's eligibility (dispatch §The dispatcher)", () => {
+  test("is ready and an FFFlow task, under no epic and no epic itself, labels in any case", () => {
+    expect(standaloneIssue(["ready", "ffflow-task"])).toBe(true);
+    expect(standaloneIssue(["bug", "Ready", "FFFlow-Task"])).toBe(true);
+  });
+
+  test.each([
+    ["an epic's task", ["ready", "ffflow-task", "epic-161"]],
+    ["an epic's task, its label in another case", ["ready", "ffflow-task", "Epic-161"]],
+    ["anything labelled epic-*", ["ready", "ffflow-task", "epic-later"]],
+    ["an epic", ["ready", "ffflow-task", "ffflow-epic"]],
+    ["not ready", ["ffflow-task"]],
+    ["not an FFFlow task", ["ready"]],
+    ["unlabelled", []],
+  ])("%s is not one", (_name, labels) => {
+    expect(standaloneIssue(labels)).toBe(false);
+  });
+
+  test("a label that merely mentions an epic is not an epic's", () => {
+    expect(standaloneIssue(["ready", "ffflow-task", "needs-epic-review"])).toBe(true);
+  });
+
+  test("is held by its dependencies alone, none of them a sibling", () => {
+    const issue = { body: "Depends on: #12, #3", comments: ["Depends on #7"] };
+    expect(externalDependencies(issue, new Set())).toEqual([3, 7, 12]);
+  });
+});
+
+describe("the summary's work (dispatch §The dispatcher)", () => {
+  test("names an epic `epic: N` and an issue `issue: N`, after its repository", () => {
+    expect(summaryWork({ kind: "epic", repository: "product", workItem: 101 })).toEqual({
+      repository: "product",
+      epic: 101,
+    });
+    const issue = summaryWork({ kind: "issue", repository: "product", workItem: 7 });
+    expect(issue).toEqual({ repository: "product", issue: 7 });
+    expect(Object.keys(issue)).toEqual(["repository", "issue"]);
   });
 });
 
@@ -288,8 +347,33 @@ describe("the launch's inputs", () => {
   test("the dispatch branch carries the epic and the UTC stamp", () => {
     const stamp = dispatchStamp(new Date("2026-11-09T07:05:03.999Z"));
     expect(stamp).toBe("20261109T070503Z");
-    expect(dispatchBranch(101, stamp)).toBe("dispatch/epic-101-20261109T070503Z");
+    expect(dispatchBranch("epic", 101, stamp)).toBe("dispatch/epic-101-20261109T070503Z");
     expect(epicBranch(101)).toBe("epic/101");
+  });
+
+  test("an issue's dispatch branch carries the issue and the stamp", () => {
+    expect(dispatchBranch("issue", 7, "20261109T070503Z")).toBe(
+      "dispatch/issue-7-20261109T070503Z",
+    );
+    expect(issueBranch(7)).toBe("issue/7");
+  });
+
+  test("the issue's invocation works it in the fresh worktree, its branch from the declared one", () => {
+    expect(workIssueInvocation(7, "origin/develop")).toBe(
+      "/fff:work-issue 7\n\nThis fresh worktree starts on a dispatch branch; create the " +
+        "issue's work branch from origin/develop here, named by its Branch: line, or issue/7 " +
+        "when it has none.",
+    );
+  });
+
+  test("each kind of work has its own invocation", () => {
+    const work = { repository: "product", workItem: 7 };
+    expect(invocationFor({ ...work, kind: "epic" }, "origin/main")).toBe(
+      workEpicInvocation(7, "origin/main"),
+    );
+    expect(invocationFor({ ...work, kind: "issue" }, "origin/main")).toBe(
+      workIssueInvocation(7, "origin/main"),
+    );
   });
 
   test("the invocation works the epic in the fresh worktree, its branch from the declared one", () => {
@@ -328,6 +412,24 @@ describe("the printed summaries, as JSON indented by two", () => {
     ).toBe(
       '{\n  "host": "test-host",\n  "cap": {\n    "epic": 1,\n    "issue": 1\n  },\n  "running": {\n    "epic": 0,\n    "issue": 1\n  },\n  "considered": [\n    {\n      "repository": "product",\n      "epic": 101\n    }\n  ],\n  "skipped": [\n    {\n      "repository": "product",\n      "epic": 101,\n      "reason": "checkout is not at origin/main: café 😀"\n    }\n  ],\n  "started": [],\n  "running_after": {\n    "epic": 0,\n    "issue": 1\n  }\n}',
     );
+  });
+
+  test("an issue's entries carry `issue: N` where an epic's carry `epic: N`", () => {
+    const json = dispatchSummaryJson({
+      host: "test-host",
+      cap: { epic: 1, issue: 1 },
+      running: { epic: 0, issue: 0 },
+      considered: [{ repository: "product", issue: 7 }],
+      skipped: [{ repository: "product", issue: 8, reason: "issue lane full" }],
+      started: [{ repository: "product", issue: 7, agent_id: "agent-1" }],
+      running_after: { epic: 0, issue: 1 },
+    });
+    expect(JSON.parse(json)).toMatchObject({
+      considered: [{ repository: "product", issue: 7 }],
+      skipped: [{ repository: "product", issue: 8, reason: "issue lane full" }],
+      started: [{ repository: "product", issue: 7, agent_id: "agent-1" }],
+    });
+    expect(json).not.toContain('"epic": 7');
   });
 
   test("the adoption report", () => {

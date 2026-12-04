@@ -30,7 +30,7 @@ the `WorkflowQueue` ([dispatch §The `WorkflowQueue` connector](dispatch.md#the-
   tick, `/home/factory/.local/state/fffactory/dispatch.lock` in the `factory`
   account's own state directory, whichever trigger and backend run
   ([dispatch §The dispatcher](dispatch.md#the-dispatcher)), and a tick that
-  finds it held fails (exit 1) before it reads an agent or an epic, runs a
+  finds it held fails (exit 1) before it reads an agent, an epic or an issue, runs a
   sync or launches anything. While `/home/factory/.paseo` is there it also
   holds the lock the Python dispatcher of a release before #142 holds,
   `/home/factory/.paseo/factory-dispatch.lock`, so a Python tick still running

@@ -619,6 +619,22 @@ describe("the runs dispatch launched for some work (docs/specs/execution-backend
     ]);
   });
 
+  test("an issue's runs are those labelled for the issue, never an epic's of any number", async () => {
+    const scripted = agents({ all: [], dispatched: [row("issue-run", "idle")] });
+    const issue: LaunchedWork = { kind: "issue", repository: "product", workItem: 7 };
+    expect(await backend(scripted.run).runs(issue)).toEqual({
+      kind: "listed",
+      runs: [{ id: "issue-run", state: "finished", dispatched: true, work: issue }],
+    });
+    const [listed] = scripted.paseo();
+    expect(listed).toEqual(
+      LAUNCHED_FOR.map((arg) => (arg === "factory-epic=101" ? "factory-issue=7" : arg)),
+    );
+    // Paseo keeps only the agents carrying every label given: an epic's run, labelled
+    // factory-epic, is never in the list, whatever its number.
+    expect((listed ?? []).filter((arg) => arg.startsWith("factory-epic"))).toEqual([]);
+  });
+
   test("none launched for it lists none", async () => {
     const scripted = agents({ all: [row("other", "running")], dispatched: [] });
     expect(await backend(scripted.run).runs(PRODUCT_101)).toEqual({ kind: "listed", runs: [] });
@@ -762,6 +778,26 @@ describe("starting a run (docs/specs/execution-backend.md §Start)", () => {
       "scheduled-agent",
       "scheduled-workspace",
     ]);
+  });
+
+  test("labels an issue's launch with its number and the issue lane, never as an epic", async () => {
+    const scripted = launching();
+    const issue: RunRequest = {
+      ...REQUEST,
+      launch: { kind: "issue", repository: "product", workItem: 7, attempt: "20261109T070503Z" },
+      branch: "dispatch/issue-7-20261109T070503Z",
+      invocation: "/fff:work-issue 7\n\nWork it.",
+    };
+    expect((await caller(scripted.run).startRun(issue)).kind).toBe("started");
+    const [args] = scripted.paseo();
+    const asIssue = new Map([
+      [REQUEST.branch, issue.branch],
+      ["factory-epic=101", "factory-issue=7"],
+      ["factory-lane=epic", "factory-lane=issue"],
+      [REQUEST.invocation, issue.invocation],
+    ]);
+    expect(args).toEqual(LAUNCH.map((arg) => asIssue.get(arg) ?? arg));
+    expect((args ?? []).filter((arg) => arg.startsWith("factory-epic"))).toEqual([]);
   });
 
   test("launches without waiting, by the current flag, never its deprecated alias", async () => {
