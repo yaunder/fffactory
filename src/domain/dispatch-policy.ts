@@ -150,8 +150,13 @@ export const dispatchBranch = (epic: number, stamp: string) => `dispatch/epic-${
 
 /**
  * The launch's workflow invocation: FFFlow's `work-epic` on the epic, its branch made from the
- * repository's declared remote branch `base`, as work-epic would otherwise make it from main.
+ * repository's declared remote branch `base`, where work-epic would otherwise make it from
+ * `origin/<branches.trunk>` (default `main`), FFFlow 0.5.0's branch model.
  */
+// TODO(re-evaluate when a dispatched repository's declared branch differs from its
+// branches.pr_base): epic/N then starts from origin/BRANCH but its PR targets pr_base.
+// Skip such an epic with a reason at the adoption check, or pass the branch as work-epic's
+// start once FFFlow offers a start-only option (--base marks the epic stacked).
 export const workEpicInvocation = (epic: number, base: string) =>
   `/fff:work-epic ${epic}\n\n` +
   "This fresh worktree starts on a dispatch branch; create " +

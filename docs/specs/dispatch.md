@@ -168,6 +168,20 @@ its skill ran (`TODO(re-evaluate when no worker runs a release from before
 backend hosts; it never merges, force-pushes, deletes branches, closes issues,
 deploys infrastructure or converges hosts.
 
+A run's `/fff:work-epic N` runs the FFFlow the release pins, 0.5.0
+([host protocol §Plugin installation](host-protocol.md#plugin-installation)).
+Its `work-epic` resolves the epic's tasks by the `ffflow-task` and `epic-N`
+labels itself, works in the current checkout, and uses one branch, `epic/N`,
+stopping if it exists. Left alone it starts `epic/N` from
+`origin/<branches.trunk>` (default `main`); the invocation has the agent
+start it from `origin/BRANCH` in the fresh worktree instead, and passes no
+`--base`, which 0.5.0 keeps for stacked epics. The pull request targets the
+repository's `branches.pr_base` (default its trunk), so a `BRANCH` other than
+`pr_base` would carry its unmerged commits into that pull request
+(`TODO(re-evaluate when a dispatched repository's declared branch differs from
+its branches.pr_base)`: skip such an epic with a reason at the adoption check,
+or pass the branch as work-epic's start once FFFlow offers a start-only option).
+
 An existing worker reaches the new dispatcher with `fffactory upgrade` and
 `apply`: the workers stage activates the release, whose `fffactory` still
 answers the Python dispatcher's `host agents`, so a tick between the stages

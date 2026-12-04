@@ -27,7 +27,7 @@ issue state. A repository that fails adoption is not eligible.
 The executor provider, model and permission mode come from the host's reviewed
 `factory.json` dispatch declaration. FFFlow's implement and review subagents
 inherit that mode.
-The launched prompt is `/fff:work-epic <id>`. The pinned FFFlow (0.4.2+)
+The launched prompt is `/fff:work-epic <id>`. The pinned FFFlow (0.5.0)
 resolves tasks by the capture cartridge's `ffflow-task` and `epic-<id>` labels
 itself. The prompt also tells the agent to create the `epic/<id>` branch inside
 its new worktree, starting from the repository's declared remote branch.
