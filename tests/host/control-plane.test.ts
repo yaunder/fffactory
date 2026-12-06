@@ -57,7 +57,7 @@ const AGENTS: WorkerAgents = {
     { id: "b2", state: "finished", dispatched: false },
   ],
 };
-/** The backend's runs those agents are: a run's launched work is no part of an agent. */
+/** The backend's runs those agents are: a run's launched work and lane are no part of an agent. */
 const RUNS: WorkerRuns = {
   kind: "listed",
   runs: [
@@ -65,7 +65,8 @@ const RUNS: WorkerRuns = {
       id: "a1",
       state: "needs_input",
       dispatched: true,
-      work: { repository: "product", workItem: 101 },
+      work: { kind: "epic", repository: "product", workItem: 101 },
+      lane: "epic",
     },
     { id: "b2", state: "finished", dispatched: false },
   ],

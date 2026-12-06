@@ -10,7 +10,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostProjection } from "../../src/domain/host-projection";
-import type { RunRequest } from "../../src/domain/run";
+import type { LaunchedWork, RunRequest } from "../../src/domain/run";
 import type { FactoryId, HostKey, Release, SecretReference } from "../../src/domain/instance";
 import { SecretMaterial } from "../../src/domain/secrets";
 import type { ApplySystem } from "../../src/host/apply";
@@ -561,7 +561,7 @@ describe("the worker's runs in fffactory's states (docs/specs/control-plane.md �
   );
 });
 
-const PRODUCT_101 = { repository: "product", workItem: 101 };
+const PRODUCT_101: LaunchedWork = { kind: "epic", repository: "product", workItem: 101 };
 const LAUNCHED_FOR = [
   "ls",
   "--global",
@@ -619,6 +619,22 @@ describe("the runs dispatch launched for some work (docs/specs/execution-backend
     ]);
   });
 
+  test("an issue's runs are those labelled for the issue, never an epic's of any number", async () => {
+    const scripted = agents({ all: [], dispatched: [row("issue-run", "idle")] });
+    const issue: LaunchedWork = { kind: "issue", repository: "product", workItem: 7 };
+    expect(await backend(scripted.run).runs(issue)).toEqual({
+      kind: "listed",
+      runs: [{ id: "issue-run", state: "finished", dispatched: true, work: issue }],
+    });
+    const [listed] = scripted.paseo();
+    expect(listed).toEqual(
+      LAUNCHED_FOR.map((arg) => (arg === "factory-epic=101" ? "factory-issue=7" : arg)),
+    );
+    // Paseo keeps only the agents carrying every label given: an epic's run, labelled
+    // factory-epic, is never in the list, whatever its number.
+    expect((listed ?? []).filter((arg) => arg.startsWith("factory-epic"))).toEqual([]);
+  });
+
   test("none launched for it lists none", async () => {
     const scripted = agents({ all: [row("other", "running")], dispatched: [] });
     expect(await backend(scripted.run).runs(PRODUCT_101)).toEqual({ kind: "listed", runs: [] });
@@ -637,6 +653,55 @@ describe("the runs dispatch launched for some work (docs/specs/execution-backend
   });
 });
 
+const EPIC_LANE = [
+  "ls",
+  "--global",
+  "--background",
+  "--label",
+  "factory-dispatch=true",
+  "--label",
+  "factory-lane=epic",
+  "--json",
+];
+
+describe("the runs dispatch launched in a lane (docs/specs/execution-backend.md §Inspect)", () => {
+  test("lists only the agents labelled for the lane, background workspaces' too, each in it", async () => {
+    const scripted = agents({
+      all: [],
+      dispatched: [row("old", "closed"), row("live", "running")],
+      inspect: { live: inspection("live", [{ id: "p", tool: "Edit" }]) },
+    });
+    expect(await backend(scripted.run).runs("epic")).toEqual({
+      kind: "listed",
+      runs: [
+        { id: "old", state: "stopped", dispatched: true, lane: "epic" },
+        { id: "live", state: "needs_input", dispatched: true, lane: "epic" },
+      ],
+    });
+    expect(scripted.paseo()).toEqual([EPIC_LANE, ["agent", "inspect", "live", "--json"]]);
+  });
+
+  test("asks for each lane by its own label", async () => {
+    const scripted = agents({ all: [], dispatched: [row("one", "idle")] });
+    expect(await backend(scripted.run).runs("issue")).toEqual({
+      kind: "listed",
+      runs: [{ id: "one", state: "finished", dispatched: true, lane: "issue" }],
+    });
+    expect(scripted.paseo()).toEqual([
+      EPIC_LANE.map((arg) => (arg === "factory-lane=epic" ? "factory-lane=issue" : arg)),
+    ]);
+  });
+
+  test.each([
+    [{ kind: "timed_out" } as const, "Paseo activity could not be read"],
+    [exited(0, "[{}]"), "Paseo activity was invalid"],
+    [json([row("one", "permission")]), "Paseo reported an agent status fffactory does not know"],
+  ])("a list it cannot read is unknown, never an empty lane (%#)", async (dispatched, reason) => {
+    const scripted = agents({ all: [], dispatched });
+    expect(await backend(scripted.run).runs("epic")).toEqual({ kind: "unknown", reason });
+  });
+});
+
 /** A request to start a run, as the dispatcher makes it. */
 const REQUEST: RunRequest = {
   launch: { ...PRODUCT_101, attempt: "20261109T070503Z" },
@@ -646,7 +711,7 @@ const REQUEST: RunRequest = {
   invocation: "/fff:work-epic 101\n\nWork it.",
   agent: { provider: "codex", model: "configured-model", mode: "default" },
 };
-/** Paseo's arguments for it: exactly the Python dispatcher's. */
+/** Paseo's arguments for it: exactly the Python dispatcher's, with the launch's lane. */
 const LAUNCH = [
   "run",
   "--no-wait",
@@ -671,6 +736,8 @@ const LAUNCH = [
   "factory-repository=product",
   "--label",
   "factory-epic=101",
+  "--label",
+  "factory-lane=epic",
   "--label",
   "factory-dispatched-at=20261109T070503Z",
   "/fff:work-epic 101\n\nWork it.",
@@ -711,6 +778,26 @@ describe("starting a run (docs/specs/execution-backend.md §Start)", () => {
       "scheduled-agent",
       "scheduled-workspace",
     ]);
+  });
+
+  test("labels an issue's launch with its number and the issue lane, never as an epic", async () => {
+    const scripted = launching();
+    const issue: RunRequest = {
+      ...REQUEST,
+      launch: { kind: "issue", repository: "product", workItem: 7, attempt: "20261109T070503Z" },
+      branch: "dispatch/issue-7-20261109T070503Z",
+      invocation: "/fff:work-issue 7\n\nWork it.",
+    };
+    expect((await caller(scripted.run).startRun(issue)).kind).toBe("started");
+    const [args] = scripted.paseo();
+    const asIssue = new Map([
+      [REQUEST.branch, issue.branch],
+      ["factory-epic=101", "factory-issue=7"],
+      ["factory-lane=epic", "factory-lane=issue"],
+      [REQUEST.invocation, issue.invocation],
+    ]);
+    expect(args).toEqual(LAUNCH.map((arg) => asIssue.get(arg) ?? arg));
+    expect((args ?? []).filter((arg) => arg.startsWith("factory-epic"))).toEqual([]);
   });
 
   test("launches without waiting, by the current flag, never its deprecated alias", async () => {

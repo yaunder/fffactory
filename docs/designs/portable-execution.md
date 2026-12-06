@@ -185,8 +185,8 @@ portability; issue tracking is also distinct from code hosting and PR creation.
 
 The upstream links describe the sources examined for this discussion. The
 factory's shipped FFFlow version is governed by
-[plugins.json](../../assets/steps/plugins.json), currently 0.4.3 at revision
-`527c1a8ea204a9745b16713218fe9557943b8a10`; upstream changes do not update a
+[plugins.json](../../assets/steps/plugins.json), currently 0.5.0 at revision
+`1b3504c1da891b11bb9cc93b7c66aa21ebb457cf`; upstream changes do not update a
 worker automatically.
 
 The existing [executor-cartridge discussion](../../SDLC.md#relationship-to-upstream-ffflow)

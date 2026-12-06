@@ -19,7 +19,7 @@ Rules:
   timeout, by absolute path where a worker has one. The one exception is the dispatcher
   (`dispatcher.ts`), which runs `gh`, `git` and the release's repository programs in the
   environment and directory it was started with (`DispatchCaller`), and has the backend act
-  for it in that environment for the epic's runs and the launch (the selection's
+  for it in that environment for the work's runs and the launch (the selection's
   `environment`), as the Python dispatcher did; its skip reasons carry a command's error, as
   that one's did.
 - `apply`, repository reconciliation, and `verify` run as root. `host apply` runs only
@@ -63,14 +63,30 @@ Rules:
   (`DispatchError`) from what fails the tick. It holds `DISPATCH_LOCK`, in `factory`'s own state
   directory, from before it reads the agents to its end, and, while Paseo's home is there, the
   Python dispatcher's lock the adapter names (`RETIRED_DISPATCH_LOCK`, its TODO), so a Python
-  tick an upgrade overtook still excludes it; it reads capacity from the backend's `runs`
-  (`executionBackend`, within `AGENTS_BUDGET_MS`), never a Paseo status, asks `runs` for each
-  ready epic's work for the duplicate check (`launchedFor`), and launches only through
-  `startRun`, with the invocation `domain/dispatch-policy.ts` makes; both of those it asks of a
+  tick an upgrade overtook still excludes it; it reads each lane's capacity (`LANES`) from the
+  backend's `runs` asked for that lane (`executionBackend`, every lane within
+  `AGENTS_BUDGET_MS`), never a Paseo status, so a run without a lane counts in none, asks `runs`
+  for each ready epic's or standalone issue's work for the duplicate check (`launchedFor`), and
+  launches only through `startRun`, in the work's own lane, with the invocation
+  `domain/dispatch-policy.ts` makes for its kind (`invocationFor`). Epics and standalone issues
+  share one path (`workTick`, `epicTick` and `issueTick` beside it): the same checkout checks,
+  sync, `origin/BRANCH` check, never-twice rule and pickup comment, each kind with its own
+  readiness (`READINESS`); a repository's issues are one `gh issue list` beside its epics',
+  kept by `standaloneIssue`; its summary's `cap`, `running` and `running_after` are per lane,
+  its entries `epic: N` or `issue: N` (`summaryWork`); both of those it asks of a
   backend selected for the call within `COMMAND_TIMEOUT_MS`, in its own environment. It names no
   backend's command, flag, label or environment. `rootAdoption` is the same adoption check, in
   process for the activator's `dispatch adoption`, as root, each check dropped to `factory`. It
   takes the backend selection as a parameter only so its tests can give a fake.
+- The dispatcher's only GitHub write is the pickup comment (`docs/specs/dispatch.md` §The pickup
+  comment), posted on the work's issue once `startRun` answered `started`, never before, its body
+  on `gh`'s standard input (`RunOptions.stdin`), never an argument, naming the factory ID and host
+  key read from the host configuration (`host.json`); a failed post is the started run's
+  `warning`, never the tick's failure. It reads dispatch's login at most once a tick, when a work
+  item first needs it (`Tick.login`), and each epic's or issue's comments first in its readiness,
+  a marker by that login holding the work; a login or comments it cannot read fail the tick. The
+  comment and the hold take any work (`LaunchedWork`), an epic or a standalone issue. It never
+  edits or deletes a comment.
 - The worker reaches its execution backend only through `ExecutionBackend` and its trigger only
   through `DispatchTrigger`, each chosen in one place; `paseo-backend.ts` and `paseo-trigger.ts`
   are the only code here naming Paseo's behavior (`tests/execution-backend-boundary.test.ts`;
@@ -81,9 +97,9 @@ Rules:
   its workspace roots, each with its depth, and its private files, as data, running nothing;
   `host work inspect` searches the roots after the repository root, the `collector` step hides
   the files, and `domain/` takes both as input, naming no backend's path),
-  `registerRepositories`, the runs group `startRun(request)` and `runs(work?)` (`domain/run.ts`'s
-  types; the endpoint reads runs as agents), and the maintenance group `install(projection,
-  password)`, `reload`, `restart` (`done` for a backend with no daemon). Stop and connect stay
+  `registerRepositories`, the runs group `startRun(request)` and `runs(work or lane?)`
+  (`domain/run.ts`'s types; the endpoint reads runs as agents), and the maintenance group
+  `install(projection, password)`, `reload`, `restart` (`done` for a backend with no daemon). Stop and connect stay
   off it until a caller needs them (the spec's TODO). `executionBackend(system, budgetMs,
   environment?)` is the one place a backend is chosen, hardwired to Paseo until a second adapter
   exists (its TODO); every command the backend runs falls within that budget, and `environment`,
@@ -100,10 +116,13 @@ Rules:
   release from before #142. `paseoRuns` is the one place Paseo's agent statuses are known: it
   translates them into `domain/control-plane.ts`'s `AgentState`, inspects only `running` agents,
   and answers `unknown` for anything it cannot read; no Paseo status, field or label reaches a
-  result. A launch identity is Paseo labels (`factory-dispatch`, `factory-repository`,
-  `factory-epic`, `factory-dispatched-at`), never seen by a caller: a work's runs are the list
-  labelled for it, since Paseo's list prints no label. `startRun` is `run --no-wait --json` in a
-  new branch-off worktree workspace, from the checkout, in the caller's environment without
+  result. A launch identity is Paseo labels (`factory-dispatch`, `factory-repository`, its
+  number by its kind, `factory-epic` or `factory-issue` (`WORK_ITEM_LABEL`), `factory-lane`,
+  `factory-dispatched-at`), never seen by a caller: a work's runs are the list labelled for it,
+  its lane left out so a run launched before lanes still counts, and never an epic's for an
+  issue, whatever its number, and a lane's the list labelled `factory-lane=<lane>`, since
+  Paseo's list prints no label. `startRun` is `run --no-wait --json` in a new branch-off
+  worktree workspace, from the checkout, in the caller's environment without
   `PASEO_AGENT_ID` and `PASEO_WORKSPACE_ID`, its handle the printed `agentId`. Registration is
   `project ls --json`, then `project create PATH --json` for each checkout not listed; a failed
   list fails every checkout, a failed create only its own. Install hashes the password (bcryptjs
