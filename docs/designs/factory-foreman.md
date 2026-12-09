@@ -7,10 +7,10 @@ factory operation; [AGENTS.md](../../AGENTS.md) continues to govern. Its spec,
 The [roadmap](../roadmap/factory-foreman/roadmap.md) sequences the work and
 records the reasoning behind each choice.
 
-Every factory gets one **foreman**, the sole dispatch authority, on a host
-factory.json declares. Workers become **dispatch targets**. The operator talks
-to the foreman through an MCP server, read-only at first. One release moves
-every factory there.
+A factory that dispatches gets one **foreman**, the sole dispatch authority,
+on a host factory.json declares. Workers become **dispatch targets**. The
+operator talks to the foreman through an MCP server, read-only at first. One
+release moves every factory that dispatches there.
 
 ## Why
 
@@ -45,9 +45,9 @@ is needed. The foreman is the single owner.
 
 ## The role and its placement
 
-Each factory has exactly one foreman. factory.json declares the host it runs
-on: the factory's single worker, or another node. There is one dispatch code
-path whatever the factory's size:
+A factory that dispatches has exactly one foreman. factory.json declares the
+host it runs on: the factory's single worker, or another node. There is one
+dispatch code path whatever the factory's size:
 
 - A one-worker factory places the foreman on that worker and pays for no extra
   machine or network hop. It is today's dispatcher, dispatching to itself.
@@ -133,8 +133,8 @@ becomes this surface, not a second central service.
 factory.json moves to schema version 2. In outline:
 
 - a top-level `foreman` holds its placement host and the settings
-  `hosts[].dispatch` holds today: cadence, timezone, provider, model, mode and
-  working directory;
+  `hosts[].dispatch` holds today: whether dispatch is enabled, cadence,
+  timezone, provider, model, mode and working directory;
 - each host gains its lane slots;
 - `hosts[].dispatch` is gone.
 
@@ -143,12 +143,12 @@ A change to what an existing document means needs a new schema version
 `fffactory upgrade` today refuses a factory.json whose `schema_version` is
 earlier than the release's, naming `schema migration`
 ([plan and apply §Compatibility refusals](../specs/plan-apply.md#compatibility-refusals-d11)).
-The release gains a narrow v1→v2 migration: it moves the one dispatch-enabled
-host's settings to `foreman` and writes each host's lanes as one each; with no
-dispatch-enabled host, or several, it refuses, naming why. That delivers part of
+The release gains a narrow v1→v2 migration: it moves one host's dispatch
+settings to `foreman` and writes each host's lanes as one each; when the
+foreman's placement is ambiguous it refuses, naming why. That delivers part of
 M3's schema migration
-([v2 design §Milestones](fffactory-v2.md#milestones)). Exact fields and their
-validation are phases 2 and 3's.
+([v2 design §Milestones](fffactory-v2.md#milestones)). The exact migration
+rule, fields and their validation are phases 2 and 3's.
 
 ## What is removed
 

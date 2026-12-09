@@ -41,7 +41,7 @@ and what a replacement would need to provide.
 | --- | --- | --- |
 | Prepare workers | Provision AWS machines, establish access, install pinned runtimes and coding agents, and synchronize placed repositories | `fffactory` apply stages; [v2 design](fffactory-v2.md) |
 | Define the workflow | Resolve captured tasks, implement and test them, run reviews and gates, and hand off a PR | FFFlow's `work-epic` skill inside Claude Code; [SDLC](../../SDLC.md) |
-| Select eligible work | Read ready GitHub epics, check dependencies and existing branches/PRs, and enforce the per-worker capacity of one (per-worker lanes arrive with the [foreman](factory-foreman.md#capacity)) | [dispatcher.ts](../../src/host/dispatcher.ts) |
+| Select eligible work | Read ready GitHub epics, check dependencies and existing branches/PRs, and enforce the per-worker capacity of one (configurable per-worker lane slots arrive with the [foreman](factory-foreman.md#capacity)) | [dispatcher.ts](../../src/host/dispatcher.ts) |
 | Trigger selection | Start a fresh dispatch agent periodically through a reconciled schedule | `DispatchTrigger`, its Paseo adapter over a Paseo schedule; [dispatch trigger](../specs/dispatch-trigger.md) |
 | Host execution | Launch an agent with a prompt, provider, model and mode in a new worktree | The dispatcher's `ExecutionBackend.startRun`, Paseo `run` in its adapter; [execution backend §Start](../specs/execution-backend.md#start) |
 | Track launches | Count active agents and look for an existing run launched for the same repository and epic | The dispatcher's `ExecutionBackend.runs`, Paseo `ls` and its labels in its adapter; [execution backend §Inspect](../specs/execution-backend.md#inspect) |
@@ -218,7 +218,7 @@ identical interface or moving factory scheduling into FFFlow.
 Prove the interface with Paseo and a minimal terminal/tmux adapter before
 designing a general plugin ecosystem. Keep GitHub, Claude Code, `work-epic`,
 the existing worker platform and the per-worker capacity unchanged for this
-first comparison; per-worker lanes arrive with the
+first comparison; configurable per-worker lane slots arrive with the
 [foreman](factory-foreman.md#capacity)
 ([decision 0003](../decisions/0003-factory-foreman.md)). Both adapters should
 satisfy the same scenario-based contract checks, including disconnects and

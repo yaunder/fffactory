@@ -7,11 +7,11 @@ the reasoning behind each choice.
 
 ## Decision
 
-Every factory has exactly one **foreman**, the sole dispatch authority.
-factory.json declares the host it runs on: the single worker, or another node.
-There is one dispatch code path whatever the factory's size: a one-worker
-factory pays for no extra machine, and adding a worker adds capacity the
-foreman schedules into.
+A factory that dispatches has exactly one **foreman**, the sole dispatch
+authority. factory.json declares the host it runs on: the single worker, or
+another node. There is one dispatch code path whatever the factory's size: a
+one-worker factory pays for no extra machine, and adding a worker adds capacity
+the foreman schedules into.
 
 Workers become **dispatch targets**. They host runs and keep their checkouts;
 they no longer select work. The per-worker dispatcher
@@ -45,8 +45,8 @@ existing document means needs a new version
 `fffactory upgrade` gains the v1→v2 migration, delivering part of M3's schema
 migration ([v2 design §Milestones](../designs/fffactory-v2.md#milestones)).
 
-One release carries the whole change, and every factory moves to the foreman
-at once.
+One release carries the whole change, and no factory keeps per-worker dispatch:
+every factory that dispatches moves to the foreman at once.
 
 ## Rejected alternatives
 
@@ -76,7 +76,7 @@ on the operator's factory, moved there with `fffactory upgrade` and `apply`.
 
 ## Migration
 
-`fffactory upgrade`'s v1→v2 step moves the one dispatch-enabled host's settings
-to `foreman`, and refuses, naming why, when no host or several have dispatch
-enabled. Its detail is designed in the roadmap's
+`fffactory upgrade`'s v1→v2 step moves one host's dispatch settings to
+`foreman`, and refuses, naming why, when the foreman's placement is ambiguous. Its exact
+rule is designed in the roadmap's
 [phase 2](../roadmap/factory-foreman/phases/phase-2.md).
