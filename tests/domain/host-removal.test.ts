@@ -90,14 +90,14 @@ function policyUpdate(before: string, after: string, extra: Record<string, unkno
 describe("removing one host from factory.json (worker-lifecycle §Terminate (remove))", () => {
   test("drops exactly that host, by own entries, leaving the document and the rest as they were", () => {
     const instance: FactoryInstance = {
-      schema_version: 1,
+      schema_version: 2,
       release: "0.3.0",
       factory_id: "fff-abcd1234" as FactoryId,
       hosts: [{ key: KEY }, { key: "builder-2" as HostKey }],
     };
     const removed = withoutHost(instance, KEY);
     expect(removed as unknown).toEqual({
-      schema_version: 1,
+      schema_version: 2,
       release: "0.3.0",
       factory_id: "fff-abcd1234",
       hosts: [{ key: "builder-2" }],
@@ -108,7 +108,7 @@ describe("removing one host from factory.json (worker-lifecycle §Terminate (rem
 
   test("the last host leaves an empty factory: valid, complete, its repositories still declared", () => {
     const instance = {
-      schema_version: 1,
+      schema_version: 2,
       release: "0.3.0",
       factory_id: "fff-abcd1234",
       name: "Test factory",
@@ -130,12 +130,11 @@ describe("removing one host from factory.json (worker-lifecycle §Terminate (rem
           root_volume_gib: 64,
           paseo_password_secret: PASEO_1,
           repositories: ["product"],
-          dispatch: { enabled: false },
         },
       ],
     } as unknown as FactoryInstance;
     const removed = withoutHost(instance, KEY);
-    // The host's placements and dispatch settings are its own entry's: they go with it.
+    // The host's placements are its own entry's: they go with it.
     expect(removed.hosts).toEqual([]);
     expect(removed.repositories).toEqual(instance.repositories);
     const parsed = parseFactoryInstance(JSON.parse(serializeInstance(removed)));

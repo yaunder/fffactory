@@ -188,7 +188,7 @@ Fill in the fields `init` listed, except the secret references, which
 | `tailscale.tag` | The tag workers advertise, such as `tag:software-factory`. Step 5 makes it assignable. |
 | `hosts[]` | One host: `key` (permanent, never renamed), `instance_type` and `root_volume_gib`, such as `builder-1`, `m7i.xlarge` and `200`. |
 
-Leave `repositories` and `hosts[].dispatch` out for now;
+Leave `repositories` and `foreman` out for now;
 [step 11](#11-place-repositories-and-request-dispatch) adds them once the
 worker is enrolled. Then:
 
@@ -196,7 +196,7 @@ worker is enrolled. Then:
 fffactory validate
 ```
 
-**Done when** it prints `Valid factory.json (schema version 1).` and
+**Done when** it prints `Valid factory.json (schema version 2).` and
 `Incomplete: 2 fields still needed:` naming only `tailscale.auth_key_secret` and
 `hosts[0].paseo_password_secret`, the second with the `fffactory secret set
 paseo-password --host KEY` that step 6 runs.
@@ -600,7 +600,9 @@ but never counts it.
 **Actor:** agent, once the operator has approved the plan. **Specs:**
 [repositories](docs/specs/repositories.md), [dispatch](docs/specs/dispatch.md).
 
-Declare each repository once and place it on the host. A repository must
+Declare each repository once and place it on the host, then place the
+factory's foreman on that host, which requests dispatch there
+([foreman §Placement](docs/specs/foreman.md#placement)). A repository must
 already have adopted FFFlow on its declared branch (`.ffflow/config.yaml`):
 synchronization leaves an unadopted one untouched, and dispatch stays pending
 until every placed repository passes the adoption check.
@@ -615,18 +617,21 @@ until every placed repository passes the adoption check.
     "instance_type": "m7i.xlarge",
     "root_volume_gib": 200,
     "paseo_password_secret": "arn:aws:secretsmanager:…",
-    "repositories": ["app"],
-    "dispatch": {
-      "enabled": true,
-      "cron": "*/15 * * * *",
-      "timezone": "UTC",
-      "provider": "claude",
-      "model": "claude-sonnet-5",
-      "mode": "default",
-      "cwd": "/home/factory"
-    }
+    "repositories": ["app"]
   }
-]
+],
+"foreman": {
+  "host": "builder-1",
+  "dispatch": {
+    "enabled": true,
+    "cron": "*/15 * * * *",
+    "timezone": "UTC",
+    "provider": "claude",
+    "model": "claude-sonnet-5",
+    "mode": "default",
+    "cwd": "/home/factory"
+  }
+}
 ```
 
 Every dispatch field is required when `enabled` is true; nothing is

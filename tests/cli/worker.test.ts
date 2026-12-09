@@ -504,7 +504,7 @@ describe("fffactory worker arguments", () => {
 
   test("an invalid factory.json is refused", async () => {
     const cli = harness(
-      new MemoryInstanceStore({ [PATH]: '{"schema_version": 1, "factory_id": "X"}' }),
+      new MemoryInstanceStore({ [PATH]: '{"schema_version": 2, "factory_id": "X"}' }),
     );
     expect(await run(["worker", "stop", KEY, "--yes"], cli.context)).toBe(1);
     expect(cli.err[0]).toBe("Invalid factory.json:");

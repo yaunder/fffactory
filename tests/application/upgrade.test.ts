@@ -23,7 +23,7 @@ import type { MemoryPlanStore } from "../support/memory-plan-store";
 const PATH = "/work/.fffactory/factory.json";
 const RUNNING = "0.3.0" as Release;
 const COMPATIBLE: ReleaseCompatibility = {
-  schema_version: 1,
+  schema_version: 2,
   base_generation: 1,
   base_generation_since: "0.0.0" as Release,
 };
@@ -495,7 +495,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       [
         "a release changing the schema version (D11)",
         "0.2.0",
-        { ...COMPATIBLE, schema_version: 2 },
+        { ...COMPATIBLE, schema_version: 3 },
         { kind: "d11", refusal: { capability: "schema migration" } },
       ],
     ] as const)("%s", async (_, pin, compatibility, expected) => {

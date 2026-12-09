@@ -28,7 +28,13 @@
  * running release, shown after the pin move and approved with it, and the new pin is written
  * under the lock once approved, before anything is applied.
  */
-import type { FactoryId, FactoryInstance, Host, HostKey } from "../domain/instance";
+import {
+  type DispatchSettings,
+  dispatchSettingsOf,
+  type FactoryId,
+  type FactoryInstance,
+  type HostKey,
+} from "../domain/instance";
 import {
   BACKEND_STAGE,
   finishOperation,
@@ -1237,7 +1243,7 @@ async function reconcileWorkerControlPlane(
  */
 function dispatchInputFor(
   worker: WorkerOutcome,
-  host: Host,
+  settings: DispatchSettings | undefined,
   repo: RepositoryOutcome | undefined,
   cp: WorkerControlPlane,
 ): DispatchWorker {
@@ -1255,7 +1261,7 @@ function dispatchInputFor(
   return {
     worker: identity,
     address: cp.location.worker,
-    settings: host.dispatch,
+    settings,
     releaseHealthy: true,
     githubCredential: githubCredential(worker.verification),
     githubDelivered: worker.delivered.includes("github"),
@@ -1342,7 +1348,14 @@ async function postWorkersStages(
     if (deps.interrupted()) return { interrupted: true };
     if (cp.control !== undefined) controlOutcomes.push(cp.control);
     if (workflowQueue !== undefined)
-      dispatchWorkers.push(dispatchInputFor(worker, host, repoByKey.get(worker.key), cp));
+      dispatchWorkers.push(
+        dispatchInputFor(
+          worker,
+          dispatchSettingsOf(request.instance, host.key),
+          repoByKey.get(worker.key),
+          cp,
+        ),
+      );
   }
   await about.onControlPlane(controlOutcomes);
   if (workflowQueue === undefined) return { repositories, controlPlane: controlOutcomes };

@@ -258,13 +258,44 @@ describe("factory status", () => {
         [B2]: statusAnswers(inspection(B2, {}, "0.1.0")),
       },
     });
-    const configured = instance({
-      hosts: [{ ...EXAMPLE.hosts[0], dispatch }, BUILDER_2],
-    });
+    const configured = instance({ foreman: { host: "builder-1", dispatch } });
     const { report: result } = await report(deps, configured);
     expect(byKey(result.workers)["builder-1"]).toMatchObject({
       status: "ready",
       dispatch: "active",
+    });
+  });
+
+  test("dispatch is requested on the foreman's host alone: a schedule left elsewhere does not match (foreman §Placement)", async () => {
+    const dispatch = {
+      enabled: true,
+      cron: "*/15 * * * *",
+      timezone: "UTC",
+      provider: "codex",
+      model: "configured-model",
+      mode: "workspace-write",
+      cwd: "/home/factory",
+    };
+    const active = {
+      protocol_version: 1 as const,
+      state: "active" as const,
+      blockers: [] as const,
+      changed: false,
+    };
+    const { deps } = world({
+      script: {
+        [B1]: statusAnswers(inspection(B1, {}, "0.1.0"), "synchronized", [], active),
+        [B2]: statusAnswers(inspection(B2, {}, "0.1.0"), "synchronized", [], active),
+      },
+    });
+    const configured = instance({ foreman: { host: "builder-2", dispatch } });
+    const { report: result } = await report(deps, configured);
+    const { "builder-1": one, "builder-2": two } = byKey(result.workers);
+    expect(two).toMatchObject({ status: "ready", dispatch: "active" });
+    expect(one).toMatchObject({
+      status: "error",
+      dispatch: "active",
+      summary: "Dispatch does not match factory.json",
     });
   });
 
@@ -282,21 +313,18 @@ describe("factory status", () => {
       },
     });
     const configured = instance({
-      hosts: [
-        {
-          ...EXAMPLE.hosts[0],
-          dispatch: {
-            enabled: true,
-            cron: "*/15 * * * *",
-            timezone: "UTC",
-            provider: "codex",
-            model: "configured-model",
-            mode: "workspace-write",
-            cwd: "/home/factory",
-          },
+      foreman: {
+        host: "builder-1",
+        dispatch: {
+          enabled: true,
+          cron: "*/15 * * * *",
+          timezone: "UTC",
+          provider: "codex",
+          model: "configured-model",
+          mode: "workspace-write",
+          cwd: "/home/factory",
         },
-        BUILDER_2,
-      ],
+      },
     });
     const { report: result } = await report(deps, configured);
     expect(byKey(result.workers)["builder-1"]).toMatchObject({
@@ -594,7 +622,7 @@ describe("factory status", () => {
   test("refuses an incomplete factory.json before calling AWS", async () => {
     const { deps, identity } = world();
     const outcome = await factoryStatus(deps, {
-      instance: instance({ hosts: undefined, release: undefined }),
+      instance: instance({ hosts: undefined, foreman: undefined, release: undefined }),
       credentials: { source: "chain" },
     });
     expect(outcome).toEqual({ kind: "incomplete", missing: ["release", "hosts"] });

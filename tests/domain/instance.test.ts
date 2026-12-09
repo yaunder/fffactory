@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   assessCompleteness,
   deliveredAccounts,
+  dispatchSettingsOf,
   type FactoryInstance,
   type HostKey,
   parseFactoryId,
@@ -13,7 +14,7 @@ const SECRET_ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:factory
 
 function completeDocument(): Record<string, unknown> {
   return {
-    schema_version: 1,
+    schema_version: 2,
     release: "0.1.0",
     factory_id: "yaunder-v2",
     name: "Yaunder factory",
@@ -40,18 +41,24 @@ function completeDocument(): Record<string, unknown> {
         root_volume_gib: 200,
         paseo_password_secret: SECRET_ARN,
         repositories: ["factory"],
-        dispatch: {
-          enabled: false,
-          cron: "*/15 * * * *",
-          timezone: "UTC",
-          provider: "claude",
-          model: "claude-sonnet-5",
-          mode: "default",
-          cwd: "/home/factory",
-        },
       },
     ],
   };
+}
+
+const DISPATCH = {
+  enabled: true,
+  cron: "*/15 * * * *",
+  timezone: "UTC",
+  provider: "claude",
+  model: "claude-sonnet-5",
+  mode: "default",
+  cwd: "/home/factory",
+};
+
+/** The complete document with its foreman placed on `host`, dispatching with `dispatch`. */
+function withForeman(host = "builder-1", dispatch: object = DISPATCH): Record<string, unknown> {
+  return { ...completeDocument(), foreman: { host, dispatch } };
 }
 
 function issuesFor(document: unknown) {
@@ -107,11 +114,11 @@ describe("parseFactoryInstance", () => {
   });
 
   test("accepts a partial document holding only the schema version", () => {
-    expect(parseFactoryInstance({ schema_version: 1 }).valid).toBe(true);
+    expect(parseFactoryInstance({ schema_version: 2 }).valid).toBe(true);
   });
 
   test("accepts an editor $schema reference", () => {
-    expect(parseFactoryInstance({ $schema: "../schemas/x.json", schema_version: 1 }).valid).toBe(
+    expect(parseFactoryInstance({ $schema: "../schemas/x.json", schema_version: 2 }).valid).toBe(
       true,
     );
   });
@@ -125,8 +132,22 @@ describe("parseFactoryInstance", () => {
   });
 
   test("rejects an unsupported schema version", () => {
-    expect(issuesFor({ schema_version: 2 })).toEqual([
-      { path: "schema_version", message: "must be 1" },
+    expect(issuesFor({ schema_version: 3 })).toEqual([
+      { path: "schema_version", message: "must be 2" },
+    ]);
+  });
+
+  test("refuses a schema-1 document with the upgrade advice alone (instance-configuration §Schema version 1)", () => {
+    const v1 = {
+      schema_version: 1,
+      hosts: [{ key: "builder-1", dispatch: { enabled: true } }],
+    };
+    expect(issuesFor(v1)).toEqual([
+      {
+        path: "schema_version",
+        message:
+          "factory.json has schema version 1; this release reads schema version 2: `fffactory upgrade` migrates it",
+      },
     ]);
   });
 
@@ -136,19 +157,19 @@ describe("parseFactoryInstance", () => {
   });
 
   test("rejects unrecognized fields", () => {
-    expect(issuesFor({ schema_version: 1, tailscale: { auth_key: "x" } })).toEqual([
+    expect(issuesFor({ schema_version: 2, tailscale: { auth_key: "x" } })).toEqual([
       { path: "tailscale.auth_key", message: "is not a recognized field" },
     ]);
   });
 
   test.each([
-    ["constructor", { schema_version: 1, constructor: 1 }],
-    ["toString", { schema_version: 1, toString: "x" }],
-    ["__proto__", JSON.parse('{"schema_version":1,"__proto__":{"a":1}}')],
-    ["hosts[0].hasOwnProperty", { schema_version: 1, hosts: [{ key: "a", hasOwnProperty: "x" }] }],
-    ["hosts[0].constructor", { schema_version: 1, hosts: [{ key: "a", constructor: "x" }] }],
-    ["network.valueOf", { schema_version: 1, network: { valueOf: "x" } }],
-    ["hosts[0].__proto__", JSON.parse('{"schema_version":1,"hosts":[{"key":"a","__proto__":{}}]}')],
+    ["constructor", { schema_version: 2, constructor: 1 }],
+    ["toString", { schema_version: 2, toString: "x" }],
+    ["__proto__", JSON.parse('{"schema_version":2,"__proto__":{"a":1}}')],
+    ["hosts[0].hasOwnProperty", { schema_version: 2, hosts: [{ key: "a", hasOwnProperty: "x" }] }],
+    ["hosts[0].constructor", { schema_version: 2, hosts: [{ key: "a", constructor: "x" }] }],
+    ["network.valueOf", { schema_version: 2, network: { valueOf: "x" } }],
+    ["hosts[0].__proto__", JSON.parse('{"schema_version":2,"hosts":[{"key":"a","__proto__":{}}]}')],
   ])("rejects the built-in object property %s as an unrecognized field", (path, document) => {
     expect(issuesFor(document)).toEqual([{ path, message: "is not a recognized field" }]);
   });
@@ -168,18 +189,23 @@ describe("parseFactoryInstance", () => {
     ["hosts[0].key", { hosts: [{}] }],
     ["hosts[0].instance_type", { hosts: [{ key: "a", instance_type: "big" }] }],
     ["hosts[0].root_volume_gib", { hosts: [{ key: "a", root_volume_gib: 4 }] }],
-    ["hosts[0].dispatch.enabled", { hosts: [{ key: "a", dispatch: { enabled: "yes" } }] }],
-    ["hosts[0].dispatch.cwd", { hosts: [{ key: "a", dispatch: { cwd: "home/factory" } }] }],
-    ["hosts[0].dispatch.cwd", { hosts: [{ key: "a", dispatch: { cwd: "/bad\npath" } }] }],
+    ["foreman", { foreman: "a" }],
+    ["foreman.host", { foreman: {} }],
+    ["foreman.host", { hosts: [{ key: "a" }], foreman: { host: "A" } }],
+    ["foreman.dispatch", { hosts: [{ key: "a" }], foreman: { host: "a", dispatch: true } }],
+    ["foreman.dispatch.enabled", { foreman: { host: "a", dispatch: { enabled: "yes" } } }],
+    ["foreman.dispatch.cron", { foreman: { host: "a", dispatch: { cron: " " } } }],
+    ["foreman.dispatch.cwd", { foreman: { host: "a", dispatch: { cwd: "home/factory" } } }],
+    ["foreman.dispatch.cwd", { foreman: { host: "a", dispatch: { cwd: "/bad\npath" } } }],
     ["repositories[0].remote", { repositories: [{ key: "r", remote: "git@github.com:a/b" }] }],
   ])("rejects an invalid %s", (path, fields) => {
-    const paths = issuesFor({ schema_version: 1, ...fields }).map((issue) => issue.path);
+    const paths = issuesFor({ schema_version: 2, ...fields }).map((issue) => issue.path);
     expect(paths).toContain(path);
   });
 
   describe("secret references", () => {
     test("accepts a Secrets Manager ARN", () => {
-      const instance = parsed({ schema_version: 1, tailscale: { auth_key_secret: SECRET_ARN } });
+      const instance = parsed({ schema_version: 2, tailscale: { auth_key_secret: SECRET_ARN } });
       expect(String(instance.tailscale?.auth_key_secret)).toBe(SECRET_ARN);
     });
 
@@ -197,7 +223,7 @@ describe("parseFactoryInstance", () => {
         { hosts: [{ key: "a", paseo_password_secret: "correct horse battery staple" }] },
       ],
     ])("rejects a raw secret value in %s without echoing it", (path, fields) => {
-      const issues = issuesFor({ schema_version: 1, ...fields });
+      const issues = issuesFor({ schema_version: 2, ...fields });
       expect(issues.map((issue) => issue.path)).toEqual([path]);
       expect(issues[0]?.message).toContain("Secrets Manager secret ARN");
       expect(JSON.stringify(issues)).not.toMatch(/tskey|horse/);
@@ -241,19 +267,19 @@ describe("parseFactoryInstance", () => {
     test("checks a secret's Region and account only once aws declares them", () => {
       for (const arn of Object.values(elsewhere)) {
         expect(
-          parseFactoryInstance({ schema_version: 1, tailscale: { auth_key_secret: arn } }).valid,
+          parseFactoryInstance({ schema_version: 2, tailscale: { auth_key_secret: arn } }).valid,
         ).toBe(true);
       }
       expect(
         issuesFor({
-          schema_version: 1,
+          schema_version: 2,
           aws: { region: "us-east-1" },
           tailscale: { auth_key_secret: elsewhere.Region },
         }),
       ).toEqual([{ path: "tailscale.auth_key_secret", message: messages.Region }]);
       expect(
         issuesFor({
-          schema_version: 1,
+          schema_version: 2,
           aws: { account_id: "123456789012" },
           hosts: [{ key: "a", paseo_password_secret: elsewhere.account }],
         }),
@@ -283,7 +309,7 @@ describe("parseFactoryInstance", () => {
     test("accepts an empty credentials object and an empty interactive login list", () => {
       expect(
         parseFactoryInstance({
-          schema_version: 1,
+          schema_version: 2,
           credentials: {},
           hosts: [{ key: "a", interactive_logins: [] }],
         }).valid,
@@ -297,7 +323,7 @@ describe("parseFactoryInstance", () => {
     ])("rejects a raw secret value in %s without echoing it", (path) => {
       const field = path.split(".")[1] as string;
       const issues = issuesFor({
-        schema_version: 1,
+        schema_version: 2,
         credentials: { [field]: "sk-ant-api03-pasted-material" },
       });
       expect(issues).toEqual([{ path, message: expect.stringContaining("Secrets Manager") }]);
@@ -306,14 +332,14 @@ describe("parseFactoryInstance", () => {
 
     test("rejects an unknown credential", () => {
       expect(
-        issuesFor({ schema_version: 1, credentials: { gitlab_token_secret: GITHUB } }),
+        issuesFor({ schema_version: 2, credentials: { gitlab_token_secret: GITHUB } }),
       ).toEqual([
         { path: "credentials.gitlab_token_secret", message: "is not a recognized field" },
       ]);
     });
 
     test("rejects credentials that are not an object", () => {
-      expect(issuesFor({ schema_version: 1, credentials: [GITHUB] })).toEqual([
+      expect(issuesFor({ schema_version: 2, credentials: [GITHUB] })).toEqual([
         { path: "credentials", message: "must be an object" },
       ]);
     });
@@ -348,7 +374,7 @@ describe("parseFactoryInstance", () => {
 
     test("rejects an unknown interactive login without echoing it", () => {
       expect(
-        issuesFor({ schema_version: 1, hosts: [{ key: "a", interactive_logins: ["gitlab"] }] }),
+        issuesFor({ schema_version: 2, hosts: [{ key: "a", interactive_logins: ["gitlab"] }] }),
       ).toEqual([
         {
           path: "hosts[0].interactive_logins[0]",
@@ -362,14 +388,14 @@ describe("parseFactoryInstance", () => {
       ["a number", [1], "hosts[0].interactive_logins[0]", "must be a string"],
     ])("rejects interactive logins holding %s", (_kind, logins, path, message) => {
       expect(
-        issuesFor({ schema_version: 1, hosts: [{ key: "a", interactive_logins: logins }] }),
+        issuesFor({ schema_version: 2, hosts: [{ key: "a", interactive_logins: logins }] }),
       ).toEqual([{ path, message }]);
     });
 
     test("rejects a duplicate interactive login", () => {
       expect(
         issuesFor({
-          schema_version: 1,
+          schema_version: 2,
           hosts: [{ key: "a", interactive_logins: ["openai", "github", "openai"] }],
         }),
       ).toEqual([
@@ -378,10 +404,49 @@ describe("parseFactoryInstance", () => {
     });
   });
 
+  describe("the foreman (foreman §Placement)", () => {
+    test("accepts a foreman placed on a declared host, with or without dispatch settings", () => {
+      expect(parseFactoryInstance(withForeman()).valid).toBe(true);
+      expect(
+        parseFactoryInstance({ ...completeDocument(), foreman: { host: "builder-1" } }).valid,
+      ).toBe(true);
+      expect(parseFactoryInstance(withForeman("builder-1", { enabled: false })).valid).toBe(true);
+    });
+
+    test("hosts[].dispatch is gone: an unknown field in schema version 2", () => {
+      const complete = completeDocument();
+      const [host] = complete.hosts as Record<string, unknown>[];
+      expect(issuesFor({ ...complete, hosts: [{ ...host, dispatch: DISPATCH }] })).toEqual([
+        { path: "hosts[0].dispatch", message: "is not a recognized field" },
+      ]);
+    });
+
+    test("foreman.host must name a declared host", () => {
+      expect(issuesFor(withForeman("builder-2"))).toEqual([
+        { path: "foreman.host", message: 'references undeclared host "builder-2"' },
+      ]);
+      expect(issuesFor({ schema_version: 2, foreman: { host: "builder-1" } })).toEqual([
+        { path: "foreman.host", message: 'references undeclared host "builder-1"' },
+      ]);
+    });
+
+    test("an undeclared host's key is quoted only once it is a well-formed key", () => {
+      expect(issuesFor(withForeman("Not_A_Key"))).toEqual([
+        { path: "foreman.host", message: expect.stringMatching(/^must be 1-32/) },
+      ]);
+    });
+
+    test("foreman.host is required inside foreman", () => {
+      expect(issuesFor({ ...completeDocument(), foreman: { dispatch: DISPATCH } })).toEqual([
+        { path: "foreman.host", message: "is required" },
+      ]);
+    });
+  });
+
   describe("host keys", () => {
     test("rejects duplicate host keys", () => {
       const issues = issuesFor({
-        schema_version: 1,
+        schema_version: 2,
         hosts: [{ key: "a" }, { key: "b" }, { key: "a" }],
       });
       expect(issues).toEqual([{ path: "hosts[2].key", message: 'duplicates host key "a"' }]);
@@ -389,13 +454,23 @@ describe("parseFactoryInstance", () => {
 
     test("rejects placement of an undeclared repository", () => {
       const issues = issuesFor({
-        schema_version: 1,
+        schema_version: 2,
         hosts: [{ key: "a", repositories: ["nope"] }],
       });
       expect(issues).toEqual([
         { path: "hosts[0].repositories[0]", message: 'references undeclared repository "nope"' },
       ]);
     });
+  });
+
+  test("rejects a repository a host places twice, since schema version 2", () => {
+    const issues = issuesFor({
+      ...completeDocument(),
+      hosts: [{ key: "a", repositories: ["factory", "factory"] }],
+    });
+    expect(issues).toEqual([
+      { path: "hosts[0].repositories[1]", message: 'places repository "factory" twice' },
+    ]);
   });
 
   describe("state bucket", () => {
@@ -414,9 +489,9 @@ describe("parseFactoryInstance", () => {
 
     test("accepts a bucket without a factory ID yet, and a factory ID without a bucket", () => {
       expect(
-        parseFactoryInstance({ schema_version: 1, state_backend: { bucket: "abc" } }).valid,
+        parseFactoryInstance({ schema_version: 2, state_backend: { bucket: "abc" } }).valid,
       ).toBe(true);
-      expect(parseFactoryInstance({ schema_version: 1, factory_id: "abc" }).valid).toBe(true);
+      expect(parseFactoryInstance({ schema_version: 2, factory_id: "abc" }).valid).toBe(true);
     });
 
     describe("never the log archive's bucket (instance configuration §State bucket)", () => {
@@ -448,7 +523,7 @@ describe("parseFactoryInstance", () => {
 
   describe("log archive", () => {
     const inRegion = (region: string, enabled: unknown) => ({
-      schema_version: 1,
+      schema_version: 2,
       aws: { account_id: "123456789012", region },
       log_archive: { enabled },
     });
@@ -460,25 +535,25 @@ describe("parseFactoryInstance", () => {
     });
 
     test("rejects an enabled flag that is not a boolean", () => {
-      expect(issuesFor({ schema_version: 1, log_archive: { enabled: "true" } })).toEqual([
+      expect(issuesFor({ schema_version: 2, log_archive: { enabled: "true" } })).toEqual([
         { path: "log_archive.enabled", message: "must be a boolean" },
       ]);
     });
 
     test("requires the enabled flag of a declared archive", () => {
-      expect(issuesFor({ schema_version: 1, log_archive: {} })).toEqual([
+      expect(issuesFor({ schema_version: 2, log_archive: {} })).toEqual([
         { path: "log_archive.enabled", message: "is required" },
       ]);
     });
 
     test("rejects a configured bucket: the archive's name is derived, never chosen", () => {
       expect(
-        issuesFor({ schema_version: 1, log_archive: { enabled: true, bucket: "logs" } }),
+        issuesFor({ schema_version: 2, log_archive: { enabled: true, bucket: "logs" } }),
       ).toEqual([{ path: "log_archive.bucket", message: "is not a recognized field" }]);
     });
 
     test("rejects a log archive that is not an object", () => {
-      expect(issuesFor({ schema_version: 1, log_archive: true })).toEqual([
+      expect(issuesFor({ schema_version: 2, log_archive: true })).toEqual([
         { path: "log_archive", message: "must be an object" },
       ]);
     });
@@ -527,7 +602,7 @@ describe("parseFactoryInstance", () => {
     test("accepts a disabled archive in a Region without the namespace, and one with no Region yet", () => {
       expect(parseFactoryInstance(inRegion("me-south-1", false)).valid).toBe(true);
       expect(
-        parseFactoryInstance({ schema_version: 1, log_archive: { enabled: true } }).valid,
+        parseFactoryInstance({ schema_version: 2, log_archive: { enabled: true } }).valid,
       ).toBe(true);
     });
   });
@@ -542,7 +617,7 @@ describe("parseFactoryInstance", () => {
 
     test("rejects duplicate repository keys", () => {
       const issues = issuesFor({
-        schema_version: 1,
+        schema_version: 2,
         repositories: [repository("a", "a"), repository("a", "b")],
       });
       expect(issues).toEqual([
@@ -552,7 +627,7 @@ describe("parseFactoryInstance", () => {
 
     test("rejects duplicate checkout paths", () => {
       const issues = issuesFor({
-        schema_version: 1,
+        schema_version: 2,
         repositories: [repository("a", "shared"), repository("b", "shared")],
       });
       expect(issues).toEqual([
@@ -561,14 +636,14 @@ describe("parseFactoryInstance", () => {
     });
 
     test.each(["../escape", "/absolute", "a/./b", "a//b"])("rejects checkout path %p", (path) => {
-      const paths = issuesFor({ schema_version: 1, repositories: [repository("a", path)] }).map(
+      const paths = issuesFor({ schema_version: 2, repositories: [repository("a", path)] }).map(
         (issue) => issue.path,
       );
       expect(paths).toEqual(["repositories[0].path"]);
     });
 
     test("requires every field of a declared repository", () => {
-      const paths = issuesFor({ schema_version: 1, repositories: [{ key: "a" }] }).map(
+      const paths = issuesFor({ schema_version: 2, repositories: [{ key: "a" }] }).map(
         (issue) => issue.path,
       );
       expect(paths).toEqual([
@@ -580,7 +655,7 @@ describe("parseFactoryInstance", () => {
   });
 
   test("reports every issue rather than only the first", () => {
-    expect(issuesFor({ schema_version: 1, factory_id: "X", release: "x" })).toHaveLength(2);
+    expect(issuesFor({ schema_version: 2, factory_id: "X", release: "x" })).toHaveLength(2);
   });
 });
 
@@ -656,7 +731,7 @@ describe("assessCompleteness", () => {
   });
 
   test("a minimal partial document lists every field still needed", () => {
-    expect(assessCompleteness(parsed({ schema_version: 1 }))).toEqual({
+    expect(assessCompleteness(parsed({ schema_version: 2 }))).toEqual({
       complete: false,
       missing: [
         "release",
@@ -749,19 +824,53 @@ describe("assessCompleteness", () => {
     });
   });
 
-  test("an enabled dispatch declaration requires every real schedule input", () => {
-    const complete = completeDocument();
-    const [host] = complete.hosts as Record<string, unknown>[];
-    const report = assessCompleteness(
-      parsed({ ...complete, hosts: [{ ...host, dispatch: { enabled: true } }] }),
+  test("the foreman is optional, and complete with its dispatch settings", () => {
+    expect(assessCompleteness(parsed(withForeman())).complete).toBe(true);
+    expect(assessCompleteness(parsed(withForeman("builder-1", { enabled: false }))).complete).toBe(
+      true,
     );
+  });
+
+  test("an enabled dispatch declaration requires every real schedule input", () => {
+    const report = assessCompleteness(parsed(withForeman("builder-1", { enabled: true })));
     expect(report.missing).toEqual([
-      "hosts[0].dispatch.cron",
-      "hosts[0].dispatch.timezone",
-      "hosts[0].dispatch.provider",
-      "hosts[0].dispatch.model",
-      "hosts[0].dispatch.mode",
-      "hosts[0].dispatch.cwd",
+      "foreman.dispatch.cron",
+      "foreman.dispatch.timezone",
+      "foreman.dispatch.provider",
+      "foreman.dispatch.model",
+      "foreman.dispatch.mode",
+      "foreman.dispatch.cwd",
     ]);
+  });
+});
+
+describe("dispatchSettingsOf (foreman §Placement)", () => {
+  const key = (value: string) => value as HostKey;
+  const two = (foreman?: object) =>
+    parsed({
+      ...completeDocument(),
+      hosts: [{ key: "builder-1" }, { key: "builder-2" }],
+      ...(foreman === undefined ? {} : { foreman }),
+    });
+
+  test("the foreman's host has the foreman's dispatch settings", () => {
+    expect(
+      dispatchSettingsOf(two({ host: "builder-2", dispatch: DISPATCH }), key("builder-2")),
+    ).toEqual(DISPATCH);
+  });
+
+  test("every other host has none", () => {
+    const instance = two({ host: "builder-2", dispatch: DISPATCH });
+    expect(dispatchSettingsOf(instance, key("builder-1"))).toBeUndefined();
+    expect(dispatchSettingsOf(instance, key("gone"))).toBeUndefined();
+  });
+
+  test("without a foreman, no host has any", () => {
+    expect(dispatchSettingsOf(two(), key("builder-1"))).toBeUndefined();
+    expect(dispatchSettingsOf(two(), key("builder-2"))).toBeUndefined();
+  });
+
+  test("a foreman without dispatch settings gives its host none", () => {
+    expect(dispatchSettingsOf(two({ host: "builder-1" }), key("builder-1"))).toBeUndefined();
   });
 });

@@ -105,7 +105,7 @@ describe("fffactory status exit codes", () => {
   test("an empty factory exits 0, saying no worker is declared and how to add one", async () => {
     const transport = ready();
     const { context, out, err } = harness(
-      store({ hosts: [] }),
+      store({ hosts: [], foreman: undefined }),
       {},
       {
         machines: fakeMachineInventory({ kind: "machines", machines: [] }).machines,
@@ -124,7 +124,7 @@ describe("fffactory status exit codes", () => {
     ]);
     expect(transport.calls).toEqual([]);
     const json = harness(
-      store({ hosts: [] }),
+      store({ hosts: [], foreman: undefined }),
       {},
       {
         machines: fakeMachineInventory({ kind: "machines", machines: [] }).machines,
@@ -221,7 +221,7 @@ describe("fffactory status exit codes", () => {
   });
 
   test("exits 1 for an incomplete or missing factory.json, or bad arguments", async () => {
-    const incomplete = harness(store({ hosts: undefined }));
+    const incomplete = harness(store({ hosts: undefined, foreman: undefined }));
     expect(await run(["status"], incomplete.context)).toBe(1);
     expect(incomplete.err).toEqual([
       "Refusing to inspect the factory: factory.json is not ready:",

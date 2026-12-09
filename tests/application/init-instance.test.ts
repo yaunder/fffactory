@@ -37,7 +37,7 @@ describe("initInstance", () => {
       filled: ["release", "factory_id"],
     });
     expect(JSON.parse(store.files[PATH] ?? "")).toEqual({
-      schema_version: 1,
+      schema_version: 2,
       release: "0.3.0",
       factory_id: "fff-aaaaaaaa",
     });
@@ -49,7 +49,7 @@ describe("initInstance", () => {
     const store = new MemoryInstanceStore();
     await init(store);
     expect(store.files[PATH]).toBe(
-      '{\n  "schema_version": 1,\n  "release": "0.3.0",\n  "factory_id": "fff-aaaaaaaa"\n}\n',
+      '{\n  "schema_version": 2,\n  "release": "0.3.0",\n  "factory_id": "fff-aaaaaaaa"\n}\n',
     );
   });
 
@@ -64,7 +64,7 @@ describe("initInstance", () => {
 
   test("a rerun on a partial document keeps every value and fills only the gaps", async () => {
     const existing = {
-      schema_version: 1,
+      schema_version: 2,
       factory_id: "yaunder-v2",
       name: "Yaunder",
       aws: { region: "us-east-1" },
@@ -77,7 +77,7 @@ describe("initInstance", () => {
   });
 
   test("a rerun never replaces an existing release pin", async () => {
-    const existing = '{"schema_version": 1, "release": "0.1.0"}';
+    const existing = '{"schema_version": 2, "release": "0.1.0"}';
     const store = new MemoryInstanceStore({ [PATH]: existing });
     const result = await init(store);
     expect(result).toMatchObject({ ok: true, outcome: "updated", filled: ["factory_id"] });
@@ -85,7 +85,7 @@ describe("initInstance", () => {
   });
 
   test("a rerun with nothing to fill leaves the file untouched", async () => {
-    const existing = '{"schema_version":1,"release":"0.1.0","factory_id":"yaunder-v2"}';
+    const existing = '{"schema_version":2,"release":"0.1.0","factory_id":"yaunder-v2"}';
     const store = new MemoryInstanceStore({ [PATH]: existing });
     const result = await init(store, unusedRandom);
     expect(result).toMatchObject({ ok: true, outcome: "unchanged", filled: [] });
@@ -102,7 +102,7 @@ describe("initInstance", () => {
   });
 
   test("refuses an invalid existing document with field paths and does not overwrite it", async () => {
-    const existing = '{"schema_version": 1, "factory_id": "X", "__proto__": {}}';
+    const existing = '{"schema_version": 2, "factory_id": "X", "__proto__": {}}';
     const store = new MemoryInstanceStore({ [PATH]: existing });
     const result = await init(store);
     expect(result).toEqual({
@@ -110,6 +110,24 @@ describe("initInstance", () => {
       issues: [
         { path: "__proto__", message: "is not a recognized field" },
         { path: "factory_id", message: expect.stringContaining("lowercase") },
+      ],
+    });
+    expect(store.writes).toEqual([]);
+    expect(store.files[PATH]).toBe(existing);
+  });
+
+  test("never merges into a schema-1 document: refused with the upgrade advice, left as it is", async () => {
+    const existing =
+      '{"schema_version": 1, "hosts": [{"key": "a", "dispatch": {"enabled": false}}]}';
+    const store = new MemoryInstanceStore({ [PATH]: existing });
+    expect(await init(store)).toEqual({
+      ok: false,
+      issues: [
+        {
+          path: "schema_version",
+          message:
+            "factory.json has schema version 1; this release reads schema version 2: `fffactory upgrade` migrates it",
+        },
       ],
     });
     expect(store.writes).toEqual([]);

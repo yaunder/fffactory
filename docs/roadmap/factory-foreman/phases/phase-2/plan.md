@@ -102,6 +102,8 @@ instead of `foreman`; the release keeps the v1 rule for this alone.
 | several enabled, or several declared and none enabled | refused before anything reaches AWS: `several hosts declare dispatch (KEYS); schema version 2 has one foreman: keep dispatch on one host, with the release factory.json pins, then upgrade` |
 
 Every other field is copied by own entries; `schema_version` becomes 2.
+A host's duplicate repository placement, valid in v1 and refused in v2, is not
+copied as is: see decisions.md, "A repository a host places twice".
 
 The upgrade then runs as today, from factory.json as it will be: migrated, with
 the pin moved. Its review shows the migration beside the pin move (which host

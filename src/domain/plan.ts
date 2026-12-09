@@ -14,6 +14,7 @@
 import { type RandomBytes, randomAlphanumeric } from "./initialization";
 import {
   type DispatchSettings,
+  dispatchSettingsOf,
   type FactoryId,
   type FactoryInstance,
   type HostKey,
@@ -280,12 +281,16 @@ function plannedSchedule(settings: DispatchSettings | undefined): DispatchSchedu
   return { cron, timezone, provider, model, mode, cwd };
 }
 
+/**
+ * Each declared worker's dispatch as planned: requested, with its schedule, on the foreman's host
+ * alone; every other host gets the not-requested projection, which removes any schedule it had.
+ */
 export function plannedDispatch(
   instance: FactoryInstance,
   factoryId: FactoryId,
 ): PlannedDispatch[] {
   return (instance.hosts ?? []).map((host) => {
-    const settings = host.dispatch;
+    const settings = dispatchSettingsOf(instance, host.key);
     const requested = settings?.enabled === true;
     return {
       key: host.key,

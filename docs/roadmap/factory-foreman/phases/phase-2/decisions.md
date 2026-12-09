@@ -45,6 +45,21 @@ All decided under autopilot; evidence in each entry. Confidence noted.
      - pick the first enabled host: silently drops another worker's live dispatch.
    Confidence: medium (refines roadmap wording; spot-check)
 
+✓ A repository a host places twice
+   Chose: schema 2 refuses it (`places repository "KEY" twice`); the migration must not copy a
+     v1 host's duplicate placement into an invalid v2 document: it either deduplicates, keeping
+     first occurrences and showing the removal in the preview, or refuses naming the host.
+     Task 2 chooses between the two.
+   Rationale: acts on the TODO whose trigger was this schema change; valid in v1, a duplicate is
+     counted twice in the plan's Repositories and Dispatch rows and registered twice. Copying
+     every other field unchanged would turn a valid v1 document into an invalid v2 one.
+   Evidence: src/domain/instance.ts (`checkPlacement`, replacing the TODO "re-evaluate when
+     factory.json's schema_version next changes"), schemas/factory.schema.json
+     (`hosts[].repositories` `uniqueItems`).
+   Rejected alternatives:
+     - keep accepting duplicates in v2: defers the TODO past its own trigger.
+   Confidence: medium (operator-visible in the migration; task 2 settles its half)
+
 ✓ Backup
    Chose: keep the v1 text as `<factory.json>.schema-1.bak`, create-only, written after
      approval and before the v2 document; same text kept, a different one refuses before the plan.

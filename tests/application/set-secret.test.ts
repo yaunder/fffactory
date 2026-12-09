@@ -12,7 +12,7 @@ const ARN =
   "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-abcd1234/tailscale-auth-key-AbCdEf";
 
 const DOCUMENT = {
-  schema_version: 1,
+  schema_version: 2,
   factory_id: "fff-abcd1234",
   aws: { account_id: "123456789012", region: "eu-west-2" },
   tailscale: { tag: "tag:factory" },
@@ -270,7 +270,7 @@ describe("setSecret", () => {
   });
 
   test("an invalid factory.json is refused with its issues", async () => {
-    const { deps, identity } = setup({ store: files({ schema_version: 2 }) });
+    const { deps, identity } = setup({ store: files({ schema_version: 3 }) });
     const result = await setSecret(deps, request());
     expect(result).toMatchObject({ kind: "invalid", issues: [{ path: "schema_version" }] });
     expect(identity.requests).toEqual([]);
@@ -301,7 +301,7 @@ describe("setSecret", () => {
 
   test("a factory.json that became invalid meanwhile keeps its contents; the ARN is reported", async () => {
     const { deps, store } = setup();
-    const invalid = '{"schema_version": 2}\n';
+    const invalid = '{"schema_version": 3}\n';
     const write = deps.secrets.write;
     const racing = {
       ...deps,

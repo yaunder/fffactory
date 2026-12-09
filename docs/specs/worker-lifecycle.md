@@ -244,7 +244,7 @@ The last host factory.json declares is removed like any other, under the same
 lock, plan, typed key and record: an empty factory is a factory
 ([instance configuration §Completeness](instance-configuration.md#completeness)).
 Its machine, its recorded host key, its factory.json entry (and with it its
-repository placements and dispatch settings) and its tailnet devices go; the
+repository placements) and its tailnet devices go; the
 factory's shared infrastructure stays: the state bucket and Terraform state,
 the network, the hosts' IAM role and instance profile, whose policy then allows
 only the Tailscale enrollment key and the factory-wide credential references

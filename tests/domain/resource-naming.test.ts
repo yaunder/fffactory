@@ -59,7 +59,7 @@ describe("resource naming (provisioning §Resources and namespacing)", () => {
 
   describe("the log archive's bucket name (instance configuration §Log archive)", () => {
     const enabled = (factoryId: string, region: string): FactoryInstance => ({
-      schema_version: 1,
+      schema_version: 2,
       factory_id: factory(factoryId),
       aws: { account_id: "123456789012", region },
       log_archive: { enabled: true },

@@ -10,6 +10,7 @@ import { hostProjectionSha256, projectHost, type Sha256 } from "../domain/host-p
 import {
   assessCompleteness,
   deliveredAccounts,
+  dispatchSettingsOf,
   type FactoryId,
   type FactoryInstance,
   type Host,
@@ -155,7 +156,7 @@ async function workerStatus(
   const repositoryVerdict = assessRepositories(repository, verdict);
   const dispatchVerdict = assessDispatch(
     dispatch,
-    host.dispatch?.enabled === true,
+    dispatchSettingsOf(instance, host.key)?.enabled === true,
     repositoryVerdict,
   );
   return {

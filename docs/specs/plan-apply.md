@@ -1839,7 +1839,7 @@ A factory.json whose `schema_version` is later than the running release's was
 written by a later release: it is refused as a downgrade. A `schema_version`
 that is not an integer is left to validation.
 
-This release declares schema version 1 and base generation 2 since release
+This release declares schema version 2 and base generation 2 since release
 0.0.1, the first release with a worker bootstrap. Generation 2 adds the fixed
 dispatch operations to the root activator; the release's worker endpoint
 depends on that narrow authority. No released fffactory ever set up a

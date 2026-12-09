@@ -2102,7 +2102,6 @@ function onlyHost(): FactoryInstance {
         ...host,
         paseo_password_secret: PASEO_ONLY,
         repositories: ["widget"],
-        dispatch: { enabled: false },
       },
     ],
   };

@@ -120,7 +120,7 @@ the ID printed by `init`; keep that ID and the generated `release` unchanged.
 | `tailscale.tag` | `tag:software-factory` |
 | `hosts` | `[{ "key": "builder-1", "instance_type": "m7i.xlarge", "root_volume_gib": 200 }]` |
 
-Leave repositories and dispatch out until the worker is enrolled. The
+Leave repositories and the foreman out until the worker is enrolled. The
 [example configuration](examples/factory.json) shows the document's full
 shape; adapt its fields rather than replacing your generated ID and release.
 Back up your configuration: it is your factory's desired state.
@@ -238,19 +238,28 @@ Back in your factory directory, add this top-level field to
 ]
 ```
 
-Add these fields **inside the existing `builder-1` host object**, retaining
+Add this field **inside the existing `builder-1` host object**, retaining
 its instance settings and `paseo_password_secret`:
 
 ```json
-"repositories": ["app"],
-"dispatch": {
-  "enabled": true,
-  "cron": "*/15 * * * *",
-  "timezone": "UTC",
-  "provider": "claude",
-  "model": "YOUR_CLAUDE_MODEL_ID",
-  "mode": "default",
-  "cwd": "/home/factory"
+"repositories": ["app"]
+```
+
+Then place the factory's foreman on `builder-1` with this top-level field,
+which requests dispatch there:
+
+```json
+"foreman": {
+  "host": "builder-1",
+  "dispatch": {
+    "enabled": true,
+    "cron": "*/15 * * * *",
+    "timezone": "UTC",
+    "provider": "claude",
+    "model": "YOUR_CLAUDE_MODEL_ID",
+    "mode": "default",
+    "cwd": "/home/factory"
+  }
 }
 ```
 

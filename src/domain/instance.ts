@@ -20,7 +20,16 @@ import { archiveBucketName, carriesFactoryId } from "./resource-naming";
 export type { Issue } from "./validation";
 export { ROOT as DOCUMENT_ROOT } from "./validation";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
+
+/**
+ * The earlier schema version `fffactory upgrade` migrates from: every other command refuses a
+ * document of it with this advice alone (`docs/specs/instance-configuration.md` §Schema version 1).
+ */
+const MIGRATED_SCHEMA_VERSION = 1;
+const MIGRATION_ADVICE =
+  `factory.json has schema version ${MIGRATED_SCHEMA_VERSION}; this release reads schema ` +
+  `version ${SCHEMA_VERSION}: \`fffactory upgrade\` migrates it`;
 
 declare const brand: unique symbol;
 type Brand<T, B extends string> = T & { readonly [brand]: B };
@@ -86,9 +95,17 @@ export interface Host {
   readonly root_volume_gib?: number;
   readonly paseo_password_secret?: SecretReference;
   readonly repositories?: readonly string[];
-  readonly dispatch?: DispatchSettings;
   /** Accounts kept on a human's login on this host: their references are not delivered to it. */
   readonly interactive_logins?: readonly EnrollmentId[];
+}
+
+/**
+ * The factory's one foreman (`docs/specs/foreman.md` §Placement): the declared host it is placed
+ * on, and the dispatch settings it runs there.
+ */
+export interface Foreman {
+  readonly host: HostKey;
+  readonly dispatch?: DispatchSettings;
 }
 
 export interface Repository {
@@ -132,6 +149,8 @@ export interface FactoryInstance {
   };
   readonly repositories?: readonly Repository[];
   readonly hosts?: readonly Host[];
+  /** Absent, no foreman is placed and dispatch is requested on no host. */
+  readonly foreman?: Foreman;
 }
 
 /** The secret reference fields under factory.json's `tailscale`; the schema lists the same. */
@@ -179,25 +198,30 @@ const hostRule = object(
     paseo_password_secret: secretReference,
     repositories: arrayOf(repositoryKey),
     interactive_logins: arrayOf(text(isAccountId, `must be one of ${ACCOUNT_IDS.join(", ")}`)),
-    dispatch: object({
-      enabled: boolean,
-      cron: nonEmptyText,
-      timezone: nonEmptyText,
-      provider: nonEmptyText,
-      model: nonEmptyText,
-      mode: nonEmptyText,
-      cwd: text(
-        (value) =>
-          value.startsWith("/") &&
-          !value.includes("\0") &&
-          !value.includes("\r") &&
-          !value.includes("\n"),
-        "must be an absolute path",
-      ),
-    }),
   },
   ["key"],
 );
+
+const dispatchRule = object({
+  enabled: boolean,
+  cron: nonEmptyText,
+  timezone: nonEmptyText,
+  provider: nonEmptyText,
+  model: nonEmptyText,
+  mode: nonEmptyText,
+  cwd: text(
+    (value) =>
+      value.startsWith("/") &&
+      !value.includes("\0") &&
+      !value.includes("\r") &&
+      !value.includes("\n"),
+    "must be an absolute path",
+  ),
+});
+
+const foremanRule = object({ host: pattern(HOST_KEY, HOST_KEY_MESSAGE), dispatch: dispatchRule }, [
+  "host",
+]);
 
 const repositoryRule = object(
   {
@@ -247,6 +271,7 @@ const documentRule = object(
     ),
     repositories: arrayOf(repositoryRule),
     hosts: arrayOf(hostRule),
+    foreman: foremanRule,
   },
   ["schema_version"],
 );
@@ -283,21 +308,23 @@ function checkRepositories(document: Record<string, unknown>, issues: Issue[]): 
   return new Set(byKey.map((entry) => entry.key));
 }
 
-// TODO(re-evaluate when factory.json's schema_version next changes): refuse a repository key a
-// host places twice (`duplicateKeys` here, `uniqueItems` in the schema). Valid today, it is
-// counted twice in the plan's Repositories and Dispatch rows and registered twice.
+/**
+ * A host places declared repositories, each at most once: since schema version 2, as one placed
+ * twice would be counted twice in the plan's Repositories and Dispatch rows and registered twice.
+ */
 function checkPlacement(host: KeyedEntry, declared: Set<string>, issues: Issue[]): void {
   const placed = host.value.repositories;
   if (!Array.isArray(placed)) return;
-  placed.forEach((repository, index) => {
-    if (typeof repository !== "string" || !isRepositoryKey(repository)) return;
-    if (!declared.has(repository)) {
-      issues.push({
-        path: itemPath(fieldPath(host.itemPath, "repositories"), index),
-        message: `references undeclared repository "${repository}"`,
-      });
-    }
-  });
+  const listPath = fieldPath(host.itemPath, "repositories");
+  const keys = placed.flatMap((repository, index) =>
+    typeof repository === "string" && isRepositoryKey(repository)
+      ? [{ key: repository, path: itemPath(listPath, index) }]
+      : [],
+  );
+  for (const { key, path } of keys)
+    if (!declared.has(key))
+      issues.push({ path, message: `references undeclared repository "${key}"` });
+  duplicateKeys(keys, (key) => `places repository "${key}" twice`, issues);
 }
 
 /** A host lists each account it keeps on interactive login at most once. */
@@ -321,6 +348,18 @@ function checkHosts(document: Record<string, unknown>, declared: Set<string>, is
     document.hosts.forEach((host, index) => {
       if (isRecord(host)) checkInteractiveLogins(host, itemPath("hosts", index), issues);
     });
+  checkForemanHost(document, new Set(hosts.map((host) => host.key)), issues);
+}
+
+/** The foreman is placed on a declared host; its key is quoted once it passed its format check. */
+function checkForemanHost(
+  document: Record<string, unknown>,
+  declared: Set<string>,
+  issues: Issue[],
+): void {
+  const host = nested(document, "foreman", "host");
+  if (typeof host !== "string" || !isHostKey(host) || declared.has(host)) return;
+  issues.push({ path: "foreman.host", message: `references undeclared host "${host}"` });
 }
 
 /** The state bucket's name carries the factory ID, as every factory resource name does. */
@@ -481,8 +520,13 @@ export type InstanceParse =
   | { readonly valid: true; readonly instance: FactoryInstance }
   | { readonly valid: false; readonly issues: readonly Issue[] };
 
-/** Validates an untyped document as factory.json schema v1, reporting every issue by field path. */
+/**
+ * Validates an untyped document as factory.json schema v2, reporting every issue by field path.
+ * A schema-1 document is refused with the upgrade advice alone, never judged by v2's rules.
+ */
 export function parseFactoryInstance(document: unknown): InstanceParse {
+  if (isRecord(document) && document.schema_version === MIGRATED_SCHEMA_VERSION)
+    return { valid: false, issues: [{ path: "schema_version", message: MIGRATION_ADVICE }] };
   const issues: Issue[] = [];
   documentRule(document, ROOT, issues);
   if (isRecord(document)) {
@@ -534,27 +578,41 @@ interface MissingField {
 
 /**
  * The host fields still needed: `hosts` itself while it is absent, then each declared host's
- * machine fields, Paseo password and enabled dispatch fields. An empty list is complete: a
- * factory may declare no worker, as when `fffactory worker terminate` removed its last one.
+ * machine fields and Paseo password. An empty list is complete: a factory may declare no
+ * worker, as when `fffactory worker terminate` removed its last one.
  */
 function missingHostFields(hosts: readonly Host[] | undefined): MissingField[] {
   if (!hosts) return [{ path: "hosts" }];
-  const dispatchFields = ["cron", "timezone", "provider", "model", "mode", "cwd"] as const;
-  return hosts.flatMap((host, index) => [
-    ...REQUIRED_HOST_FIELDS.filter((field) => host[field] === undefined).map((field) => ({
+  return hosts.flatMap((host, index) =>
+    REQUIRED_HOST_FIELDS.filter((field) => host[field] === undefined).map((field) => ({
       path: fieldPath(itemPath("hosts", index), field),
       ...(field === "paseo_password_secret"
         ? { command: `fffactory secret set paseo-password --host ${host.key}` }
         : {}),
     })),
-    ...(host.dispatch?.enabled === true
-      ? dispatchFields
-          .filter((field) => host.dispatch?.[field] === undefined)
-          .map((field) => ({
-            path: fieldPath(fieldPath(itemPath("hosts", index), "dispatch"), field),
-          }))
-      : []),
-  ]);
+  );
+}
+
+/** Enabled dispatch needs every schedule input: no runtime default is ever applied. */
+function missingDispatchFields(foreman: Foreman | undefined): MissingField[] {
+  const dispatch = foreman?.dispatch;
+  if (dispatch?.enabled !== true) return [];
+  const fields = ["cron", "timezone", "provider", "model", "mode", "cwd"] as const;
+  return fields
+    .filter((field) => dispatch[field] === undefined)
+    .map((field) => ({ path: fieldPath("foreman.dispatch", field) }));
+}
+
+/**
+ * The dispatch settings factory.json gives host `key` (`docs/specs/foreman.md` §Placement): the
+ * foreman's on the foreman's host, none on every other, so dispatch is requested on the
+ * foreman's host alone. Every reader of a host's dispatch settings asks here.
+ */
+export function dispatchSettingsOf(
+  instance: FactoryInstance,
+  key: HostKey,
+): DispatchSettings | undefined {
+  return instance.foreman?.host === key ? instance.foreman.dispatch : undefined;
 }
 
 /** Lists the fields a valid, possibly partial, instance still needs before it can be planned. */
@@ -564,6 +622,7 @@ export function assessCompleteness(instance: FactoryInstance): CompletenessRepor
       ([path]) => ({ path }),
     ),
     ...missingHostFields(instance.hosts),
+    ...missingDispatchFields(instance.foreman),
   ];
   return {
     complete: fields.length === 0,

@@ -11,9 +11,9 @@ import {
 
 const release = (value: string) => value as Release;
 
-/** A running release that reads schema 1 and needs the base generation every release has. */
+/** A running release that reads schema 2 and needs the base generation every release has. */
 const COMPATIBLE: ReleaseCompatibility = {
-  schema_version: 1,
+  schema_version: 2,
   base_generation: 1,
   base_generation_since: release("0.0.0"),
 };
@@ -128,7 +128,7 @@ describe("the schema version check before factory.json is validated (plan-apply 
     JSON.stringify({ schema_version: schema, release: "0.2.0" });
 
   test("the same schema version needs no migration", () => {
-    expect(schemaVersionChange(document(1), COMPATIBLE)).toBeUndefined();
+    expect(schemaVersionChange(document(2), COMPATIBLE)).toBeUndefined();
   });
 
   test("an earlier schema version needs schema migration, refused until M3 (D11)", () => {

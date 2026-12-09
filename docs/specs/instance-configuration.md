@@ -29,7 +29,7 @@ Rules:
 - Discovery only checks for files; it reads no document contents.
 - There is no implicit default instance.
 
-## Document, schema version 1
+## Document, schema version 2
 
 Field names are `snake_case`. Unknown fields are rejected at every level, so a
 release that does not know a field refuses a document that sets it. An
@@ -44,9 +44,15 @@ An editor-only `$schema` string is allowed at the root. The published JSON
 Schema is [`schemas/factory.schema.json`](../../schemas/factory.schema.json), and
 [`examples/factory.json`](../../examples/factory.json) is a complete example.
 
+Schema version 2 replaced version 1's per-host dispatch settings,
+`hosts[].dispatch`, with one placed [foreman](foreman.md#placement), and
+refuses a repository a host places twice. See
+[Schema version 1](#schema-version-1) for what this release does with an
+earlier document.
+
 | Field | Rule |
 | --- | --- |
-| `schema_version` | Required. Exactly `1`. |
+| `schema_version` | Required. Exactly `2`. |
 | `release` | Pinned factory release, `MAJOR.MINOR.PATCH` with an optional `-prerelease`. |
 | `factory_id` | Permanent factory ID. See below. |
 | `name` | Human-readable name; not blank. |
@@ -64,9 +70,29 @@ Schema is [`schemas/factory.schema.json`](../../schemas/factory.schema.json), an
 | `hosts[]` | Stable hosts, possibly none. Each entry requires `key`. |
 | `hosts[].instance_type`, `hosts[].root_volume_gib` | Machine declaration: EC2 instance type; root volume of 8-16384 GiB. |
 | `hosts[].paseo_password_secret` | Secret reference to the host's Paseo password, which every host needs ([control plane §The daemon password](control-plane.md#the-daemon-password)). |
-| `hosts[].repositories[]` | Repository placement: keys of declared repositories. |
+| `hosts[].repositories[]` | Repository placement: keys of declared repositories, each at most once. |
 | `hosts[].interactive_logins[]` | Accounts kept on a human's login on this host, each at most once: `github`, `openai`, `anthropic`. See [API credentials](#api-credentials). |
-| `hosts[].dispatch` | Desired dispatch settings: `enabled` (boolean), `cron`, `timezone`, `provider`, `model`, `mode` (non-blank strings), and `cwd` (absolute path). When enabled, every schedule field is required; no runtime default is applied. |
+| `foreman` | Optional; the factory's one foreman. Absent, dispatch is requested on no host. See [foreman §Placement](foreman.md#placement). |
+| `foreman.host` | Required inside `foreman`: the key of a host `hosts[]` declares, where the foreman is placed and dispatch is requested. |
+| `foreman.dispatch` | Desired dispatch settings: `enabled` (boolean), `cron`, `timezone`, `provider`, `model`, `mode` (non-blank strings), and `cwd` (absolute path). When enabled, every schedule field is required; no runtime default is applied. |
+
+### Schema version 1
+
+Schema version 1 declared dispatch per host, `hosts[].dispatch`, with the same
+settings `foreman.dispatch` holds; version 2 is otherwise version 1, save that
+a host may place a repository only once. This release reads only version 2.
+Every command but `fffactory upgrade` refuses a version-1 document before
+anything reaches AWS, with this issue alone and no other, and leaves it as it
+is:
+
+```text
+Invalid factory.json:
+  schema_version: factory.json has schema version 1; this release reads schema version 2: `fffactory upgrade` migrates it
+```
+
+`init` included: it never fills in a version-1 document. `fffactory upgrade`
+still refuses it naming `schema migration`
+([plan and apply §Compatibility refusals](plan-apply.md#compatibility-refusals-d11)).
 
 ### Factory ID
 
@@ -113,9 +139,9 @@ The JSON Schema cannot express this rule.
 `log_archive.enabled: true` gives the factory a worker log archive, an S3
 bucket meant to keep workers' logs after the workers, and the factory, are
 gone. Absent or `false`, the factory has none. `log_archive` holds only
-`enabled`, and requires it. The field is optional, so schema version 1 is
-kept, and `fffactory init` never writes it: init fills only what fffactory
-generates, never an operator's choice. Enabling it makes `fffactory plan` and
+`enabled`, and requires it. The field is optional, so it kept the schema
+version it arrived in, and `fffactory init` never writes it: init fills only
+what fffactory generates, never an operator's choice. Enabling it makes `fffactory plan` and
 `apply` create the archive when it is missing, in the factory's reviewed plan
 ([plan and apply §The infrastructure stage](plan-apply.md#the-infrastructure-stage)),
 and lets each host's role write new objects under its own prefix of the bucket
@@ -220,7 +246,8 @@ Validation reports every issue, each with a field path such as `factory_id`,
 `tailscale.auth_key_secret` or `hosts[2].key`. It rejects:
 
 - a document that is not a JSON object, or is not valid JSON;
-- a missing or unsupported `schema_version`;
+- a missing or unsupported `schema_version`, and a schema-1 document with the
+  upgrade advice alone ([Schema version 1](#schema-version-1));
 - unknown fields and values of the wrong type or format;
 - an invalid factory ID or host key;
 - a raw secret value in a secret field;
@@ -233,7 +260,9 @@ Validation reports every issue, each with a field path such as `factory_id`,
   characters;
 - a secret reference in another Region than `aws.region` or another account
   than `aws.account_id`;
-- placement of a repository that is not declared in `repositories`;
+- placement of a repository that is not declared in `repositories`, or that a
+  host already places;
+- `foreman` without `host`, or with a `host` that `hosts[]` does not declare;
 - an `interactive_logins` entry that is not an account ID, or that repeats one.
 
 Messages never echo field values, except keys and `aws.region` that already
@@ -248,7 +277,9 @@ when it has `release`, `factory_id`, `name`, `aws.account_id`, `aws.region`,
 `state_backend.bucket`, `network.vpc_cidr`, `network.public_subnet_cidr`,
 `network.availability_zone`, `tailscale.tag`, `tailscale.auth_key_secret`,
 `hosts`, and `instance_type`, `root_volume_gib` and `paseo_password_secret` for
-every host. The report lists missing fields by path in that order. A worker is
+every host, and, while `foreman.dispatch.enabled` is true, every other
+`foreman.dispatch` field. The report lists missing fields by path in that
+order. A worker is
 ready only once its Paseo daemon runs, and the daemon never starts without a
 password ([control plane §The daemon password](control-plane.md#the-daemon-password)),
 so a host without one could be created but never made ready; the report names
@@ -259,7 +290,7 @@ leaves it after removing the last host, and its plan is then its shared
 infrastructure alone
 ([plan-apply §An empty factory](plan-apply.md#an-empty-factory)). An absent
 `hosts` is still reported missing, so a new document is not taken for a factory
-deliberately without workers. Repositories, dispatch settings,
+deliberately without workers. Repositories, the foreman,
 `tailscale.admin_client_secret`, `credentials`, `interactive_logins` and
 `log_archive` are optional for completeness. `plan`, `apply`, `upgrade`,
 `status`, `teardown` and the `worker` commands refuse an incomplete document;
@@ -303,8 +334,8 @@ writes `./.fffactory/factory.json` under the current directory, or `PATH`.
   arrays and scalar values that are present are never changed. Existing field
   order is kept and filled fields are appended.
 - If nothing is missing, the file is not rewritten.
-- An existing document that is not valid JSON or not a valid schema v1
-  document is refused: `init` prints every issue by field path to standard
+- An existing document that is not valid JSON or not a valid schema v2
+  document, a schema-1 document among them, is refused: `init` prints every issue by field path to standard
   error, exits 1 and leaves the file as it is.
 - Writes are atomic: the document is written to a temporary file in the same
   directory, flushed and renamed over the target, so a failure never truncates
@@ -366,14 +397,17 @@ pass the same selection and the factory Region.
 
 | Layer | Module | Responsibility |
 | --- | --- | --- |
-| Domain | `src/domain/instance.ts`, `src/domain/validation.ts`, `src/domain/initialization.ts`, `src/domain/resource-naming.ts` | `FactoryInstance`, `FactoryId`, `HostKey`, `Release`, secret references, validation rules, the delivered-account rule (`deliveredAccounts`), completeness report, factory ID generation from injected random bytes, the gap-filling merge, and the log archive's derived bucket name (`archiveBucketName`). Pure. |
+| Domain | `src/domain/instance.ts`, `src/domain/validation.ts`, `src/domain/initialization.ts`, `src/domain/resource-naming.ts` | `FactoryInstance`, `FactoryId`, `HostKey`, `Release`, secret references, validation rules, the schema-1 refusal, the delivered-account rule (`deliveredAccounts`), the foreman's placement rule (`dispatchSettingsOf`, [foreman](foreman.md)), completeness report, factory ID generation from injected random bytes, the gap-filling merge, and the log archive's derived bucket name (`archiveBucketName`). Pure. |
 | Application | `src/application/resolve-instance.ts`, `src/application/validate-instance.ts`, `src/application/init-instance.ts`, `src/application/instance-store.ts` | Discovery precedence, reading and validating a document, initialization, the `InstanceStore` port. `describeSource`, each discovery source's words, is published wording: doctor's JSON `summary` embeds it, so it stays here. |
 | CLI adapter | `src/cli/presentation/instance-source.ts` | `instanceLine`, the `Instance: PATH (SOURCE)` line commands print, and `instanceHeader`, the restyled commands' header (`fffactory COMMAND · release R`, then `Instance  PATH (SOURCE)`, a path under home shown from `~`; [plan and apply §Before anything reaches AWS](plan-apply.md#before-anything-reaches-aws)), both in `describeSource`'s words. |
 | Infrastructure | `src/infrastructure/filesystem-instance-store.ts` | Filesystem `InstanceStore`, including the atomic write. |
 | CLI adapter | `src/cli/` | Argument parsing, output and exit codes; `src/cli/release.ts` holds the release version. |
 
-Tests: `tests/domain/instance.test.ts`, `tests/domain/instance-schema.test.ts`
-(JSON Schema agrees with the domain), `tests/domain/initialization.test.ts`,
+Tests: `tests/domain/instance.test.ts` (the schema-1 refusal, the foreman,
+duplicate placement), `tests/domain/instance-schema.test.ts`
+(JSON Schema agrees with the domain), `tests/cli/schema-version.test.ts`
+(every command but `upgrade` refuses a schema-1 document, before AWS, leaving it
+as it is), `tests/domain/initialization.test.ts`,
 `tests/domain/resource-naming.test.ts` (the log archive's bucket name),
 `tests/cli/teardown.test.ts` (a state bucket named as the log archive refused
 before teardown reads anything of AWS, the archive left in place),
@@ -381,7 +415,8 @@ before teardown reads anything of AWS, the archive left in place),
 `tests/application/doctor.test.ts` (each source's words in doctor's summary),
 `tests/cli/presentation/instance-source.test.ts` (the instance line for each
 source), `tests/application/validate-instance.test.ts`,
-`tests/application/init-instance.test.ts`,
+`tests/application/init-instance.test.ts` (never merging into a schema-1
+document),
 `tests/infrastructure/filesystem-instance-store.test.ts`, `tests/cli/`.
 `tests/cli/init-offline.test.ts` proves `init` is offline two ways: it runs
 `init` while `fetch` is replaced by a fake that fails on use, and it walks the
@@ -403,4 +438,6 @@ initialization and credentials; the state bucket rule by v2 epic E2
 credential references and interactive logins by
 [#66](https://github.com/yaunder/fffactory/issues/66); the log archive, and the
 state bucket's refusal of its name, by
-[#110](https://github.com/yaunder/fffactory/issues/110).
+[#110](https://github.com/yaunder/fffactory/issues/110); schema version 2, the
+foreman in place of `hosts[].dispatch`, by
+[#181](https://github.com/yaunder/fffactory/issues/181).

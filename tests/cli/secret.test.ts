@@ -17,7 +17,7 @@ const PATH = "/work/repo/.fffactory/factory.json";
 /** A value shaped like a Tailscale auth key, which must never leave the secret store. */
 const VALUE = "tskey-auth-kSECRETVALUE-0123456789abcdef";
 const DOCUMENT = {
-  schema_version: 1,
+  schema_version: 2,
   factory_id: "fff-abcd1234",
   aws: { account_id: "123456789012", region: "eu-west-2" },
   tailscale: { tag: "tag:factory" },
@@ -252,7 +252,7 @@ describe("fffactory secret set", () => {
     const secrets: SecretStore = {
       ...inner,
       write: async (request) => {
-        if (store) store.files[PATH] = '{"schema_version": 2}';
+        if (store) store.files[PATH] = '{"schema_version": 3}';
         return inner.write(request);
       },
     };
@@ -286,7 +286,7 @@ describe("fffactory secret set", () => {
   });
 
   test("refuses an invalid factory.json", async () => {
-    const { context, err } = setup({ document: { schema_version: 2 } });
+    const { context, err } = setup({ document: { schema_version: 3 } });
     expect(await run(["secret", "set", "tailscale-auth-key"], context)).toBe(1);
     expect(err[0]).toBe("Invalid factory.json:");
   });

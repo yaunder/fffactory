@@ -3,7 +3,7 @@ import type { FactoryInstance, HostKey } from "../../src/domain/instance";
 import { checkStableHostKeys, recordedHostKeys } from "../../src/domain/stable-host-keys";
 
 function declaring(...keys: string[]): FactoryInstance {
-  return { schema_version: 1, hosts: keys.map((key) => ({ key: key as HostKey })) };
+  return { schema_version: 2, hosts: keys.map((key) => ({ key: key as HostKey })) };
 }
 
 /** The stable host key issue for `key`, naming the command that removes a host. */
@@ -23,7 +23,7 @@ describe("stable host keys (provisioning §Stable host keys)", () => {
     expect(checkStableHostKeys(["a", "b"], declaring("a"))).toEqual([
       { path: "hosts", message: `host key "b" ${renamed("b")}` },
     ]);
-    expect(checkStableHostKeys(["a"], { schema_version: 1 })).toEqual([
+    expect(checkStableHostKeys(["a"], { schema_version: 2 })).toEqual([
       { path: "hosts", message: `host key "a" ${renamed("a")}` },
     ]);
     expect(checkStableHostKeys(["a"], declaring())).toEqual([

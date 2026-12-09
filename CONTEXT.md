@@ -106,8 +106,9 @@ The factory's one dispatch authority, placed on a host factory.json declares:
 the single worker or another node. It chooses what runs, and on which
 [dispatch target](#dispatch-target); its interface is MCP. This is the
 direction [decision 0003](docs/decisions/0003-factory-foreman.md) adopted
-([factory foreman](docs/designs/factory-foreman.md)); until it ships, each
-worker with dispatch enabled selects its own work.
+([factory foreman](docs/designs/factory-foreman.md)). Its placement has
+shipped ([foreman](docs/specs/foreman.md)): factory.json's `foreman` places it
+on one host, which runs today's dispatcher for itself alone.
 
 **Avoid:** Dispatcher or MCP gateway when referring to the factory-wide
 dispatch authority.
@@ -118,6 +119,6 @@ A [worker](#worker) that hosts dispatched runs and keeps its checkouts but
 selects no work: the [foreman](#foreman) chooses what runs on it. The
 foreman's host, when it is a worker, is also a dispatch target. This is the
 direction [decision 0003](docs/decisions/0003-factory-foreman.md) adopted;
-until it ships, each worker with dispatch enabled selects its own work.
+until it ships, only the foreman's host dispatches, selecting its own work.
 
 **Avoid:** Executor or runner when referring to the worker a run is launched on.

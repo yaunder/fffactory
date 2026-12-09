@@ -23,6 +23,7 @@ import {
   parseSavedPlan,
   pinRefusal,
   planStaleness,
+  plannedDispatch,
   type ResizeGuard,
   resizedStoppedWorkers,
   resizeRefusal,
@@ -167,7 +168,7 @@ describe("the CLI/pin match guard", () => {
 describe("the plan's workers and review (plan-apply §Layer mapping)", () => {
   test("a factory review carries every approved stage: workers, their repositories, control plane, dispatch with its registrations and stopped workers", () => {
     const instance = {
-      schema_version: 1 as const,
+      schema_version: 2 as const,
       hosts: [
         { key: "builder-1" as HostKey, repositories: ["factory", "tools"] },
         { key: "builder-2" as HostKey },
@@ -210,7 +211,7 @@ describe("the plan's workers and review (plan-apply §Layer mapping)", () => {
       factoryPlanReview({
         target: TARGET,
         changes: [],
-        instance: { schema_version: 1 },
+        instance: { schema_version: 2 },
         controlPlane: [],
         dispatch: [],
         stopped: [],
@@ -221,7 +222,7 @@ describe("the plan's workers and review (plan-apply §Layer mapping)", () => {
 
   test("the workers a factory.json declares, by their namespaced hostnames", () => {
     const instance = {
-      schema_version: 1 as const,
+      schema_version: 2 as const,
       hosts: [{ key: "builder-1" as HostKey }, { key: "b" as HostKey }],
     };
     expect(
@@ -230,7 +231,47 @@ describe("the plan's workers and review (plan-apply §Layer mapping)", () => {
       ["builder-1", "fff-abcd1234-builder-1"],
       ["b", "fff-abcd1234-b"],
     ]);
-    expect(declaredWorkers({ schema_version: 1 }, "fff-abcd1234" as FactoryId)).toEqual([]);
+    expect(declaredWorkers({ schema_version: 2 }, "fff-abcd1234" as FactoryId)).toEqual([]);
+  });
+
+  describe("dispatch is requested on the foreman's host alone (foreman §Placement)", () => {
+    const FACTORY = "fff-abcd1234" as FactoryId;
+    const settings = {
+      enabled: true,
+      cron: "*/15 * * * *",
+      timezone: "UTC",
+      provider: "claude",
+      model: "configured-model",
+      mode: "default",
+      cwd: "/home/factory",
+    };
+    const { enabled: _enabled, ...schedule } = settings;
+    const hosts = [{ key: "builder-1" as HostKey }, { key: "builder-2" as HostKey }];
+
+    test("the foreman's host with its schedule; every other host not requested", () => {
+      const instance = {
+        schema_version: 2 as const,
+        hosts,
+        foreman: { host: "builder-2" as HostKey, dispatch: settings },
+      };
+      expect(plannedDispatch(instance, FACTORY) as unknown).toEqual([
+        { key: "builder-1", hostname: "fff-abcd1234-builder-1", requested: false, schedule: null },
+        { key: "builder-2", hostname: "fff-abcd1234-builder-2", requested: true, schedule },
+      ]);
+    });
+
+    test("no foreman, or one with dispatch disabled: requested on no host", () => {
+      const none = { schema_version: 2 as const, hosts };
+      const disabled = {
+        ...none,
+        foreman: { host: "builder-1" as HostKey, dispatch: { ...settings, enabled: false } },
+      };
+      for (const instance of [none, disabled])
+        expect(plannedDispatch(instance, FACTORY).map((item) => item.requested)).toEqual([
+          false,
+          false,
+        ]);
+    });
   });
 
   test("the workers whose machine the plan creates, whose first boot apply waits for", () => {
@@ -796,7 +837,7 @@ describe("the log archive in a saved factory plan (plan-apply §Saved plans)", (
         release: "0.3.0" as Release,
       },
       changes: [],
-      instance: { schema_version: 1 as const, factory_id: "fff-abcd1234" as FactoryId, hosts: [] },
+      instance: { schema_version: 2 as const, factory_id: "fff-abcd1234" as FactoryId, hosts: [] },
       controlPlane: [],
       dispatch: [],
       stopped: [],

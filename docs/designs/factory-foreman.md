@@ -3,7 +3,8 @@
 Status: adopted in [0003](../decisions/0003-factory-foreman.md) on 2026-12-09;
 implementation pending. This design adds no shipped command and authorizes no
 factory operation; [AGENTS.md](../../AGENTS.md) continues to govern. Its spec,
-`docs/specs/foreman.md`, is born with the foreman's first behavior, in phase 2.
+[foreman](../specs/foreman.md), was born with the foreman's first behavior, its
+placement in factory.json schema version 2 (phase 2).
 The [roadmap](../roadmap/factory-foreman/roadmap.md) sequences the work and
 records the reasoning behind each choice.
 
@@ -15,7 +16,7 @@ release moves every factory that dispatches there.
 ## Why
 
 Today dispatch runs separately on each worker that requests it
-(`hosts[].dispatch`, [instance configuration](../specs/instance-configuration.md#document-schema-version-1)).
+(`hosts[].dispatch`, [instance configuration](../specs/instance-configuration.md#schema-version-1)).
 Each worker's dispatcher reads only its own execution backend's runs, takes
 only its own lock, and coordinates with other workers only through GitHub.
 That is enough for one worker and leaks at several:
@@ -139,7 +140,9 @@ factory.json moves to schema version 2. In outline:
 - `hosts[].dispatch` is gone.
 
 A change to what an existing document means needs a new schema version
-([instance configuration](../specs/instance-configuration.md#document-schema-version-1)).
+([instance configuration](../specs/instance-configuration.md#document-schema-version-2)).
+Schema version 2 and the foreman's placement have shipped
+([foreman §Placement](../specs/foreman.md#placement)).
 `fffactory upgrade` today refuses a factory.json whose `schema_version` is
 earlier than the release's, naming `schema migration`
 ([plan and apply §Compatibility refusals](../specs/plan-apply.md#compatibility-refusals-d11)).

@@ -22,7 +22,7 @@ beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), "fffactory-store-"));
   await mkdir(join(root, "repo", ".fffactory"), { recursive: true });
   await mkdir(join(root, "repo", "nested", ".fffactory", "factory.json"), { recursive: true });
-  await writeFile(join(root, "repo", ".fffactory", "factory.json"), '{"schema_version": 1}');
+  await writeFile(join(root, "repo", ".fffactory", "factory.json"), '{"schema_version": 2}');
 });
 
 afterAll(async () => {
@@ -55,7 +55,7 @@ describe("filesystemInstanceStore", () => {
 
   test("reads UTF-8 contents", async () => {
     expect(await store.read(join(root, "repo", ".fffactory", "factory.json"))).toBe(
-      '{"schema_version": 1}',
+      '{"schema_version": 2}',
     );
   });
 
@@ -73,8 +73,8 @@ describe("filesystemInstanceStore", () => {
 
   test("write creates the document and any missing parent directories", async () => {
     const path = join(root, "fresh", ".fffactory", "factory.json");
-    await store.write(path, '{"schema_version": 1}\n');
-    expect(await readFile(path, "utf8")).toBe('{"schema_version": 1}\n');
+    await store.write(path, '{"schema_version": 2}\n');
+    expect(await readFile(path, "utf8")).toBe('{"schema_version": 2}\n');
   });
 
   test("write replaces an existing document and leaves no temporary file behind", async () => {

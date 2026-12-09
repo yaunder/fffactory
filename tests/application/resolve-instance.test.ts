@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { type InstanceSelection, resolveInstance } from "../../src/application/resolve-instance";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
 
-const DOCUMENT = '{"schema_version": 1}';
+const DOCUMENT = '{"schema_version": 2}';
 const HOME = "/home/operator";
 const CWD = "/work/repo/src";
 const NEAREST = "/work/repo/.fffactory/factory.json";

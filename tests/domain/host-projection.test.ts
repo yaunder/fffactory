@@ -57,7 +57,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       repositories: ["product"],
       paseo_password_secret: arn,
     };
-    const instance: FactoryInstance = { schema_version: 1, hosts: [host] };
+    const instance: FactoryInstance = { schema_version: 2, hosts: [host] };
     expect(projectHost(instance, factoryId, release, host)).toEqual(
       hostProjection(factoryId, host.key, release, arn),
     );
@@ -70,7 +70,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
     const factoryId = "fff-abcd1234" as FactoryId;
     const release = "0.3.0" as Release;
     const instance: FactoryInstance = {
-      schema_version: 1,
+      schema_version: 2,
       hosts: [
         { key: "builder-2" as HostKey, paseo_password_secret: arn },
         { key: "builder-1" as HostKey },
@@ -80,7 +80,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       hostProjection(factoryId, "builder-2" as HostKey, release, arn),
       PROJECTION,
     ]);
-    expect(projectHosts({ schema_version: 1 }, factoryId, release)).toEqual([]);
+    expect(projectHosts({ schema_version: 2 }, factoryId, release)).toEqual([]);
   });
 
   test("never carries the factory-wide Tailscale references, the admin client's above all", () => {
@@ -89,7 +89,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
     const arn = (name: string) =>
       `arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-abcd1234/${name}-AbCdEf` as SecretReference;
     const instance: FactoryInstance = {
-      schema_version: 1,
+      schema_version: 2,
       tailscale: {
         tag: "tag:factory",
         auth_key_secret: arn("tailscale-auth-key"),
@@ -106,7 +106,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
     const factoryId = "fff-abcd1234" as FactoryId;
     const release = "0.3.0" as Release;
     const instance: FactoryInstance = {
-      schema_version: 1,
+      schema_version: 2,
       tailscale: { admin_client_secret: arn("tailscale-admin-client") },
       credentials: {
         openai_api_key_secret: arn("openai-api-key"),
@@ -158,7 +158,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
     const factoryId = "fff-abcd1234" as FactoryId;
     const release = "0.3.0" as Release;
     const instance: FactoryInstance = {
-      schema_version: 1,
+      schema_version: 2,
       credentials: {},
       hosts: [{ key: "builder-1" as HostKey, interactive_logins: ["github"] }],
     };
@@ -195,7 +195,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       region: "eu-west-2",
     };
     const base: FactoryInstance = {
-      schema_version: 1,
+      schema_version: 2,
       factory_id: factoryId,
       aws: { account_id: "123456789012", region: "eu-west-2" },
       hosts: [{ key: "builder-1" as HostKey }],

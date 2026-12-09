@@ -10,7 +10,7 @@ async function validate(contents: string) {
 
 describe("validateInstance", () => {
   test("a valid partial document is valid and reports completeness separately", async () => {
-    const result = await validate('{"schema_version": 1, "factory_id": "yaunder-v2"}');
+    const result = await validate('{"schema_version": 2, "factory_id": "yaunder-v2"}');
     expect(result.valid).toBe(true);
     if (!result.valid) return;
     expect(result.instance.factory_id).toBe("yaunder-v2" as never);
@@ -19,7 +19,7 @@ describe("validateInstance", () => {
   });
 
   test("an invalid document reports issues by field path", async () => {
-    expect(await validate('{"schema_version": 1, "factory_id": "X"}')).toEqual({
+    expect(await validate('{"schema_version": 2, "factory_id": "X"}')).toEqual({
       valid: false,
       issues: [{ path: "factory_id", message: expect.stringContaining("lowercase") }],
     });

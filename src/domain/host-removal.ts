@@ -36,9 +36,11 @@ const rerun = (key: HostKey) => `\`${workerCommandLine("terminate", key)}\``;
 
 /**
  * The instance without host `key`, by own entries; every other field and host as it was. The
- * host's repository placements and dispatch settings are its own entry's, so they go with it;
- * removing the last host leaves `hosts` an empty list, a complete factory with no worker.
+ * host's repository placements are its own entry's, so they go with it; removing the last host
+ * leaves `hosts` an empty list, a complete factory with no worker.
  */
+// TODO(re-evaluate when #183 lands): remove `foreman` with the host it is placed on; until then a
+// foreman left naming the removed host makes factory.json invalid (`foreman.host`).
 export function withoutHost(instance: FactoryInstance, key: HostKey): FactoryInstance {
   return Object.fromEntries(
     Object.entries(instance).map(([field, value]) =>

@@ -63,7 +63,7 @@ export type DeclaredHost =
  */
 export function declaring(...hosts: DeclaredHost[]): FactoryInstance {
   return {
-    schema_version: 1,
+    schema_version: 2,
     release: RELEASE,
     factory_id: FACTORY,
     name: "Test factory",
@@ -93,7 +93,10 @@ export function archiving(...hosts: DeclaredHost[]): FactoryInstance {
   return { ...declaring(...hosts), log_archive: { enabled: true } };
 }
 
-/** `declaring(key)` with one repository placed on the host and dispatch requested on it. */
+/**
+ * `declaring(key)` with one repository placed on the host and the foreman placed there,
+ * requesting dispatch on it.
+ */
 export function requestingDispatch(key = "builder-1"): FactoryInstance {
   const base = declaring(key);
   return {
@@ -106,9 +109,9 @@ export function requestingDispatch(key = "builder-1"): FactoryInstance {
         branch: "main",
       },
     ],
-    hosts: (base.hosts ?? []).map((host) => ({
-      ...host,
-      repositories: ["product"],
+    hosts: (base.hosts ?? []).map((host) => ({ ...host, repositories: ["product"] })),
+    foreman: {
+      host: key as HostKey,
       dispatch: {
         enabled: true,
         cron: "*/15 * * * *",
@@ -118,7 +121,7 @@ export function requestingDispatch(key = "builder-1"): FactoryInstance {
         mode: "default",
         cwd: "/home/factory",
       },
-    })),
+    },
   };
 }
 

@@ -63,7 +63,7 @@ describe("fffactory executable", () => {
     const invalid = join(scratch, "invalid.json");
     await writeFile(
       invalid,
-      JSON.stringify({ schema_version: 1, hosts: [{ key: "a" }, { key: "a" }] }),
+      JSON.stringify({ schema_version: 2, hosts: [{ key: "a" }, { key: "a" }] }),
     );
     const result = fffactory("validate", "--instance", invalid);
     expect(result.code).not.toBe(0);

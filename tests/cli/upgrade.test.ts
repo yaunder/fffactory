@@ -39,7 +39,7 @@ const RECORD_LINE =
   /^ {4}Operation record {3}s3:\/\/fff-abcd1234-state\/fff-abcd1234-operations\/.+\.json$/;
 const QUESTION = 'Move the pin and apply this plan? Only "yes" does: ';
 const COMPATIBLE: ReleaseCompatibility = {
-  schema_version: 1,
+  schema_version: 2,
   base_generation: 1,
   base_generation_since: "0.0.0" as Release,
 };
@@ -448,7 +448,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
   test("D11: a release that needs a newer base generation is refused, naming base migration", async () => {
     const { context, err, identity, pin } = cli({
       compatibility: {
-        schema_version: 1,
+        schema_version: 2,
         base_generation: 2,
         base_generation_since: "0.2.5" as Release,
       },
@@ -471,7 +471,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
   test("D11: a release of another factory.json schema version is refused before validation, naming schema migration", async () => {
     const { context, err, identity, pin } = cli({
       compatibility: {
-        schema_version: 2,
+        schema_version: 3,
         base_generation: 1,
         base_generation_since: "0.0.0" as Release,
       },
@@ -480,7 +480,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     expect(err).toEqual([
       "",
       "✖ Refusing: this change needs schema migration, which fffactory does not have yet (D11; it arrives in milestone M3):",
-      "  factory.json has schema version 1, and this release reads and writes schema version 2",
+      "  factory.json has schema version 2, and this release reads and writes schema version 3",
       "",
       "Nothing was applied.",
       "",

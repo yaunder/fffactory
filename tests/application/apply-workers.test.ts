@@ -167,7 +167,7 @@ describe("the workers stage (plan-apply §The workers stage)", () => {
       "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-abcd1234/github-token-AbCdEf" as SecretReference;
     const host = { key: "builder-1" as HostKey, paseo_password_secret: arn };
     const projected = projectHost(
-      { schema_version: 1, credentials: { github_token_secret: token }, hosts: [host] },
+      { schema_version: 2, credentials: { github_token_secret: token }, hosts: [host] },
       FACTORY,
       RELEASE,
       host,
