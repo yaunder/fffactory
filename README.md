@@ -327,6 +327,8 @@ state, release or AWS account invalidates it: plan again. See [plan and apply](d
   including multiple workers and guided replacement.
 - [Portable execution and supervision](docs/designs/portable-execution.md) —
   a discussion draft for future execution backends.
+- [The factory foreman](docs/designs/factory-foreman.md) — the adopted
+  direction for dispatch: one dispatch authority per factory, not yet shipped.
 - [Open questions](docs/open-questions.md) — known gaps left open on purpose,
   each with its trigger to revisit.
 

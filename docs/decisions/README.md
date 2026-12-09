@@ -6,3 +6,4 @@ status line.
 
 - [0001 — Factory instance configuration](0001-factory-instance-configuration.md) (superseded by 0002)
 - [0002 — fffactory v2](0002-fffactory-v2.md) (adopted)
+- [0003 — The factory foreman](0003-factory-foreman.md) (adopted)

@@ -29,6 +29,8 @@ a layer: it is what fffactory does to every layer, as it pins the harness.
 - [Trigger](#trigger)
 - [Supervision](#supervision)
 - [Execution backend](#execution-backend)
+- [Foreman](#foreman)
+- [Dispatch target](#dispatch-target)
 
 ## Definitions
 
@@ -97,3 +99,25 @@ worker available for supervision in its own terms, such as a Paseo project
 ([dispatch §Repository registration](docs/specs/dispatch.md#repository-registration)).
 
 **Avoid:** Control plane when referring specifically to execution hosting.
+
+### Foreman
+
+The factory's one dispatch authority, placed on a host factory.json declares:
+the single worker or another node. It chooses what runs, and on which
+[dispatch target](#dispatch-target); its interface is MCP. This is the
+direction [decision 0003](docs/decisions/0003-factory-foreman.md) adopted
+([factory foreman](docs/designs/factory-foreman.md)); until it ships, each
+worker with dispatch enabled selects its own work.
+
+**Avoid:** Dispatcher or MCP gateway when referring to the factory-wide
+dispatch authority.
+
+### Dispatch target
+
+A [worker](#worker) that hosts dispatched runs and keeps its checkouts but
+selects no work: the [foreman](#foreman) chooses what runs on it. The
+foreman's host, when it is a worker, is also a dispatch target. This is the
+direction [decision 0003](docs/decisions/0003-factory-foreman.md) adopted;
+until it ships, each worker with dispatch enabled selects its own work.
+
+**Avoid:** Executor or runner when referring to the worker a run is launched on.

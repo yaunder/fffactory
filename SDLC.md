@@ -213,6 +213,11 @@ Each operator's factory.json owns its inventory; this repository holds none.
   work, started by the dispatcher through the execution backend, rather than
   in-session fan-out. The backend, Paseo today, is replaceable behind its
   seam (epic [#136](https://github.com/yaunder/fffactory/issues/136)).
+- **Dispatch moves to the factory foreman.**
+  [Decision 0003](docs/decisions/0003-factory-foreman.md) adopts one foreman
+  per factory as the sole dispatch authority, with workers as its dispatch
+  targets ([design](docs/designs/factory-foreman.md)). Until its release ships,
+  the per-worker dispatcher described here is the shipped behavior.
 - **`ready` label on epics and standalone issues as the human gate**, with
   computed branch, open-PR, and dependency checks at dispatch time. Epics are
   dispatched with `work-epic`, standalone issues with `work-issue`.

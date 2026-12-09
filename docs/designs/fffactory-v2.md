@@ -571,6 +571,11 @@ are satisfied. Disabled or pending desired state removes an existing schedule;
 active state is reported only after the installed schedule matches the complete
 cron, timezone, provider, model, mode and working-directory declaration.
 
+[Decision 0003](../decisions/0003-factory-foreman.md) moves dispatch to one
+[factory foreman](factory-foreman.md) per factory, with workers as its
+dispatch targets; the [foreman roadmap](../roadmap/factory-foreman/roadmap.md)
+delivers multi-worker dispatch.
+
 ## Human enrollment and readiness
 
 Infrastructure success, software success, usability, and dispatch readiness
@@ -756,8 +761,12 @@ into a PR, and rerunning apply is safe. The switch to v2 happens then (D8).
 
 M3, operate and expand, planned as need dictates:
 
-- a second worker and the rollout policy;
-- full `upgrade` with schema migration and backup;
+- a second worker and the rollout policy; the
+  [foreman roadmap](../roadmap/factory-foreman/roadmap.md) delivers
+  multi-worker dispatch ([decision 0003](../decisions/0003-factory-foreman.md));
+- full `upgrade` with schema migration and backup; the foreman roadmap
+  delivers the `factory.json` schema version 1→2 migration
+  ([decision 0003](../decisions/0003-factory-foreman.md#migration));
 - base migrations with reboot and reconnect;
 - host retirement: `fffactory worker terminate KEY` removes a host with a
   reviewed, scoped destroy; snapshots and a `retiring` step remain deferred;
