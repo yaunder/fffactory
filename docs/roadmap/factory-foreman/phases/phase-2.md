@@ -19,3 +19,9 @@ When ready to execute this phase:
   /plan-chat
 
 The handoff skill will read this file as its starting point. Direction-level decisions: docs/roadmap/factory-foreman/direction/decisions.md
+
+## Captured tasks
+Epic: #180 — Foreman phase 2 — factory.json schema 2 places the foreman
+- #181 — T1 — factory.json schema version 2: the foreman replaces hosts[].dispatch
+- #182 — T2 — fffactory upgrade migrates factory.json from schema 1 to 2
+- #183 — T3 — Terminating the foreman's host removes the foreman with it
