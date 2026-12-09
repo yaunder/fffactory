@@ -120,9 +120,9 @@ Rules:
   number by its kind, `factory-epic` or `factory-issue` (`WORK_ITEM_LABEL`), `factory-lane`,
   `factory-dispatched-at`), never seen by a caller: a work's runs are the list labelled for it,
   its lane left out so a run launched before lanes still counts, and never an epic's for an
-  issue, whatever its number, and a lane's the list labelled `factory-lane=<lane>`, since
-  Paseo's list prints no label. `startRun` is `run --no-wait --json` in a new branch-off
-  worktree workspace, from the checkout, in the caller's environment without
+  issue, whatever its number, and a lane's the list labelled `factory-lane=<lane>`, never a
+  row's labels (Paseo's list prints them only from 0.20). `startRun` is `run --no-wait --json` in
+  a new branch-off worktree workspace, from the checkout, in the caller's environment without
   `PASEO_AGENT_ID` and `PASEO_WORKSPACE_ID`, its handle the printed `agentId`. Registration is
   `project ls --json`, then `project create PATH --json` for each checkout not listed; a failed
   list fails every checkout, a failed create only its own. Install hashes the password (bcryptjs

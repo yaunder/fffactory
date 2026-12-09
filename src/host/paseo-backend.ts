@@ -152,9 +152,10 @@ const STATE_OF: Readonly<Record<string, AgentState | "running">> = {
 const LIST = ["ls", "--global", "--background"] as const;
 /**
  * A launch identity as Paseo's labels: every run dispatch launches carries them, and `ls
- * --label` keeps only the agents carrying every label given. Paseo's list prints no label. A
- * work's labels leave out its lane, which runs launched before lanes lack, so they still count
- * as launched for it. Its number is labelled by its kind, so an issue's run is never an epic's.
+ * --label` keeps only the agents carrying every label given. Runs are asked for by label, never
+ * read from a row's labels, which Paseo's list printed only from 0.20. A work's labels leave out
+ * its lane, which runs launched before lanes lack, so they still count as launched for it. Its
+ * number is labelled by its kind, so an issue's run is never an epic's.
  */
 const DISPATCHED = ["--label", "factory-dispatch=true"] as const;
 const WORK_ITEM_LABEL: Readonly<Record<WorkKind, string>> = {

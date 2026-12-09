@@ -11,6 +11,8 @@ here: task 3 turns each verdict into a test, a `just paseo-check` step or a spec
 **0.20.2 is the latest 0.20.x.** On 2026-12-09, `npm view @getpaseo/cli versions` ends at
 0.20.2 (published 2026-12-08T03:24Z); no 0.20.3 exists. Its registry integrity is
 `sha512-KomWmO3EduM9sb1zQg70WIz/EScGAVKrH/1b2jnCF67eaLimzQ5qmcWNmMESsrG6s0SAtUGiPiIxr4eKT/U5xA==`.
+0.20.3 shipped later that day, and task 3 pinned it: see
+[0.20.3, pinned in its place](#0203-pinned-in-its-place).
 
 Sources:
 
@@ -181,7 +183,10 @@ and several shapes changed.
 - **Each `run` without `--workspace` creates a workspace** (`Created workspace wks_… -
   main` on stderr), even in the same checkout.
 - **Schedules** gain `--archive-on-finish` and `ls --all`. Schedule IDs must match
-  `^[a-zA-Z0-9_-]+$`.
+  `^[a-zA-Z0-9_-]+$`. Without `--all`, `ls` still lists only new-agent schedules, as 0.15.0
+  did, now saying on stderr how many it hid in table output (not with `--json`); `inspect`,
+  `update`, `pause`, `resume`, `logs` and `run-once` still refuse any other with
+  `Schedule not found`, and only `delete` takes one.
 - **Claude's Bypass mode** approves ask rules and hook asks, but keeps questions and plan
   review interactive (0.16.0, getpaseo/paseo#9760).
 - **Allow-always writes to the checkout.** Answering a Bash prompt with its `addRules`
@@ -463,7 +468,11 @@ What task 3 must act on:
 8. **`run`** creates a new workspace each time and says so on stderr. stdout is unchanged.
 9. **New persisted state**, `paseo.db`. A worker returning to 0.15.0 loses its timelines. A
    0.15.0 daemon refuses a config holding `daemon.tools`.
-10. **A schedule's run agent is archived** when the run ends.
+10. **A schedule's run agent is archived** when the run ends, as in 0.15.0: not a change.
+    0.15.0's server already archived a run's workspace, and with it the agent, by default
+    (`shouldArchiveScheduleRunWorkspace`: `agentId === null || (archiveOnFinish ?? true)`,
+    0.15.0's `dist/server/server/schedule/service.js:124-126`); 0.20 only adds the CLI flag
+    `--archive-on-finish`.
 11. **The password-attempt limiter** delays the right password after repeated wrong ones.
 12. **Top-level CLI commands:** unchanged. The boundary guard's `COMMANDS` stays as it is;
     only its comment's version moves.
@@ -473,6 +482,80 @@ Unchanged, and so needing only the version named: hash-only auth, `/api/health` 
 --no-wait --json` and `--background`, `project ls/create`, the startup rewrite and
 `resumeOnStartup`, idle cleanup, the strict config objects, the speech switches, the
 schedule records and their unbounded history, and the provider launch.
+
+## 0.20.3, pinned in its place
+
+Added by task 3 ([#173](https://github.com/yaunder/fffactory/issues/173)), 2026-12-09.
+`npm view @getpaseo/cli time` shows 0.20.3 published 2026-12-09T06:42Z, after this note's
+check. Its integrity is
+`sha512-jEhPXoXIWYVvuBE7I7gTNlovdIvseVTJx/s61cgVdHnHGoxO2BcEZTIP2fcjPE5SKiIDSkvKWm50W99jhZ0ytA==`
+and its `engines.node` is still `>=22.16.0`, in cli and server. Its release notes
+(`gh release view v0.20.3 -R getpaseo/paseo`) are app, provider and plugin fixes; the ones near
+fffactory are the MCP server and tool name on MCP tool calls (getpaseo/paseo#12492) and
+shorter results from the `list_agents` and `list_workspaces` MCP tools (getpaseo/paseo#12224).
+No CLI command, flag or config key changes.
+
+`npm pack @getpaseo/{cli,server,protocol,client}` at 0.20.2 and 0.20.3, diffed:
+
+- **CLI.** Of 91 chunks, all but five are byte-identical once their hashed chunk names are
+  normalized. Among the identical ones are the command table (so the top-level commands are
+  0.20.2's), `ls` with its row (`C/chunk-6IHMW6RH.js` at 0.20.2), `run`, `agent inspect`,
+  `project`, the auth and `PASEO_PASSWORD` handling, and `local-credential`. The five that
+  differ are the version string, `usage`, and three bundled from the protocol and client
+  packages (message schemas and the daemon client).
+- **Server.** Byte-identical: `config.js`, `persisted-config.js`, `daemon-config-store.js`,
+  `hostnames.js`, `local-credential.js`, `daemon-state-guard.js`,
+  `auth/password-attempt-limiter.js`, `agent/agent-caller-policy.js`,
+  `agent/restart-recovery/index.js`, `agent/idle-runtime-cleanup/index.js`,
+  `schedule/service.js` and `agent/providers/claude/model-manifest.js` (still
+  `CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION = "2.1.326"`). `agent/directory.js` gains
+  the paged agent query that `session.js` held; `list` and its background, archive and label
+  filter are unchanged, and the query still answers `pageInfo.nextCursor`. The Claude provider
+  only adds MCP server names to tool calls.
+
+`just paseo-check` passes against 0.20.3 on Linux (Node.js 22.23.4), with the Claude Code pin
+raised as below.
+
+**The two pins in stage order.** One release carries both pins, but a worker meets them one
+after the other: the workers stage's `harness` step (`INSTALL_STEPS`,
+`src/domain/installation.ts`) installs Claude Code 2.1.337, and only the later control-plane
+stage installs Paseo 0.20.3. Between the two, and for good if the Paseo install fails or the
+Node.js floor refuses it, 0.15.0 runs beside Claude Code 2.1.337. That pairing was not run.
+From `npm pack @getpaseo/server@0.15.0`'s `dist/server/server/`: its Claude Code version
+checks are a 2.1.292 runtime floor (`agent/providers/claude/runtime-safety.js:19-24`) and
+per-model `minimumClaudeCodeVersion` values (the highest 2.1.293,
+`agent/providers/claude/model-manifest.js`), all lower bounds, and it has no MCP-server
+version gate; it injects its tools into agents only when `daemon.mcp.injectIntoAgents` is
+set, which defaults to false (`config.js:349`).
+
+**Claude Code 2.1.337, pinned with it.** Task 3 raised `CLAUDE_CODE_VERSION` from 2.1.302 to
+npm's latest, 2.1.337 (integrity
+`sha512-JuH7xI6IzMtpOGblBFQMN9kAWw9WHT5HV8qkg2ITNAjV/57NdLyGASQAfm01lNDl5tnRcP1DHnB+m+sVmQ4GCw==`),
+for blocker 1. With `just paseo-check`'s stand-in reporting 2.1.302, 0.20.3 never launched the
+agent and logged `Update Claude Code to 2.1.326 or later to use MCP servers with Paseo (found
+2.1.302).`; reporting 2.1.337, it did. What fffactory relies on of Claude Code, checked against
+`npm pack @anthropic-ai/claude-code@2.1.337` and its `-linux-x64` binary, beside 2.1.302's:
+
+- **Install.** The same shape: `bin/claude.exe`, a `postinstall` of `install.cjs` and
+  per-platform optional dependencies at the same version, `engines.node >=22.0.0`. The harness
+  step's `npm pack`, integrity check and `npm install --global` are unchanged.
+- **The API key helper.** In a private `HOME` with `apiKeyHelper` set in its settings,
+  `claude auth status` exits 0 with `"authMethod":"api_key_helper"` and does not run the
+  helper, as 2.1.302 does; without it, it exits 1 (`"loggedIn":false`). Managed settings are
+  still read from `/etc/claude-code/managed-settings.json` on Linux.
+- **Retention.** `cleanupPeriodDays` still defaults to 30, minimum 1, and the cleanup gate
+  still honours a `policySettings` value when `--setting-sources` leaves out `userSettings`
+  (`if(fe("policySettings")?.cleanupPeriodDays!==void 0)return null`).
+- **The collector's names.** Every directory the collector collects (`projects`,
+  `file-history`, `paste-cache`, `plans`, `tasks`, `todos`) and every name it never collects
+  (`.credentials.json`, `.claude.json.backup`, `.session_ingress_token`,
+  `remote-settings.json`, `policy-limits.json`, `session-env`, `shell-snapshots`) is still in
+  the binary, as are `subagents`, `tool-results` and `.meta.json`. `auth status` names
+  `~/.claude/projects` as the projects directory. 2.1.337 also keeps state under
+  `~/.claude/state/`, outside the collector's allowlist. Whether it writes anything new inside
+  a collected directory is not established: like the
+  [collector's open items](worker-log-archive-collector.md#still-unverified), that needs a
+  worker on the release.
 
 ## Open upstream issues worth watching
 

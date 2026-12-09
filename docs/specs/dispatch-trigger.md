@@ -106,19 +106,34 @@ difference in cadence, timezone, provider, model, mode, working directory or
 prompt is one `paseo schedule update`, followed by `schedule resume` when the
 schedule was paused, and a run limit or expiry that is set is cleared in the
 same update (`--no-max-runs`, `--no-expires-in`, which Paseo 0.11.4 and later
-honor and 0.9.1 misread as values). An ordinary update sends neither flag. Only a schedule
-that no update can bring to the declared state is deleted and created again,
-losing its history: a completed one, one with a thinking option, or one whose
-target is not a new agent. It reads the inspected schedule, run history
-included, on standard input, never as an argument, so a large history neither
-reports drift nor stops reconciliation
+honor and 0.9.1 misread as values). An ordinary update sends neither flag. Only a
+schedule that no update can bring to the declared state is deleted and created
+again, losing its history: a completed one, or one with a thinking option. It
+reads the inspected schedule, run history included, on standard input, never as
+an argument, so a large history neither reports drift nor stops reconciliation
 ([#43](https://github.com/yaunder/fffactory/issues/43)).
+
+A `factory-dispatch` schedule whose target is an existing agent is invisible to
+the reconciler: Paseo's `schedule ls` lists only new-agent schedules (0.20 adds
+`--all`, and its table output, not the `--json` the reconciler reads, says on
+standard error how many it hid), and `schedule inspect`, `update`, `pause` and
+`resume` refuse any other with `Schedule not found`, in 0.15.0 and 0.20.3 alike.
+So the reconciler cannot see one and would create a second schedule beside it;
+its branch that recreates such a schedule is unreachable. A TODO at that branch
+in `dispatch-schedule.sh` marks the fix: list with `schedule ls --all` and delete
+it by ID.
 
 Paseo keeps every run of a schedule in its record
 (`~/.paseo/schedules/<id>.json`), and `schedule inspect` returns all of them.
-0.15.0 has no setting that bounds or prunes that history, so it grows by one
-entry per dispatch run for as long as the schedule lives. fffactory does not
-edit Paseo's private state to trim it.
+0.20.3 has no setting that bounds or prunes that history, so it grows by one
+entry per dispatch run for as long as the schedule lives
+([Paseo 0.20.x](../research/paseo-0.20.x.md#verdict)). fffactory does not
+edit Paseo's private state to trim it. When a run ends, Paseo archives its
+workspace and its agent, the dispatch tick's own, by default, as 0.15.0 did (0.20's
+`schedule create --archive-on-finish` only names that default, and the reconciler
+never passes it); the runs dispatch launches are not that agent's children and sit
+in their own workspaces ([execution backend §Start](execution-backend.md#start)),
+so they stay listed.
 
 Its behavior is held by the Python tests that ship beside it,
 `assets/steps/dispatch/tests/test_dispatch_schedule.py`, run in CI (not by

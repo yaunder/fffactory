@@ -702,12 +702,15 @@ finds `host verify` the same with the collector installed and failing.
 
 ### Agent pins
 
-`steps/versions.env` pins Codex 0.163.0 and Claude Code 2.1.302, each with its
-npm registry integrity value. The `harness` step downloads each package with
-`npm pack` as `factory`, refuses one whose integrity differs from its pin, and
-installs both into `factory`'s npm prefix; agents already reporting their pins
-are left alone. Readiness's `agents` check compares the same pins
-([readiness](readiness.md)).
+`steps/versions.env` pins Codex 0.163.0 and Claude Code 2.1.337, each with its
+npm registry integrity value. The Claude Code pin moves with the Paseo pin,
+whose agent tools need Claude Code 2.1.326 or later, in the same release; the
+workers stage installs it before the control-plane stage installs Paseo
+([control plane §The Paseo pin](control-plane.md#the-paseo-pin)). The `harness`
+step downloads each package with `npm pack` as `factory`, refuses one whose
+integrity differs from its pin, and installs both into `factory`'s npm prefix;
+agents already reporting their pins are left alone. Readiness's `agents` check
+compares the same pins ([readiness](readiness.md)).
 
 Before installing, on every worker and whether or not any credential is
 delivered, the step writes `/etc/codex/requirements.toml`, root:root 0644 in a
@@ -1410,7 +1413,8 @@ Introduced by v2 epic E2 ([phase 2](../roadmap/fffactory-v2-roadmap/phases/phase
 `verify` and the host projection; `work inspect` by
 [#9](https://github.com/yaunder/fffactory/issues/9); the Codex 0.163.0 and
 Claude Code 2.1.302 pins and Codex's requirements by
-[#65](https://github.com/yaunder/fffactory/issues/65); the projection's
+[#65](https://github.com/yaunder/fffactory/issues/65), Claude Code 2.1.337 by
+[#173](https://github.com/yaunder/fffactory/issues/173); the projection's
 credential references and the control-plane part's digest by
 [#68](https://github.com/yaunder/fffactory/issues/68); the `credentials` step by
 [#69](https://github.com/yaunder/fffactory/issues/69); `host agents` by

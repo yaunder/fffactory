@@ -116,12 +116,14 @@ prompt last, and
 reads the `agentId` from standard output: a string that is an agent ID, or the
 run's answer was invalid. The labels are how the Paseo adapter carries the
 launch identity and its lane; no caller sees them. It never passes
-`--background`, Paseo's deprecated alias of `--no-wait`, removed after
-2027-04-01. It runs from the checkout, in the environment of the process it
+`--background`, Paseo's deprecated alias of `--no-wait`, which 0.15.0's source
+dated for removal after 2027-04-01. It runs from the checkout, in the environment of the process it
 acts for, the dispatcher's own (see [§The `ExecutionBackend`
 contract](#the-executionbackend-contract)), without `PASEO_AGENT_ID` and
 `PASEO_WORKSPACE_ID`, so the agent is top-level and its workspace inherits
-nothing from the scheduled agent that runs the dispatcher. A failure says how
+nothing from the scheduled agent that runs the dispatcher: with them, 0.20 makes
+it that agent's child, which idle cleanup closes with its parent
+([control plane §The Paseo pin](control-plane.md#the-paseo-pin)). A failure says how
 the launch ended (`starting a Paseo run exited with status 1`, `... timed
 out`) or `Paseo's answer to the run was invalid`, never Paseo's output. These
 are the Python dispatcher's arguments, environment and directory, but for the
@@ -147,7 +149,7 @@ launched for the same kind of work, repository and number (`launchedFor`,
 worker's agents could not be read: REASON` for capacity, `the epic's runs
 could not be read: REASON` (`the issue's ...`) for the duplicate check.
 
-Paseo's list prints no label, so the adapter reads a work's runs by its labels:
+The adapter reads a work's runs by its labels:
 `paseo ls --global --background --label factory-dispatch=true --label
 factory-repository=<alias> --label factory-epic=<number> --json` for an epic,
 `--label factory-issue=<number>` in its place for an issue (so an epic's run is
@@ -158,9 +160,11 @@ the running ones as for every list. A work's labels leave out its lane, which a
 run launched before lanes lacks, so such a run still holds its work. It reads a
 lane's runs the same way by the lane's label: `paseo ls --global --background
 --label factory-dispatch=true --label factory-lane=<lane> --json`; a run
-without that label is in no lane. One list for capacity and duplicates needs
-labels in Paseo's output; the pinned 0.15.0 has none, so capacity asks by lane
-and the duplicate check by work.
+without that label is in no lane. Capacity asks by lane and the duplicate check
+by work, because 0.15.0's list printed no label. The pinned 0.20.3's rows carry
+every agent's labels ([control plane §The Paseo pin](control-plane.md#the-paseo-pin)),
+so one list could serve both; the adapter still asks by label and reads no row's
+labels.
 
 ### Connect
 
@@ -314,7 +318,7 @@ environment (`host agents`, the dispatcher's capacity). The launch alone drops
 
 Tested in `tests/domain/repository-registration.test.ts` (the placed checkouts
 from a manifest, the result, its document and reader),
-`tests/host/paseo-backend.test.ts`, over a scripted runner answering as 0.15.0
+`tests/host/paseo-backend.test.ts`, over a scripted runner answering as 0.20.3
 prints (the exact commands, as `factory` from root and as itself, and their
 environment; registration: nothing missing creates nothing and changes nothing,
 some missing creates only those, a rerun is a no-op, listing failing fails
@@ -350,7 +354,7 @@ outside the allow-list that names:
 
 | Behavior | What it matches |
 | --- | --- |
-| the Paseo CLI | a run of `paseo` with one of the top-level commands of the pinned 0.15.0 (`agent`, `archive`, `attach`, `clone`, `daemon`, `delete`, `heartbeat`, `hooks`, `host`, `hub`, `import`, `inspect`, `logs`, `ls`, `onboard`, `pair`, `permit`, `plugin`, `project`, `provider`, `reload`, `restart`, `run`, `schedule`, `script`, `send`, `speech`, `start`, `status`, `stop`, `terminal`, `usage`, `wait`, `workspace`, `worktree`): after any root options before the command (`--json`, `-o json`, `--host=h`; an option's value never starts with a dash): on a command line, its words separated by blanks or a shell's escaped line break but never a bare newline (`backend: paseo` then `status: ok` on the next line is no run), also through a shell variable named `paseo` or `PASEO` (`paseo -o json ls`, `"$paseo" ls`, `"${PASEO}" schedule ls`, `"${paseo}" \` then `schedule ls`); or as an argument list whose program is the string `paseo`, a path ending in `/paseo`, or a variable named `paseo` or `PASEO` (`["paseo", "ls"]`, `["paseo", "-o", "json", "ls"]`, `execFile("paseo", ["ls"])`, `command_json(PASEO, "ls")`), but not when the command is a quoted key (`"runtime": "paseo", "status": "ok"`); or a function named `paseo` called with an argument list (`paseo(["project", "ls"])`); and the TypeScript handles that run it, `PaseoCommand`, `paseoCli` and `paseoRuns` |
+| the Paseo CLI | a run of `paseo` with one of the top-level commands of the pinned 0.20.3, the same as 0.15.0's (`agent`, `archive`, `attach`, `clone`, `daemon`, `delete`, `heartbeat`, `hooks`, `host`, `hub`, `import`, `inspect`, `logs`, `ls`, `onboard`, `pair`, `permit`, `plugin`, `project`, `provider`, `reload`, `restart`, `run`, `schedule`, `script`, `send`, `speech`, `start`, `status`, `stop`, `terminal`, `usage`, `wait`, `workspace`, `worktree`): after any root options before the command (`--json`, `-o json`, `--host=h`; an option's value never starts with a dash): on a command line, its words separated by blanks or a shell's escaped line break but never a bare newline (`backend: paseo` then `status: ok` on the next line is no run), also through a shell variable named `paseo` or `PASEO` (`paseo -o json ls`, `"$paseo" ls`, `"${PASEO}" schedule ls`, `"${paseo}" \` then `schedule ls`); or as an argument list whose program is the string `paseo`, a path ending in `/paseo`, or a variable named `paseo` or `PASEO` (`["paseo", "ls"]`, `["paseo", "-o", "json", "ls"]`, `execFile("paseo", ["ls"])`, `command_json(PASEO, "ls")`), but not when the command is a quoted key (`"runtime": "paseo", "status": "ok"`); or a function named `paseo` called with an argument list (`paseo(["project", "ls"])`); and the TypeScript handles that run it, `PaseoCommand`, `paseoCli` and `paseoRuns` |
 | Paseo's paths | `.paseo`, and `paseoWorktrees`, the name the work inspection once gave its worktree root |
 | Paseo's environment | `PASEO_` followed by a letter, also inside a longer name such as `FACTORY_PASEO_BIN` |
 | Paseo's port | `6767` |

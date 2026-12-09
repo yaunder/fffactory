@@ -177,14 +177,16 @@ agents` keeps the same budget, so a dispatch tick never hangs on Paseo.
 The activity document carries each agent's ID, state and whether dispatch
 launched it, and no Paseo status, field or label
 ([host protocol §The activity document](host-protocol.md#the-activity-document)).
-Nothing archives agents: a finished agent stays listed, and dispatch's
-duplicate check relies on that. Tested in `tests/host/paseo-backend.test.ts` (each
-status, a `running` agent with and without a pending permission, only
-`running` agents inspected, an unknown status, a failed or unreadable list or
-inspection, the dispatched flag, the budget, as `factory` from root and as
-itself), `tests/host/control-plane.test.ts` (the endpoint's privilege rules and
-budget, over a fake backend) and `tests/domain/control-plane.test.ts` (the
-document round-trips; every malformed agent rejected).
+Nothing archives the agents dispatch launches: a finished one stays listed, and
+dispatch's duplicate check relies on that (Paseo archives only a schedule run's
+own agent, [dispatch trigger](dispatch-trigger.md)). Tested in
+`tests/host/paseo-backend.test.ts` (each status, a `running` agent with and
+without a pending permission, only `running` agents inspected, an unknown
+status, a failed or unreadable list or inspection, the dispatched flag, the
+budget, as `factory` from root and as itself),
+`tests/host/control-plane.test.ts` (the endpoint's privilege rules and budget,
+over a fake backend) and `tests/domain/control-plane.test.ts` (the document
+round-trips; every malformed agent rejected).
 
 ### The busy rule
 
@@ -355,35 +357,65 @@ of dispatch scheduling.
 
 ## The Paseo pin
 
-`assets/steps/control-plane/versions.env` pins `@getpaseo/cli` 0.15.0 with its
-npm registry integrity value. Setup downloads the package with `npm pack` as
-`factory`, refuses one whose integrity differs from the pin, installs it into
-`factory`'s npm prefix, and fails unless `paseo --version` then prints exactly
-the pinned version; a worker already reporting the pin is left alone. An
-existing worker reaches a new pin only through a release that carries it,
-applied by `fffactory upgrade` or `apply`: the release plans `paseo-package` and
-`service-definition`, both maintenance, so the
-[pre-activation deferral](#pre-activation-deferral) holds the rollout while
+`assets/steps/control-plane/versions.env` pins `@getpaseo/cli` 0.20.3 with its
+npm registry integrity value: the latest 0.20.x when pinned, published after the
+research on 0.20.2 and changing none of the contracts below ([Paseo 0.20.x
+§0.20.3](../research/paseo-0.20.x.md#0203-pinned-in-its-place)). Setup downloads
+the package with `npm pack` as `factory`, refuses one whose integrity differs
+from the pin, installs it into `factory`'s npm prefix, and fails unless
+`paseo --version` then prints exactly the pinned version; a worker already
+reporting the pin is left alone. An existing worker reaches a new pin only
+through a release that carries it, applied by `fffactory upgrade` or `apply`:
+the release plans `paseo-package` and `service-definition`, both maintenance, so
+the [pre-activation deferral](#pre-activation-deferral) holds the rollout while
 agents may be busy, and the restart that follows installation starts the new
 daemon.
 
 `versions.env` also names the oldest Node.js the pinned Paseo supports
-(`PASEO_NODE_MIN`, the package's `engines.node` floor, 22.16.0). Before it downloads
-anything, setup refuses a worker whose Node.js is older, naming the floor and
-the version it found; npm itself only warns. The Node.js checked is the one `paseo`
-runs under: the `node` its `/usr/bin/env` shebang finds on `factory`'s PATH, not
-the `/usr/bin/npm-22` setup installs with. Setup runs `node-floor.sh` as `factory`
-before it changes anything on the worker, so a refused worker keeps what it had, and
-fails when `versions.env` names no floor, as it does without the pin. Each part of
-the version is compared as a number, so 22.100.0 meets 22.16.0. Tested in
+(`PASEO_NODE_MIN`, the package's `engines.node` floor, 22.16.0: from 0.19 the
+daemon keeps state in `$PASEO_HOME/paseo.db` through `node:sqlite`, and fails on
+an older Node.js). Before it downloads anything, setup refuses a worker whose
+Node.js is older, naming the floor and the version it found; npm itself only
+warns. The Node.js checked is the one `paseo` runs under: the `node` its
+`/usr/bin/env` shebang finds on `factory`'s PATH, not the `/usr/bin/npm-22`
+setup installs with. Setup runs `node-floor.sh` as `factory` before it changes
+anything on the worker, so a refused worker keeps what it had, and fails when
+`versions.env` names no floor, as it does without the pin. Each part of the
+version is compared as a number, so 22.100.0 meets 22.16.0. Tested in
 `assets/steps/control-plane/tests/test_node_floor.py` (the comparison and the
 refusal over stand-in Node.js versions) and `tests/assets/steps/steps.test.ts`
-(the floor in `versions.env`, setup requiring it, and the check's place in setup).
+(the floor in `versions.env`, setup requiring it, and the check's place in
+setup).
 
-fffactory relies on these Paseo contracts, held by 0.15.0
+From 0.19 Paseo gives every agent its own MCP tools (`daemon.tools.enabled`,
+default true; the release does not merge it) and refuses a Claude agent whose
+Claude Code is older than 2.1.326, the first version that takes MCP servers the
+way Paseo hands them over. Paseo reads the version from `claude --version`
+before each launch; an older one never starts, and the agent's turn fails with
+`Update Claude Code to 2.1.326 or later to use MCP servers with Paseo`. So the
+Claude Code pin ([host protocol §Agent pins](host-protocol.md#agent-pins),
+2.1.337) moves with this one, in the same release. A worker meets them in stage
+order, though: the workers stage's `harness` step installs the Claude Code pin
+before the control-plane stage installs Paseo, so between the two the old Paseo
+runs beside the new Claude Code, and stays so if the Paseo install fails or is
+refused. For 0.15.0 beside 2.1.337 that is checked only from 0.15.0's source,
+not run: its Claude Code version checks are all lower bounds (a 2.1.292 runtime
+floor and per-model minimums, 2.1.293 at most), and it gives agents its tools
+only when `daemon.mcp.injectIntoAgents` is set, which defaults to false
+([Paseo 0.20.x §0.20.3](../research/paseo-0.20.x.md#0203-pinned-in-its-place)).
+Turning the tools off instead (`daemon.tools.enabled: false`, unknown to a 0.15.0
+daemon, or the legacy `daemon.mcp.injectIntoAgents: false`, removed after
+2027-06-01) would leave agents without Paseo's tools
+([Paseo 0.20.x](../research/paseo-0.20.x.md#verdict)). Tested in
+`tests/assets/steps/steps.test.ts` (a Claude Code pin of at least 2.1.326 while
+the Paseo pin is 0.19 or later) and by `just paseo-check`, whose stand-in Claude
+reports the pinned Claude Code and must be launched.
+
+fffactory relies on these Paseo contracts, held by 0.20.3
 ([#46](https://github.com/yaunder/fffactory/issues/46), re-checked for 0.13.2 in
-[#97](https://github.com/yaunder/fffactory/issues/97) and for 0.15.0 in
-[Paseo 0.15.0](../research/paseo-0.15.0.md)):
+[#97](https://github.com/yaunder/fffactory/issues/97), for 0.15.0 in
+[Paseo 0.15.0](../research/paseo-0.15.0.md) and for 0.20.2 in
+[Paseo 0.20.x](../research/paseo-0.20.x.md), which also diffs 0.20.3):
 
 - The service runs `paseo daemon run --home /home/factory/.paseo`. With a
   bcrypt hash in `config.json`'s `daemon.auth.password` (and no
@@ -402,14 +434,22 @@ fffactory relies on these Paseo contracts, held by 0.15.0
   a wrong one or none is refused, neither a daemon process nor an agent it
   launches has `PASEO_PASSWORD`, and the unit's `ExecStartPre` refuses the
   config merged without a hash
-  ([#71](https://github.com/yaunder/fffactory/issues/71)).
+  ([#71](https://github.com/yaunder/fffactory/issues/71)). From 0.20 one
+  limiter delays every client's password attempts after three failures, from
+  500 ms doubling to 5 s, so repeated wrong passwords slow the right one that
+  follows. From 0.19 a Paseo client cannot read the daemon's own files in its
+  home (`local-credential`, its keypair) through the daemon; the CLI still reads
+  `local-credential` from disk, and `paseo-auth.sh` never needs it.
 - `GET /api/health` answers `200` without a password, and the `Host` rule
   of [§Release-owned installation](#release-owned-installation) is unchanged.
 - `paseo ls --global --json` (the same command as `paseo agent ls`) prints a
   JSON array of the agents that are not archived, whatever their status: one object per
   agent, with its `id` and `status`, one of `initializing`, `running`,
-  `idle`, `error` or `closed`, but neither its labels nor its pending
-  permissions. A permission wait is not a status: the agent stays `running`. From
+  `idle`, `error` or `closed`, but not its pending permissions. From 0.20 a row
+  also carries the agent's `labels` (every label, Paseo's own `paseo.*` ones
+  too), its timestamps, `archivedAt`, `background` and `workspaceId`; the
+  adapter reads only `id` and `status`, and asks for runs by label rather than
+  read a row's labels. A permission wait is not a status: the agent stays `running`. From
   0.12 the CLI reads the daemon's list page by page, so the array holds every
   such agent, past the daemon's 200-row page. Also from 0.12, an agent or
   `paseo workspace create --background` can create a *background workspace*,
@@ -426,8 +466,18 @@ fffactory relies on these Paseo contracts, held by 0.15.0
 - `paseo run --no-wait --json` launches an agent, prints its `agentId` on
   standard output and returns without waiting for its turn; `--label key=value`
   labels it, and `paseo ls --label key=value` keeps only the agents carrying
-  every label given. `run --background` is a deprecated alias of `--no-wait`
-  from 0.12, warns on standard error and is removed after 2027-04-01
+  every label given. From 0.20 `ls --label` refuses a label without a key or
+  `=` (`INVALID_LABEL`), where 0.15.0 listed every agent; fffactory's labels
+  are always `key=value`. Paseo reserves label keys starting `paseo.` for itself,
+  but checks only agents' calls to its MCP tools, never the CLI; fffactory's are
+  `factory-*`. From 0.20 each `run` without `--workspace` creates a workspace
+  and says so on standard error; standard output is unchanged. A 0.20 `run`
+  whose environment holds `PASEO_AGENT_ID` makes the new agent that agent's child
+  (Paseo labels it `paseo.parent-agent-id`), and idle cleanup closes a parent and
+  its children together, so the launch drops it and `PASEO_WORKSPACE_ID`.
+  `run --background` is a deprecated alias of `--no-wait`
+  from 0.12 and warns on standard error; 0.15.0's source dated its removal after
+  2027-04-01, which 0.20's minified CLI no longer shows
   ([execution backend §Start](execution-backend.md#start)).
 - `paseo project ls --json` prints a JSON array of the projects, one object per
   project with its `projectId`, `name`, `kind` (`git` for a Git checkout) and
@@ -443,20 +493,29 @@ fffactory relies on these Paseo contracts, held by 0.15.0
   temporary Git checkout. `ls` also omits archived projects, read from
   `@getpaseo/server`'s source and not proved: the pinned CLI cannot archive a
   project (`project` has only `create`, `ls`, `rename` and `delete`).
-- `paseo daemon reload` reloads the configuration without restarting.
+- `paseo daemon reload` reloads the configuration without restarting. From 0.20
+  it prints the settings it applied and also applies `daemon.listen` and
+  `daemon.auth.password` live, dropping sessions authenticated by an old password;
+  fffactory reads only its exit.
 - From 0.13 the daemon rewrites a stored `running` or `initializing` agent to
   `closed` at startup, before any client connects: a restart never resumes a
   turn, so an agent a crash, a kill or a restart interrupted no longer reads
   `running`. 0.15 resumes such agents at startup only with
   `agents.resumeOnStartup` true in `config.json`; it defaults to false, and the
   release never sets it.
-- 0.15.0 needs no migration of Paseo's persisted state from 0.13.2: a 0.13.2
-  home's `config.json`, agents, workspaces and schedules load unchanged. It
-  needs the same Node.js 22 runtime. A worker cannot always return to an
-  earlier pin: a `config.json` holding `agents.idleRuntimeCleanup`,
-  `agents.resumeOnStartup` or `daemon.usage`, which only a Paseo client's
-  settings write and the release never merges, stops a pre-0.14 daemon from
-  starting.
+- 0.20.3 needs no migration of Paseo's persisted state from 0.15.0: agent
+  records gain only optional fields, `projects.json`, `workspaces.json` and the
+  schedules keep their paths, and the merged config loads unchanged, its `agents`
+  and `daemon` objects still strict, with no new required key. It adds
+  `paseo.db` (timelines and the message queue), which starts empty and imports
+  nothing, and needs Node.js 22.16.0 (above). Read from source, not proved on a
+  real 0.15.0 home; upgrading the acceptance factory proves it. A worker can
+  return to 0.15.0, which never reads `paseo.db`, losing only those timelines,
+  while `config.json` holds no `daemon.tools`, which a 0.15.0 daemon refuses and
+  the release never merges. Before 0.14 it cannot always return: a `config.json` holding
+  `agents.idleRuntimeCleanup`, `agents.resumeOnStartup` or `daemon.usage`, which
+  only a Paseo client's settings write and the release never merges, stops a
+  pre-0.14 daemon from starting.
 
 At start, with dictation or voice mode on, the daemon downloads its local
 speech-to-text and text-to-speech models into `~/.paseo/models/local-speech`,
@@ -464,7 +523,7 @@ about 765 MB, that workers never use
 ([#73](https://github.com/yaunder/fffactory/issues/73)). `paseo-config.sh`
 therefore merges `features.dictation.enabled` and `features.voiceMode.enabled`
 as `false` ([§Release-owned installation](#release-owned-installation)), with
-which 0.15.0 requests no model and starts no download. Paseo's equivalent
+which 0.20.3 requests no model and starts no download. Paseo's equivalent
 environment variables (`PASEO_DICTATION_ENABLED`, `PASEO_VOICE_MODE_ENABLED`)
 are not used, so the setting lives in the release-owned config. Models a worker
 downloaded before are left where they are: nothing deletes them.
@@ -473,10 +532,11 @@ downloaded before are left where they are: nothing deletes them.
 pin that `paseo --version` prints it, that the daemon on the merged config
 starts no speech-model download, that an agent launched with
 `run --no-wait --label factory-dispatch=true` is listed by
-`ls --global --background --label factory-dispatch=true`, and that
-`ls --global --background --json` lists it with an ID the adapter accepts and
-one of the five statuses, and `agent inspect` with its `Id` and a
-`PendingPermissions` array.
+`ls --global --background --label factory-dispatch=true` with that label in its
+row, that `ls --global --background --json` lists it with an ID the adapter
+accepts and one of the five statuses, and `agent inspect` with its `Id` and a
+`PendingPermissions` array, and that Paseo launches it on the pinned Claude
+Code's version.
 
 ## Layer mapping
 

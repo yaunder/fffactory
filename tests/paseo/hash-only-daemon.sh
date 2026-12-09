@@ -3,8 +3,10 @@
 # bcrypt hash fffactory writes, that nothing it launches sees PASEO_PASSWORD, that it downloads
 # no speech model with the merged config, that it accepts the launch and list flags of the Paseo
 # adapter's startRun and runs, that it answers the agent list and inspection they read, and that
-# its project commands register a checkout once and refuse a missing directory
-# (docs/specs/control-plane.md §The Paseo pin, §Agent states):
+# its project commands register a checkout once and refuse a missing directory, and that it
+# launches an agent on the Claude Code pinned in assets/steps/versions.env, which 0.19+ refuses
+# when it is too old for the agent tools it gives every agent (docs/specs/control-plane.md
+# §The Paseo pin, §Agent states):
 #
 #   tests/paseo/hash-only-daemon.sh            # just paseo-check
 #
@@ -15,8 +17,8 @@
 # ExecStartPre and ExecStart, their paths moved into a temporary home. It runs in a user, network
 # and PID namespace with only loopback, with an environment holding only what the unit sets, so
 # it never meets this machine's own Paseo, network or credentials, and the daemon and its agents
-# die with the namespace however the check ends. A stand-in `claude` on the daemon's PATH records
-# the environment an agent is launched with.
+# die with the namespace however the check ends. A stand-in `claude` on the daemon's PATH reports
+# the pinned Claude Code's version and records the environment an agent is launched with.
 #
 # Needs Linux with unprivileged user namespaces (unshare), Node.js 22 with npm, jq, curl,
 # python3, Bun, Git, and the network to download the package.
@@ -72,6 +74,8 @@ PYTHON
   curl -fsS -o /dev/null "http://127.0.0.1:${port}/api/health" || fail 'the daemon never became healthy'
   # shellcheck disable=SC1091
   source "${control_plane}/versions.env"
+  # shellcheck disable=SC1091
+  source "${root}/assets/steps/versions.env"
   [[ $("${bin}/paseo" --version) == "${PASEO_VERSION}" ]] || fail "paseo --version is not ${PASEO_VERSION}"
   pass "Paseo ${PASEO_VERSION} is healthy"
 
@@ -181,6 +185,10 @@ ${projects}"
   [[ $(jq -r '[.[].id] | join(" ")' <<<"${out}") == "${agent_id}" ]] ||
     fail "the adapter's labelled agent list does not show exactly the launched agent: ${out}"
   pass "an agent launched with --no-wait is listed with ls --global --background"
+  # 0.20 prints each agent's labels in its row (0.15.0 printed none).
+  jq -e '.[0].labels["factory-dispatch"] == "true"' <<<"${out}" >/dev/null ||
+    fail "the labelled agent list does not print the agent's labels: ${out}"
+  pass "ls prints each agent's labels"
   # What the adapter's runs read (control-plane.md §Agent states): each listed agent's
   # id, a token its AGENT_ID rule accepts, and status, and an inspected agent's pending permissions.
   out="$(as_factory aws-right ls --global --background --json 2>&1)" ||
@@ -200,8 +208,12 @@ ${projects}"
     [[ -n ${launched} ]] && break
     sleep 0.5
   done
-  [[ -n ${launched} ]] || fail 'no agent was launched'
-  if grep -q '^PASEO_PASSWORD=' "${work}"/claude-env.*; then
+  [[ -n ${launched} ]] ||
+    fail "no agent was launched: does Paseo ${PASEO_VERSION} accept the pinned Claude Code? $(
+      grep -ho 'Update Claude Code to [^"]*' "${work}/daemon.log" "${paseo_home}"/*.log 2>/dev/null | head -n 1
+    )"
+  pass "Paseo ${PASEO_VERSION} launches an agent on the pinned Claude Code ${CLAUDE_CODE_VERSION}"
+  if grep -q '^PASEO_PASSWORD=' "${work}"/claude-env.* "${work}"/claude-version-env.* 2>/dev/null; then
     fail "an agent's environment has PASEO_PASSWORD"
   fi
   pass "an agent's environment has no PASEO_PASSWORD"
@@ -244,11 +256,20 @@ npm_private=(env HOME="${work}/npm-home" npm_config_cache="${work}/npm-cache" np
   --no-fund "${work}/$(jq -er '.[0].filename' "${work}/pack.json")" >/dev/null 2>&1 ||
   fail 'the Paseo install failed'
 ln -s "${work}/prefix/bin/paseo" "${work}/home/.local/bin/paseo"
-# The provider stand-in: it records its environment and exits.
+# The provider stand-in: it records its environment and exits. Paseo asks its version first and
+# launches it only when that version passes Paseo's gate for the agent tools it gives every agent
+# (0.19+), so the stand-in reports the Claude Code the release pins, and the version probe's
+# environment is kept apart from the launch's: an agent launched proves the two pins agree.
+# shellcheck disable=SC1091
+source "${root}/assets/steps/versions.env"
 cat >"${work}/home/.local/bin/claude" <<STANDIN
 #!/bin/sh
+if [ "\$1" = --version ]; then
+  env >"${work}/claude-version-env.\$\$"
+  echo '${CLAUDE_CODE_VERSION} (Claude Code)'
+  exit 0
+fi
 env >"${work}/claude-env.\$\$"
-[ "\$1" = --version ] && echo '2.1.302 (Claude Code)'
 exit 0
 STANDIN
 chmod 0755 "${work}/home/.local/bin/claude"

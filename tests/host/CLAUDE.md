@@ -85,7 +85,7 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   `dispatch-schedule.sh` prints it, read into the trigger's inspection.
 - `paseo-backend.test.ts` runs the Paseo adapter over a scripted runner: Paseo's own arguments
   after the auth wrapper, however it was run (from root by `runuser`, or as `factory`), answered
-  as Paseo 0.15.0 prints them (`project ls` and `project create`, the agent lists, a work's
+  as Paseo 0.20.3 prints them (`project ls` and `project create`, the agent lists, a work's
   labelled list and each agent's inspection, and `run`'s `agentId`), and setup and `systemctl`.
   It asserts each command, environment (the caller's as given, the launch's without
   `PASEO_AGENT_ID` and `PASEO_WORKSPACE_ID`), directory, budget and setup input; checks the hash

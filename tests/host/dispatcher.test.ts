@@ -1434,7 +1434,7 @@ describe("capacity (dispatch §Capacity)", () => {
   );
 
   /**
-   * The Paseo adapter's own list, as Paseo 0.15.0 prints it, read by the real backend: a row's
+   * The Paseo adapter's own list, as Paseo 0.20.3 prints it, read by the real backend: a row's
    * `dispatched` and `lane` stand for its labels.
    */
   async function paseoRows(rows: unknown) {
@@ -1471,9 +1471,20 @@ describe("capacity (dispatch §Capacity)", () => {
   test(
     "ignores fields the backend's agents carry that it does not know",
     async () => {
-      // The adapter's rows gain fields within a Paseo version; readers ignore them.
+      // The adapter's rows gain fields within a Paseo version, as 0.20 added these to 0.15.0's
+      // row; readers ignore them.
       await paseoRows([
-        { id: "busy", status: "running", dispatched: true, lane: "epic", title: "x" },
+        {
+          id: "busy",
+          status: "running",
+          dispatched: true,
+          lane: "epic",
+          createdAt: "2026-12-09T05:00:00.000Z",
+          archivedAt: null,
+          background: false,
+          labels: { "factory-dispatch": "true", "factory-lane": "epic" },
+          workspaceId: "wks_0f1e2d3c4b5a6978",
+        },
       ]);
       const summary = await (async () => {
         const tick = await viaPaseo();

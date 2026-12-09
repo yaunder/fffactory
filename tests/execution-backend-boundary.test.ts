@@ -17,7 +17,10 @@ interface Token {
   readonly pattern: RegExp;
 }
 
-/** The top-level commands of the pinned Paseo, 0.15.0, as its `createCli` registers them. */
+/**
+ * The top-level commands of the pinned Paseo, 0.20.3, as its `createCli` registers them: the
+ * same as 0.15.0's (docs/research/paseo-0.20.x.md).
+ */
 const COMMANDS = [
   "agent",
   "archive",
@@ -342,7 +345,7 @@ describe("the boundary's rules", () => {
     ["Paseo's environment", 'env.pop("PASEO_AGENT_ID", None)'],
     ["Paseo's port", "curl http://worker:6767/api/health"],
     ["Paseo's unit", '["/usr/bin/systemctl", "restart", "paseo.service"]'],
-    ["Paseo's package", "npm install --global @getpaseo/cli@0.15.0"],
+    ["Paseo's package", "npm install --global @getpaseo/cli@0.20.3"],
     ["Paseo's auth wrapper", '"steps/control-plane/paseo-auth.sh"'],
     ["Paseo's labels", 'const DISPATCHED = ["--label", "factory-dispatch=true"];'],
     ["Paseo's labels", 'const label = "factory-repository=" + work.repository;'],
@@ -413,7 +416,7 @@ describe("the boundary's rules", () => {
     expect(
       stale(FIXTURE, [
         file("src/host/paseo-backend.ts", "nothing of Paseo's"),
-        file("assets/steps/control-plane/setup-host.sh", "PASEO_VERSION=0.15.0"),
+        file("assets/steps/control-plane/setup-host.sh", "PASEO_VERSION=0.20.3"),
         file("src/domain/readiness.ts", "export const CLIENTS = 1;"),
       ]),
     ).toEqual([
@@ -423,7 +426,7 @@ describe("the boundary's rules", () => {
     expect(
       stale({ ...FIXTURE, allowList: [...FIXTURE.allowList, "src/domain/readiness.ts"] }, [
         file("src/host/paseo-backend.ts", "PaseoCommand"),
-        file("assets/steps/control-plane/setup-host.sh", "PASEO_VERSION=0.15.0"),
+        file("assets/steps/control-plane/setup-host.sh", "PASEO_VERSION=0.20.3"),
         file("src/domain/readiness.ts", "PASEO_CLIENTS; PASEO_HOME"),
       ]),
     ).toEqual(["quarantine: src/domain/readiness.ts no longer needs PASEO_CLIENTS"]);

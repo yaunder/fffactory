@@ -15,6 +15,7 @@
 ✓ Target version
    Chose: 0.20.2, the latest on npm as of 2026-12-08 (integrity sha512-KomWmO3E…/U5xA==).
    Rationale: the issue asks for the latest 0.20.x. If a newer 0.20.x ships before the work starts, the implementer re-reads npm and takes it.
+   Outcome: task 3 (#173) took 0.20.3 (published 2026-12-09) instead, after diffing it against 0.20.2 (docs/research/paseo-0.20.x.md §0.20.3).
 
 ✓ Gateway questions added to #169's list
    Chose: (a) answer surface: the exact CLI and daemon-API shapes of permit allow/deny and send, whether AskUserQuestion takes a structured answer (the chosen option) rather than `deny --message`, and whether a Bash approval can carry "allow always"; (b) who may answer: whether a non-agent client (through @getpaseo/client, or Paseo's own MCP list_pending_permissions and respond_to_permission) can list and answer any agent's prompts, and what 0.20's caller-lineage rules allow.
@@ -47,3 +48,11 @@
    Rationale: FFFlow treats a spec entry without a test as documentation. The gateway plan promotes the answers it relies on into specs, with tests.
    Rejected alternatives:
      - an "observed, not relied on" subsection in control-plane.md: a spec entry with no test behind it.
+
+✓ Claude Code pin
+   Chose: raise CLAUDE_CODE_VERSION to 2.1.337 (npm's latest, integrity sha512-JuH7xI6I…mQ4GCw==) in task 3, with the Paseo pin.
+   Rationale: Paseo 0.19+ turns agent MCP tools on by default (`daemon.tools.enabled`), which needs Claude Code ≥2.1.326; under the merged config every Claude agent on the 2.1.302 pin fails its first turn (found by task 1's probe). A steps test and `just paseo-check` now hold the two pins together.
+   Rejected alternatives:
+     - merging `daemon.mcp.injectIntoAgents: false`: the legacy key is removed after 2027-06-01, and it keeps agents without Paseo's tools.
+     - both: raising the pin alone suffices, and the merge would still drop the tools.
+     - deferring the pin: every Claude agent would fail under 0.20.

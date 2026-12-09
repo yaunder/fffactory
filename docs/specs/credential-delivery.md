@@ -15,7 +15,13 @@ all see the same login a human would have made. Decisions D1–D19 of
 characterized against gh 2.102.0 (not pinned: `packages.sh` installs whatever
 cli.github.com serves, and the recipe relies on its `auth status --json hosts`
 and `--active`) and the pinned Codex 0.163.0, Claude Code 2.1.302 and Paseo
-0.11.4. Paseo 0.13.2 and 0.15.0, pinned since, launch both providers the same way.
+0.11.4. Paseo 0.13.2, 0.15.0 and 0.20.3, pinned since, launch both providers the
+same way ([Paseo 0.20.x](../research/paseo-0.20.x.md#verdict)). Claude Code
+2.1.337, pinned with Paseo 0.20.3, passes `auth status` on a configured key helper
+without running it, reads the managed settings from the same file and honours
+their `cleanupPeriodDays` as 2.1.302 did: checked from its package, not yet with
+delivered credentials on a worker
+([Paseo 0.20.x §0.20.3](../research/paseo-0.20.x.md#0203-pinned-in-its-place)).
 
 Logging in by hand keeps working. An account is delivered to a host when
 factory.json references its credential and the host does not list it in
