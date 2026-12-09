@@ -19,3 +19,10 @@ When ready to execute this phase:
   /plan-chat
 
 The handoff skill will read this file as its starting point. Direction-level decisions: docs/roadmap/factory-foreman/direction/decisions.md
+
+## Captured tasks
+Epic: #186 — Foreman phase 3 — lane slots per worker
+- #187 — T1 — hosts[].lanes in factory.json schema 2
+- #188 — T2 — The v1→v2 migration writes one slot per lane
+- #189 — T3 — The dispatch projection carries the foreman's host's lanes; the plan shows them
+- #190 — T4 — The dispatcher dispatches by the configured slots
