@@ -23,11 +23,13 @@ factory_command() {
 source /etc/os-release
 [[ ${ID:-} == amzn && ${VERSION_ID:-} == 2023 ]] || fail 'requires Amazon Linux 2023'
 id "${factory_user}" >/dev/null 2>&1 || fail 'factory account is missing'
-[[ -r ${script_dir}/versions.env && -r ${script_dir}/paseo.service ]] || fail 'release inputs are missing'
+[[ -x ${script_dir}/node-floor.sh && -r ${script_dir}/versions.env && -r ${script_dir}/paseo.service ]] ||
+  fail 'release inputs are missing'
 # shellcheck disable=SC1091
 source "${script_dir}/versions.env"
 : "${PASEO_VERSION:?PASEO_VERSION is required}"
 : "${PASEO_INTEGRITY:?PASEO_INTEGRITY is required}"
+: "${PASEO_NODE_MIN:?PASEO_NODE_MIN is required}"
 
 # Standard input: the Paseo password's secret reference, then the bcrypt hash fffactory made of
 # the password it read by that reference; both lines empty for a host that declares none.
@@ -40,6 +42,11 @@ if [[ -n ${paseo_secret_arn} ]]; then
 else
   [[ -z ${paseo_password_hash} ]] || fail 'a Paseo password hash came without its secret reference'
 fi
+
+# paseo's `/usr/bin/env` shebang runs under the node on factory's PATH, not /usr/bin/npm-22's, so
+# check that one before changing anything: before skipping at the pin or downloading.
+# node-floor.sh names both versions.
+factory_command "${script_dir}/node-floor.sh" "${PASEO_NODE_MIN}" || exit 1
 
 install -d -o "${factory_user}" -g "${factory_user}" -m 0700 "${paseo_home}"
 install -d -o "${factory_user}" -g "${factory_user}" -m 0700 "$(dirname "${secret_reference}")"

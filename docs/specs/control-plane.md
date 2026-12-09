@@ -367,6 +367,19 @@ applied by `fffactory upgrade` or `apply`: the release plans `paseo-package` and
 agents may be busy, and the restart that follows installation starts the new
 daemon.
 
+`versions.env` also names the oldest Node.js the pinned Paseo supports
+(`PASEO_NODE_MIN`, the package's `engines.node` floor, 22.16.0). Before it downloads
+anything, setup refuses a worker whose Node.js is older, naming the floor and
+the version it found; npm itself only warns. The Node.js checked is the one `paseo`
+runs under: the `node` its `/usr/bin/env` shebang finds on `factory`'s PATH, not
+the `/usr/bin/npm-22` setup installs with. Setup runs `node-floor.sh` as `factory`
+before it changes anything on the worker, so a refused worker keeps what it had, and
+fails when `versions.env` names no floor, as it does without the pin. Each part of
+the version is compared as a number, so 22.100.0 meets 22.16.0. Tested in
+`assets/steps/control-plane/tests/test_node_floor.py` (the comparison and the
+refusal over stand-in Node.js versions) and `tests/assets/steps/steps.test.ts`
+(the floor in `versions.env`, setup requiring it, and the check's place in setup).
+
 fffactory relies on these Paseo contracts, held by 0.15.0
 ([#46](https://github.com/yaunder/fffactory/issues/46), re-checked for 0.13.2 in
 [#97](https://github.com/yaunder/fffactory/issues/97) and for 0.15.0 in

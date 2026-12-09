@@ -14,8 +14,9 @@
   stage to the steps, for SSM. The Paseo programs in `control-plane/` it checks parse, are
   executable and name no v1 paths or markers, that `setup-host.sh` hands the worker's
   addresses and the password hash (never as an argument) to `paseo-config.sh`, whose own
-  Python tests sit beside it, and that `paseo.service` starts the daemon directly, never with
-  `PASEO_PASSWORD`, and only with a stored password.
+  Python tests sit beside it, that `versions.env` names the Node.js floor and setup requires it
+  and runs `node-floor.sh` before it changes anything, and that `paseo.service` starts the
+  daemon directly, never with `PASEO_PASSWORD`, and only with a stored password.
 - `bootstrap/` renders the worker user data with `support/templatefile.ts`, the subset of
   Terraform's `templatefile` it uses, through `support/user-data.ts`.
   `base-generation.test.ts` records the bootstrap's digest for each base generation, so a

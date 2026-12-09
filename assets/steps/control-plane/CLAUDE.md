@@ -12,12 +12,17 @@ reconciler (`src/host/paseo-trigger.ts`, `assets/steps/dispatch/dispatch-schedul
 name `paseo-auth.sh`; #93's quarantined operator text naming `paseo.service` aside.
 Spec: [docs/specs/control-plane.md](../../../docs/specs/control-plane.md).
 
-- `setup-host.sh` installs the pinned Paseo package, resolves the worker's
-  Tailscale IPv4 address, MagicDNS name and short hostname, has `paseo-config.sh`
-  merge the factory-owned daemon settings, and installs/enables `paseo.service`;
+- `setup-host.sh` refuses a Node.js below the pin's floor, installs the pinned Paseo
+  package, resolves the worker's Tailscale IPv4 address, MagicDNS name and short hostname,
+  has `paseo-config.sh` merge the factory-owned daemon settings, and installs/enables `paseo.service`;
   it never starts or restarts the daemon. `paseo.service`
-  is the daemon's systemd unit; `versions.env` pins the Paseo package and its
-  registry integrity value.
+  is the daemon's systemd unit; `versions.env` pins the Paseo package, its
+  registry integrity value and its `engines.node` floor (`PASEO_NODE_MIN`); move the
+  floor with the pin.
+- `node-floor.sh FLOOR` refuses, naming both versions, a `node` on PATH older than FLOOR,
+  comparing major, minor and patch as numbers. Setup runs it as `factory` on `factory`'s
+  PATH, where `paseo`'s `/usr/bin/env` shebang finds its Node.js (not `/usr/bin/npm-22`),
+  before it changes anything. Like `paseo-config.sh`, it needs no root and no worker.
 - `paseo-config.sh` merges the listen address, the disabled relay,
   `daemon.hostnames`, dictation and voice mode switched off (so the daemon downloads no
   speech model) and, when given one, the password's bcrypt hash
@@ -44,13 +49,14 @@ Spec: [docs/specs/control-plane.md](../../../docs/specs/control-plane.md).
   per-host secret map.
 - These are not `INSTALL_STEPS`: `tests/assets/steps/steps.test.ts` lists only
   the top-level `assets/steps/*.sh`, so this subdirectory is excluded.
-- `tests/test_paseo_auth.py` and `tests/test_paseo_config.py` are Python tests of
-  the auth wrapper and the config merge, run in CI
+- `tests/test_paseo_auth.py`, `tests/test_paseo_config.py` and `tests/test_node_floor.py`
+  are Python tests of the auth wrapper, the config merge and the Node.js floor, run in CI
   (`.github/workflows/repository-checks.yml`), never by `bun test` or `just check-all`.
   Run them from here with `python3 tests/<test>.py`, and keep them green; each
   resolves its script one directory up. `setup-host.sh` itself needs root and
   Amazon Linux 2023, so nothing runs it: `tests/assets/steps/steps.test.ts`
-  checks statically that it hands its addresses and the hash to `paseo-config.sh`, and the
+  checks statically that it hands its addresses and the hash to `paseo-config.sh`, that it
+  requires `PASEO_NODE_MIN` and runs `node-floor.sh` before it changes anything, and the
   unit's commands.
 - A step is ported to TypeScript only when it is changed for another reason (D3).
   Until then, change a program and its test together.

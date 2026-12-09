@@ -13,7 +13,12 @@ const ROOT = join(import.meta.dir, "../../..");
 const STEPS = join(ROOT, "assets/steps");
 const SCRIPTS = (await readdir(STEPS)).filter((name) => name.endsWith(".sh")).sort();
 const CONTROL_PLANE = join(STEPS, "control-plane");
-const CONTROL_PLANE_SCRIPTS = ["paseo-auth.sh", "paseo-config.sh", "setup-host.sh"];
+const CONTROL_PLANE_SCRIPTS = [
+  "node-floor.sh",
+  "paseo-auth.sh",
+  "paseo-config.sh",
+  "setup-host.sh",
+];
 const DISPATCH_RUNTIME = [
   "src/host/dispatcher.ts",
   "assets/steps/dispatch/dispatch-schedule.sh",
@@ -193,6 +198,38 @@ describe("the release-owned Paseo programs", () => {
     expect(setup).not.toContain("/usr/local/libexec/paseo-auth");
     expect(setup).not.toMatch(/systemctl (start|restart)/);
     expect(setup).not.toContain("factory-dispatch");
+  });
+
+  /**
+   * `tests/test_node_floor.py` runs the floor check itself over stand-in Node.js versions; this
+   * checks that `versions.env` names the floor, that setup requires it like the pin, and that
+   * setup runs the check on the `node` `paseo` runs under before it can skip or download.
+   */
+  test("versions.env names the pinned Paseo's Node.js floor, and setup requires it", async () => {
+    const versions = await readFile(join(CONTROL_PLANE, "versions.env"), "utf8");
+    expect(versions).toMatch(/^PASEO_NODE_MIN=22\.16\.0$/m);
+    expect(versions).toMatch(/engines\.node/);
+    const setup = await readFile(join(CONTROL_PLANE, "setup-host.sh"), "utf8");
+    const position = (pattern: RegExp) => setup.search(pattern);
+    const required = position(/\n: "\$\{PASEO_NODE_MIN:\?[^}\n]+\}"\n/);
+    expect(required).toBeGreaterThan(position(/\nsource "\$\{script_dir\}\/versions\.env"\n/));
+    expect(required).toBeGreaterThan(-1);
+    expect(setup).toMatch(/\[\[ -x \$\{script_dir\}\/node-floor\.sh &&/);
+  });
+
+  test("setup refuses a Node.js below the floor before it changes anything, skips or downloads", async () => {
+    const setup = await readFile(join(CONTROL_PLANE, "setup-host.sh"), "utf8");
+    const position = (pattern: RegExp) => setup.search(pattern);
+    // As factory, on factory's PATH, where paseo's `/usr/bin/env` shebang finds its node.
+    const floor = position(
+      /\nfactory_command "\$\{script_dir\}\/node-floor\.sh" "\$\{PASEO_NODE_MIN\}" \|\| exit 1\n/,
+    );
+    expect(floor).toBeGreaterThan(position(/\n: "\$\{PASEO_NODE_MIN:\?/));
+    expect(floor).toBeGreaterThan(-1);
+    expect(position(/\ninstall -d /)).toBeGreaterThan(floor);
+    expect(position(/installed="\$\(factory_command paseo --version/)).toBeGreaterThan(floor);
+    expect(position(/npm-22 pack/)).toBeGreaterThan(floor);
+    expect(setup.match(/node-floor\.sh" /g)).toHaveLength(1);
   });
 
   /**
