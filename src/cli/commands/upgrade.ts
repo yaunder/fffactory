@@ -1,17 +1,14 @@
 import { parseArgs } from "node:util";
-import { type Upgrade, upgradeFactory } from "../../application/upgrade";
-import {
-  assessUpgrade,
-  schemaVersionChange,
-  type UpgradeAssessment,
-} from "../../domain/release-compatibility";
+import { type Upgrade, upgradeFactory, upgradeSource } from "../../application/upgrade";
+import { ambiguousDispatch } from "../../domain/instance-migration";
+import { assessUpgrade } from "../../domain/release-compatibility";
 import type { CliContext, Command } from "../context";
 import { sha256Text } from "../../infrastructure/release-tarball";
 import { applyingProgress, operatorApproval, reportApply } from "./apply";
 import type { Selection } from "../presentation/command-line";
 import { d11Report } from "../presentation/plan";
 import { basisOf, printReport } from "./planning";
-import { printIssues, selectInstance, validatedInstance } from "./selected-instance";
+import { type LoadedInstance, printIssues, selectInstance } from "./selected-instance";
 
 const USAGE = [
   "Usage: fffactory upgrade [--instance PATH] [--profile NAME]",
@@ -30,12 +27,20 @@ const USAGE = [
   "this release even when applying fails, is interrupted or skips a worker, and",
   "`fffactory apply` with this release converges what remains.",
   "",
+  "A factory.json of schema version 1 is migrated to schema version 2 with the pin,",
+  "shown in the same plan and approved with it: the host whose hosts[].dispatch is",
+  "enabled, or the one host declaring it, becomes the foreman, and several hosts",
+  "declaring dispatch are refused, naming them. Once approved, its schema-1 text is",
+  "kept beside it, its path followed by .schema-1.bak, never replacing other text",
+  "there, before the schema-2 document is written.",
+  "",
   "Refused, naming what is missing, until milestone M3 brings schema and base",
   "migrations: when this release reads and writes another factory.json schema",
-  "version, or needs a newer base generation than the pinned release's workers",
-  "have. A factory.json that pins this release has nothing to upgrade, and one that",
-  "pins a later release is never moved back. Like every command that plans or",
-  "changes AWS, it first checks that the credentials belong to the factory's account.",
+  "version than 2, one it does not migrate, or needs a newer base generation than",
+  "the pinned release's workers have. A factory.json that pins this release has",
+  "nothing to upgrade, and one that pins a later release is never moved back. Like",
+  "every command that plans or changes AWS, it first checks that the credentials",
+  "belong to the factory's account.",
   "",
   "Exits as apply does: 0 once every worker is installed and verified, or stopped",
   "(a stopped worker gets the release once started and `fffactory apply` runs), 2",
@@ -48,10 +53,23 @@ const QUESTION = 'Move the pin and apply this plan? Only "yes" does: ';
 
 /** Says why the pin does not move, and returns the exit code. */
 function reportNoUpgrade(
-  assessment: Exclude<UpgradeAssessment, { readonly kind: "upgrade" }>,
+  assessment: Exclude<Upgrade, { readonly kind: "upgrade" }>,
   context: CliContext,
 ): number {
   switch (assessment.kind) {
+    case "invalid":
+      printIssues("Invalid factory.json:", assessment.issues, context);
+      return 1;
+    case "ambiguous_dispatch":
+      context.err(`Refusing to upgrade: ${ambiguousDispatch(assessment.hosts)}`);
+      return 1;
+    case "backup_differs":
+      context.err(
+        `Refusing to upgrade: the schema-1 backup, ${assessment.backup}, already holds other ` +
+          "text than factory.json, and an upgrade never replaces it: move it aside, then " +
+          "upgrade again.",
+      );
+      return 1;
     case "current":
       context.out(
         `factory.json already pins this release, ${context.release}: there is nothing to ` +
@@ -110,14 +128,12 @@ async function upgrade(args: readonly string[], context: CliContext): Promise<nu
   }
   const selected = await selectInstance(values.instance, context, "upgrade");
   if (!selected) return 1;
-  // Before validation, which a factory.json of another schema version would fail.
-  const schema = schemaVersionChange(
-    await context.store.read(selected.path),
-    context.compatibility,
-  );
-  if (schema !== undefined) return reportNoUpgrade(schema, context);
-  const loaded = await validatedInstance(selected.path, context);
-  if (!loaded) return 1;
+  // Its schema version before validation, which another version's document would fail; a
+  // schema-1 one is validated by its own rule and migrated.
+  const text = await context.store.read(selected.path);
+  const source = upgradeSource(text, context.compatibility);
+  if (source.kind !== "readable") return reportNoUpgrade(source, context);
+  const loaded: LoadedInstance = { path: selected.path, instance: source.instance, text };
   // Refusals that need no AWS come first: they plan and change nothing.
   const assessment = assessUpgrade(loaded.instance.release, context.release, context.compatibility);
   if (assessment.kind !== "upgrade") return reportNoUpgrade(assessment, context);

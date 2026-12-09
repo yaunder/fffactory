@@ -83,10 +83,14 @@ describe("fffactory validate", () => {
   test("fails when the instance cannot be read", async () => {
     const store: InstanceStore = {
       isFile: async () => true,
+      entryKind: async () => "file",
       read: async () => {
         throw new Error("EACCES: permission denied");
       },
       write: async () => {
+        throw new Error("validate must not write");
+      },
+      create: async () => {
         throw new Error("validate must not write");
       },
     };

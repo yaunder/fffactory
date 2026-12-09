@@ -83,6 +83,7 @@ import {
   stoppedStaleness,
   plannedDispatch,
 } from "../domain/plan";
+import type { SchemaMigration } from "../domain/instance-migration";
 import type { PinMove } from "../domain/release-compatibility";
 import { rolloutResult, skipped, type WorkerIdentity, type WorkerOutcome } from "../domain/rollout";
 import {
@@ -147,9 +148,11 @@ export interface FactoryApplyDependencies
 export interface PinUpdate {
   /** The pin move the plan's review shows first; only shown, never what writes the pin. */
   readonly move: PinMove;
+  /** A schema-1 factory.json's migration, shown beside the pin move; only shown, too. */
+  readonly migration?: SchemaMigration;
   /**
-   * Writes the new pin. False, writing nothing, when factory.json is no longer the text the
-   * plan was made from.
+   * Writes the new pin, and a migrated document's schema-1 backup first. False, writing
+   * nothing, when factory.json is no longer the text the plan was made from.
    */
   readonly write: () => Promise<boolean>;
 }
@@ -1429,6 +1432,7 @@ async function infrastructureStage(
     dispatch,
     stopped,
     pinMove: request.pinUpdate?.move,
+    migration: request.pinUpdate?.migration,
     archive: ready.archive,
   });
   return approveAndApply(deps, request, locked, tracking, review);

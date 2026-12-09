@@ -300,6 +300,44 @@ describe("the plan section (plan-apply §Plan)", () => {
     expect(reviewBlocks(shown, {})).toEqual([planSection(shown, {})]);
   });
 
+  test("an upgrade of a schema-1 factory.json shows its migration beside the pin move (plan-apply §The pin move and the plan)", () => {
+    const shown = review({
+      pinMove: pinMove("0.2.0", release("0.3.0")),
+      migration: {
+        foreman: "builder-1" as HostKey,
+        dropped: ["builder-2", "builder-3"] as HostKey[],
+        deduplicated: [
+          { host: "builder-1" as HostKey, repositories: ["product"] },
+          { host: "builder-2" as HostKey, repositories: ["app", "tools"] },
+        ],
+      },
+    });
+    expect(plain(planSection(shown, {})).slice(0, 9)).toEqual([
+      PLAN,
+      "  Factory     Test factory (fff-abcd1234)",
+      "  Account     123456789012 · eu-west-2",
+      "  Release     0.3.0",
+      "  Pin         factory.json's release pin moves from 0.2.0 to 0.3.0, written once you approve this plan, before anything is applied",
+      "  Schema      factory.json moves from schema version 1 to 2 with the pin, its schema-1 text kept first as /work/.fffactory/factory.json.schema-1.bak",
+      "  Foreman     placed on builder-1, from its hosts[].dispatch; dispatch settings dropped, none enabled, from builder-2, builder-3",
+      "  Placement   builder-1 places product once; builder-2 places app, tools once: schema version 2 refuses a repeated placement",
+      "",
+    ]);
+  });
+
+  test("a schema-1 factory.json with no host declaring dispatch migrates with no foreman", () => {
+    const shown = review({
+      pinMove: pinMove("0.2.0", release("0.3.0")),
+      migration: { dropped: [], deduplicated: [] },
+    });
+    expect(plain(planSection(shown, {})).slice(4, 8)).toEqual([
+      "  Pin       factory.json's release pin moves from 0.2.0 to 0.3.0, written once you approve this plan, before anything is applied",
+      "  Schema    factory.json moves from schema version 1 to 2 with the pin, its schema-1 text kept first as /work/.fffactory/factory.json.schema-1.bak",
+      "  Foreman   none: no host declares hosts[].dispatch",
+      "",
+    ]);
+  });
+
   test("never echoes a pin whose prerelease text could hold anything", () => {
     const lines = plain(
       planSection(review({ pinMove: pinMove("0.2.9-SECRETLIKE", release("0.3.0")) }), {}),
@@ -771,15 +809,15 @@ describe("D11 refusals (plan-apply §Refusals until lifecycle work lands (D11))"
     expect(lines.join("\n")).not.toContain("SECRETLIKE");
   });
 
-  test("an earlier schema version names schema migration", () => {
-    const change = schemaVersionChange(JSON.stringify({ schema_version: 1 }), {
+  test("an earlier schema version this release does not migrate names schema migration", () => {
+    const change = schemaVersionChange(JSON.stringify({ schema_version: 2 }), {
       ...COMPATIBLE,
-      schema_version: 2,
+      schema_version: 3,
     });
     if (change?.kind !== "d11") throw new Error("expected a D11 refusal");
     expect(shown(d11Report(change.refusal)).slice(0, 2)).toEqual([
       "✖ Refusing: this change needs schema migration, which fffactory does not have yet (D11; it arrives in milestone M3):",
-      "  factory.json has schema version 1, and this release reads and writes schema version 2",
+      "  factory.json has schema version 2, and this release reads and writes schema version 3",
     ]);
   });
 
@@ -825,9 +863,9 @@ describe("D11 refusals (plan-apply §Refusals until lifecycle work lands (D11))"
       base_generation: 2,
       base_generation_since: release("0.3.0"),
     });
-    const schema = schemaVersionChange(JSON.stringify({ schema_version: 1 }), {
+    const schema = schemaVersionChange(JSON.stringify({ schema_version: 2 }), {
       ...COMPATIBLE,
-      schema_version: 2,
+      schema_version: 3,
     });
     if (replacement === undefined || base.kind !== "d11" || schema?.kind !== "d11")
       throw new Error("expected D11 refusals");

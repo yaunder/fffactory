@@ -47,18 +47,27 @@ All decided under autopilot; evidence in each entry. Confidence noted.
 
 ✓ A repository a host places twice
    Chose: schema 2 refuses it (`places repository "KEY" twice`); the migration must not copy a
-     v1 host's duplicate placement into an invalid v2 document: it either deduplicates, keeping
-     first occurrences and showing the removal in the preview, or refuses naming the host.
-     Task 2 chooses between the two.
+     v1 host's duplicate placement into an invalid v2 document. Task 2 (#182) chose to
+     deduplicate: each repository a host places is kept once, first occurrences in their order,
+     and the upgrade's review shows it in a `Placement` row (`KEY places REPO once: schema
+     version 2 refuses a repeated placement`), approved with the pin move.
    Rationale: acts on the TODO whose trigger was this schema change; valid in v1, a duplicate is
      counted twice in the plan's Repositories and Dispatch rows and registered twice. Copying
      every other field unchanged would turn a valid v1 document into an invalid v2 one.
+     Deduplicating loses nothing: a repeat places the same checkout from the same inventory
+     entry, so the v2 document places exactly what the v1 one did, and the plan's counts become
+     the true ones; the operator still sees and approves the change. Refusing would send the
+     operator back to edit factory.json under the pinned release for a change the migration can
+     make without loss.
    Evidence: src/domain/instance.ts (`checkPlacement`, replacing the TODO "re-evaluate when
      factory.json's schema_version next changes"), schemas/factory.schema.json
-     (`hosts[].repositories` `uniqueItems`).
+     (`hosts[].repositories` `uniqueItems`), src/domain/instance-migration.ts (`placedOnce`,
+     `SchemaMigration.deduplicated`), src/cli/presentation/plan.ts (`migrationRows`).
    Rejected alternatives:
      - keep accepting duplicates in v2: defers the TODO past its own trigger.
-   Confidence: medium (operator-visible in the migration; task 2 settles its half)
+     - refuse the migration naming the host: friction with no safety gain, since the
+       deduplicated document means what the v1 one meant.
+   Confidence: medium (operator-visible in the migration's review)
 
 ✓ Backup
    Chose: keep the v1 text as `<factory.json>.schema-1.bak`, create-only, written after

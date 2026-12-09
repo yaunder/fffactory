@@ -57,15 +57,27 @@ describe("a schema-1 factory.json (instance-configuration §Schema version 1)", 
     expect(store.writes).toEqual([]);
   });
 
-  test("`upgrade` still refuses it as schema migration until it migrates (#182)", async () => {
-    const text = schemaOne();
+  test("`upgrade` alone reads it, by schema version 1's rule, to migrate it (plan-apply §Upgrade)", async () => {
+    // An ambiguous one, refused by the migration itself, before anything reaches AWS.
+    const instance = declaring("builder-1", "builder-2");
+    const enabled = { enabled: true, cron: "*/15 * * * *" };
+    const text = `${JSON.stringify(
+      {
+        ...instance,
+        schema_version: 1,
+        hosts: (instance.hosts ?? []).map((host) => ({ ...host, dispatch: enabled })),
+      },
+      null,
+      2,
+    )}\n`;
     const store = new MemoryInstanceStore({ [PATH]: text });
     const identity = fakeCallerIdentity();
     const { context, err } = harness(store, {}, { identity: identity.identity, prompt });
     expect(await run(["upgrade"], context)).toBe(1);
-    expect(err).toContain(
-      "  factory.json has schema version 1, and this release reads and writes schema version 2",
-    );
+    expect(err.join("\n")).not.toContain(ADVICE);
+    expect(err).toEqual([
+      expect.stringContaining("several hosts declare dispatch (builder-1, builder-2)"),
+    ]);
     expect(identity.requests).toEqual([]);
     expect(store.files[PATH]).toBe(text);
   });

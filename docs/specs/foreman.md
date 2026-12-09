@@ -59,6 +59,16 @@ against the same rule, so a schedule still active on a host that is not the
 foreman's does not match factory.json until apply removes it
 ([status §Readiness](status.md#readiness)).
 
+A factory.json of schema version 1 gets its foreman from `fffactory upgrade`,
+which migrates it: the foreman is placed on the host whose `hosts[].dispatch`
+is enabled, or, none enabled, on the one host declaring it, with that host's
+settings as they were, and no foreman when no host declares any; every other
+host's settings, none enabled, are dropped. Several hosts declaring dispatch are
+refused, naming them, before anything reaches AWS, since which is the foreman
+is not fffactory's to guess. The upgrade's review shows where the foreman is
+placed and whose settings are dropped
+([plan and apply §From schema version 1](plan-apply.md#from-schema-version-1)).
+
 `dispatchSettingsOf(instance, key)` in `src/domain/instance.ts` is the one
 statement of this rule: the foreman's dispatch settings for the foreman's host,
 none for every other. The plan (`plannedDispatch`), apply's dispatch stage and
@@ -71,6 +81,7 @@ none for every other. The plan (`plannedDispatch`), apply's dispatch stage and
 | `Foreman`, its validation and completeness, the declared-host check and `dispatchSettingsOf` | domain (pure) | `src/domain/instance.ts`, `schemas/factory.schema.json` |
 | Each worker's planned dispatch from placement | domain (pure) | `src/domain/plan.ts` (`plannedDispatch`) |
 | Apply's dispatch stage and `status` reading placement | application | `src/application/apply-factory.ts`, `src/application/status.ts` |
+| A schema-1 factory.json's foreman (`migrateToV2`) | domain (pure) | `src/domain/instance-migration.ts` |
 
 Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
 `hosts[].dispatch` unknown, completeness and `dispatchSettingsOf`),
@@ -79,7 +90,11 @@ Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
 (dispatch requested on the foreman's host alone),
 `tests/application/apply-factory-pipeline.test.ts` (the foreman's host
 activated, another host's schedule removed), `tests/application/status.test.ts`
-(a schedule left on another host does not match factory.json).
+(a schedule left on another host does not match factory.json),
+`tests/domain/instance-migration.test.ts` (each row of the migration's rule and
+its refusal), `tests/application/upgrade.test.ts` (the plan made from the
+migrated document requesting dispatch on the foreman's host alone).
 
-Introduced by [#181](https://github.com/yaunder/fffactory/issues/181)
+Introduced by [#181](https://github.com/yaunder/fffactory/issues/181), the
+migration's placement by [#182](https://github.com/yaunder/fffactory/issues/182)
 ([phase 2](../roadmap/factory-foreman/phases/phase-2.md)).

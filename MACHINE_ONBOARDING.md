@@ -774,7 +774,17 @@ upgrade` at a terminal. It shows the pin move with the factory's plan for the
 new release, and on `yes` writes the new pin and applies, exiting as apply
 does. Never edit `release` in factory.json yourself. Upgrades that need a
 schema or base migration are refused until milestone M3
-([plan and apply §Upgrade](docs/specs/plan-apply.md#upgrade)).
+([plan and apply §Upgrade](docs/specs/plan-apply.md#upgrade)), except the one
+from a factory.json of schema version 1, which `upgrade` migrates with the pin
+move ([plan and apply §From schema version 1](docs/specs/plan-apply.md#from-schema-version-1)):
+the review shows which host's `hosts[].dispatch` becomes the
+[foreman](docs/specs/foreman.md) and which settings are dropped, and once
+approved the schema-1 text is kept beside factory.json as
+`factory.json.schema-1.bak`. If several hosts declare `hosts[].dispatch`, the
+upgrade is refused naming them: with the pinned release, keep `dispatch` on the
+one host that should dispatch, then upgrade. If a
+`factory.json.schema-1.bak` holding other text is already there, move it aside
+first: the upgrade never replaces it.
 
 Installing the newer release replaced the pinned one in place. If `upgrade` is
 refused, reinstall the pinned release (install.sh with

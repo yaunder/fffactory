@@ -12,6 +12,7 @@ import {
   object,
   pattern,
   ROOT,
+  type Rule,
   text,
 } from "./validation";
 import { ENROLLMENTS, type EnrollmentId } from "./readiness";
@@ -26,7 +27,7 @@ export const SCHEMA_VERSION = 2;
  * The earlier schema version `fffactory upgrade` migrates from: every other command refuses a
  * document of it with this advice alone (`docs/specs/instance-configuration.md` §Schema version 1).
  */
-const MIGRATED_SCHEMA_VERSION = 1;
+export const MIGRATED_SCHEMA_VERSION = 1;
 const MIGRATION_ADVICE =
   `factory.json has schema version ${MIGRATED_SCHEMA_VERSION}; this release reads schema ` +
   `version ${SCHEMA_VERSION}: \`fffactory upgrade\` migrates it`;
@@ -190,19 +191,17 @@ const repositoryKey = pattern(
   "must be letters, digits, dots, underscores and hyphens, starting with a letter or digit",
 );
 
-const hostRule = object(
-  {
-    key: pattern(HOST_KEY, HOST_KEY_MESSAGE),
-    instance_type: pattern(/^[a-z0-9-]+\.[a-z0-9]+$/, "must be an EC2 instance type"),
-    root_volume_gib: integer(8, 16384),
-    paseo_password_secret: secretReference,
-    repositories: arrayOf(repositoryKey),
-    interactive_logins: arrayOf(text(isAccountId, `must be one of ${ACCOUNT_IDS.join(", ")}`)),
-  },
-  ["key"],
-);
+const HOST_FIELDS: Readonly<Record<string, Rule>> = {
+  key: pattern(HOST_KEY, HOST_KEY_MESSAGE),
+  instance_type: pattern(/^[a-z0-9-]+\.[a-z0-9]+$/, "must be an EC2 instance type"),
+  root_volume_gib: integer(8, 16384),
+  paseo_password_secret: secretReference,
+  repositories: arrayOf(repositoryKey),
+  interactive_logins: arrayOf(text(isAccountId, `must be one of ${ACCOUNT_IDS.join(", ")}`)),
+};
 
-const dispatchRule = object({
+/** The dispatch settings' rule: `foreman.dispatch`'s, and schema version 1's `hosts[].dispatch`. */
+export const dispatchRule = object({
   enabled: boolean,
   cron: nonEmptyText,
   timezone: nonEmptyText,
@@ -236,45 +235,70 @@ const repositoryRule = object(
   ["key", "remote", "path", "branch"],
 );
 
-const documentRule = object(
-  {
-    $schema: nonEmptyText,
-    schema_version: literal(SCHEMA_VERSION),
-    release: pattern(RELEASE, RELEASE_MESSAGE),
-    factory_id: pattern(FACTORY_ID, FACTORY_ID_MESSAGE),
-    name: nonEmptyText,
-    aws: object({
-      account_id: pattern(ACCOUNT_ID, "must be a 12-digit AWS account ID"),
-      region: pattern(REGION, "must be an AWS Region like us-east-1"),
-    }),
-    state_backend: object({
-      bucket: pattern(BUCKET, "must be an S3 bucket name"),
-    }),
-    log_archive: object({ enabled: boolean }, ["enabled"]),
-    network: object({
-      vpc_cidr: pattern(IPV4_CIDR, "must be an IPv4 CIDR block"),
-      public_subnet_cidr: pattern(IPV4_CIDR, "must be an IPv4 CIDR block"),
-      availability_zone: pattern(
-        /^[a-z]{2}(-[a-z]+)+-\d+[a-z]$/,
-        "must be an availability zone like us-east-1a",
+/**
+ * What tells one factory.json schema version's rule from another's: version 2's
+ * (`SCHEMA_VERSION_2`), and version 1's, which `fffactory upgrade` alone reads, to migrate it
+ * (`instance-migration.ts`). Every other rule is the same in both.
+ */
+export interface SchemaRule {
+  readonly version: number;
+  /** The fields a host holds beyond version 2's: version 1's `dispatch`. */
+  readonly hostFields: Readonly<Record<string, Rule>>;
+  /** Whether `foreman` is a field: version 2's alone. */
+  readonly foreman: boolean;
+  /** Whether a host places each repository at most once: version 2's alone. */
+  readonly placesOnce: boolean;
+}
+
+const SCHEMA_VERSION_2: SchemaRule = {
+  version: SCHEMA_VERSION,
+  hostFields: {},
+  foreman: true,
+  placesOnce: true,
+};
+
+function documentRuleOf(schema: SchemaRule): Rule {
+  const host = object({ ...HOST_FIELDS, ...schema.hostFields }, ["key"]);
+  return object(
+    {
+      $schema: nonEmptyText,
+      schema_version: literal(schema.version),
+      release: pattern(RELEASE, RELEASE_MESSAGE),
+      factory_id: pattern(FACTORY_ID, FACTORY_ID_MESSAGE),
+      name: nonEmptyText,
+      aws: object({
+        account_id: pattern(ACCOUNT_ID, "must be a 12-digit AWS account ID"),
+        region: pattern(REGION, "must be an AWS Region like us-east-1"),
+      }),
+      state_backend: object({
+        bucket: pattern(BUCKET, "must be an S3 bucket name"),
+      }),
+      log_archive: object({ enabled: boolean }, ["enabled"]),
+      network: object({
+        vpc_cidr: pattern(IPV4_CIDR, "must be an IPv4 CIDR block"),
+        public_subnet_cidr: pattern(IPV4_CIDR, "must be an IPv4 CIDR block"),
+        availability_zone: pattern(
+          /^[a-z]{2}(-[a-z]+)+-\d+[a-z]$/,
+          "must be an availability zone like us-east-1a",
+        ),
+      }),
+      tailscale: object({
+        tag: pattern(/^tag:[A-Za-z][A-Za-z0-9-]*$/, "must be a Tailscale tag like tag:factory"),
+        auth_key_secret: secretReference,
+        admin_client_secret: secretReference,
+      }),
+      credentials: object(
+        Object.fromEntries(
+          Object.values(CREDENTIAL_SECRET_FIELDS).map((field) => [field, secretReference]),
+        ),
       ),
-    }),
-    tailscale: object({
-      tag: pattern(/^tag:[A-Za-z][A-Za-z0-9-]*$/, "must be a Tailscale tag like tag:factory"),
-      auth_key_secret: secretReference,
-      admin_client_secret: secretReference,
-    }),
-    credentials: object(
-      Object.fromEntries(
-        Object.values(CREDENTIAL_SECRET_FIELDS).map((field) => [field, secretReference]),
-      ),
-    ),
-    repositories: arrayOf(repositoryRule),
-    hosts: arrayOf(hostRule),
-    foreman: foremanRule,
-  },
-  ["schema_version"],
-);
+      repositories: arrayOf(repositoryRule),
+      hosts: arrayOf(host),
+      ...(schema.foreman ? { foreman: foremanRule } : {}),
+    },
+    ["schema_version"],
+  );
+}
 
 interface KeyedEntry {
   readonly key: string;
@@ -312,7 +336,12 @@ function checkRepositories(document: Record<string, unknown>, issues: Issue[]): 
  * A host places declared repositories, each at most once: since schema version 2, as one placed
  * twice would be counted twice in the plan's Repositories and Dispatch rows and registered twice.
  */
-function checkPlacement(host: KeyedEntry, declared: Set<string>, issues: Issue[]): void {
+function checkPlacement(
+  host: KeyedEntry,
+  declared: Set<string>,
+  schema: SchemaRule,
+  issues: Issue[],
+): void {
   const placed = host.value.repositories;
   if (!Array.isArray(placed)) return;
   const listPath = fieldPath(host.itemPath, "repositories");
@@ -324,7 +353,7 @@ function checkPlacement(host: KeyedEntry, declared: Set<string>, issues: Issue[]
   for (const { key, path } of keys)
     if (!declared.has(key))
       issues.push({ path, message: `references undeclared repository "${key}"` });
-  duplicateKeys(keys, (key) => `places repository "${key}" twice`, issues);
+  if (schema.placesOnce) duplicateKeys(keys, (key) => `places repository "${key}" twice`, issues);
 }
 
 /** A host lists each account it keeps on interactive login at most once. */
@@ -340,15 +369,20 @@ function checkInteractiveLogins(host: Record<string, unknown>, hostPath: string,
   duplicateKeys(accounts, (account) => `duplicates account "${account}"`, issues);
 }
 
-function checkHosts(document: Record<string, unknown>, declared: Set<string>, issues: Issue[]) {
+function checkHosts(
+  document: Record<string, unknown>,
+  declared: Set<string>,
+  schema: SchemaRule,
+  issues: Issue[],
+) {
   const hosts = wellFormedEntries(document.hosts, "hosts", "key", isHostKey);
   duplicateKeys(hosts, (key) => `duplicates host key "${key}"`, issues);
-  for (const host of hosts) checkPlacement(host, declared, issues);
+  for (const host of hosts) checkPlacement(host, declared, schema, issues);
   if (Array.isArray(document.hosts))
     document.hosts.forEach((host, index) => {
       if (isRecord(host)) checkInteractiveLogins(host, itemPath("hosts", index), issues);
     });
-  checkForemanHost(document, new Set(hosts.map((host) => host.key)), issues);
+  if (schema.foreman) checkForemanHost(document, new Set(hosts.map((host) => host.key)), issues);
 }
 
 /** The foreman is placed on a declared host; its key is quoted once it passed its format check. */
@@ -520,6 +554,27 @@ export type InstanceParse =
   | { readonly valid: true; readonly instance: FactoryInstance }
   | { readonly valid: false; readonly issues: readonly Issue[] };
 
+/** Every issue of an untyped document by `schema`'s rule, by field path. */
+export function documentIssues(schema: SchemaRule): (document: unknown) => Issue[] {
+  const documentRule = documentRuleOf(schema);
+  return (document) => {
+    const issues: Issue[] = [];
+    documentRule(document, ROOT, issues);
+    if (isRecord(document)) {
+      const declared = checkRepositories(document, issues);
+      checkHosts(document, declared, schema, issues);
+      checkStateBucket(document, issues);
+      checkStateBucketNotArchive(document, issues);
+      checkSecretPlacement(document, issues);
+      checkLogArchiveRegion(document, issues);
+      checkLogArchiveName(document, issues);
+    }
+    return issues;
+  };
+}
+
+const schemaVersion2Issues = documentIssues(SCHEMA_VERSION_2);
+
 /**
  * Validates an untyped document as factory.json schema v2, reporting every issue by field path.
  * A schema-1 document is refused with the upgrade advice alone, never judged by v2's rules.
@@ -527,17 +582,7 @@ export type InstanceParse =
 export function parseFactoryInstance(document: unknown): InstanceParse {
   if (isRecord(document) && document.schema_version === MIGRATED_SCHEMA_VERSION)
     return { valid: false, issues: [{ path: "schema_version", message: MIGRATION_ADVICE }] };
-  const issues: Issue[] = [];
-  documentRule(document, ROOT, issues);
-  if (isRecord(document)) {
-    const declared = checkRepositories(document, issues);
-    checkHosts(document, declared, issues);
-    checkStateBucket(document, issues);
-    checkStateBucketNotArchive(document, issues);
-    checkSecretPlacement(document, issues);
-    checkLogArchiveRegion(document, issues);
-    checkLogArchiveName(document, issues);
-  }
+  const issues = schemaVersion2Issues(document);
   return issues.length === 0
     ? { valid: true, instance: document as unknown as FactoryInstance }
     : { valid: false, issues };

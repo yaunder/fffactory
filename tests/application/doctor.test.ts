@@ -186,10 +186,14 @@ describe("doctor configuration check", () => {
   test("an instance that cannot be read is an error", async () => {
     const store: InstanceStore = {
       isFile: async () => true,
+      entryKind: async () => "file",
       read: async () => {
         throw new Error("EACCES: permission denied");
       },
       write: async () => {
+        throw new Error("doctor must not write");
+      },
+      create: async () => {
         throw new Error("doctor must not write");
       },
     };
@@ -348,10 +352,14 @@ describe("doctor AWS account check", () => {
     );
     const unreadable: InstanceStore = {
       isFile: async () => true,
+      entryKind: async () => "file",
       read: async () => {
         throw new Error("EACCES: permission denied");
       },
       write: async () => {
+        throw new Error("doctor must not write");
+      },
+      create: async () => {
         throw new Error("doctor must not write");
       },
     };

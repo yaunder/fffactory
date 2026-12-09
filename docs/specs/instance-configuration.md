@@ -91,8 +91,12 @@ Invalid factory.json:
 ```
 
 `init` included: it never fills in a version-1 document. `fffactory upgrade`
-still refuses it naming `schema migration`
-([plan and apply §Compatibility refusals](plan-apply.md#compatibility-refusals-d11)).
+alone reads it, by version 1's rule, and migrates it to version 2 with the pin
+move, under one approval: the host whose `dispatch.enabled` is true, or the one
+host declaring `dispatch`, becomes the foreman, several hosts declaring it are
+refused, naming them, a repository a host placed more than once is placed once,
+and the version-1 text is kept, create-only, as `<factory.json>.schema-1.bak`
+([plan and apply §From schema version 1](plan-apply.md#from-schema-version-1)).
 
 ### Factory ID
 
@@ -397,10 +401,10 @@ pass the same selection and the factory Region.
 
 | Layer | Module | Responsibility |
 | --- | --- | --- |
-| Domain | `src/domain/instance.ts`, `src/domain/validation.ts`, `src/domain/initialization.ts`, `src/domain/resource-naming.ts` | `FactoryInstance`, `FactoryId`, `HostKey`, `Release`, secret references, validation rules, the schema-1 refusal, the delivered-account rule (`deliveredAccounts`), the foreman's placement rule (`dispatchSettingsOf`, [foreman](foreman.md)), completeness report, factory ID generation from injected random bytes, the gap-filling merge, and the log archive's derived bucket name (`archiveBucketName`). Pure. |
+| Domain | `src/domain/instance.ts`, `src/domain/validation.ts`, `src/domain/initialization.ts`, `src/domain/resource-naming.ts` | `FactoryInstance`, `FactoryId`, `HostKey`, `Release`, secret references, validation rules (`documentIssues` over a schema version's `SchemaRule`, version 1's kept in `src/domain/instance-migration.ts` for `upgrade`'s migration alone), the schema-1 refusal, the delivered-account rule (`deliveredAccounts`), the foreman's placement rule (`dispatchSettingsOf`, [foreman](foreman.md)), completeness report, factory ID generation from injected random bytes, the gap-filling merge, and the log archive's derived bucket name (`archiveBucketName`). Pure. |
 | Application | `src/application/resolve-instance.ts`, `src/application/validate-instance.ts`, `src/application/init-instance.ts`, `src/application/instance-store.ts` | Discovery precedence, reading and validating a document, initialization, the `InstanceStore` port. `describeSource`, each discovery source's words, is published wording: doctor's JSON `summary` embeds it, so it stays here. |
 | CLI adapter | `src/cli/presentation/instance-source.ts` | `instanceLine`, the `Instance: PATH (SOURCE)` line commands print, and `instanceHeader`, the restyled commands' header (`fffactory COMMAND · release R`, then `Instance  PATH (SOURCE)`, a path under home shown from `~`; [plan and apply §Before anything reaches AWS](plan-apply.md#before-anything-reaches-aws)), both in `describeSource`'s words. |
-| Infrastructure | `src/infrastructure/filesystem-instance-store.ts` | Filesystem `InstanceStore`, including the atomic write. |
+| Infrastructure | `src/infrastructure/filesystem-instance-store.ts` | Filesystem `InstanceStore`, including the atomic write and the create-only one (`create`, `upgrade`'s schema-1 backup). |
 | CLI adapter | `src/cli/` | Argument parsing, output and exit codes; `src/cli/release.ts` holds the release version. |
 
 Tests: `tests/domain/instance.test.ts` (the schema-1 refusal, the foreman,
@@ -440,4 +444,5 @@ credential references and interactive logins by
 state bucket's refusal of its name, by
 [#110](https://github.com/yaunder/fffactory/issues/110); schema version 2, the
 foreman in place of `hosts[].dispatch`, by
-[#181](https://github.com/yaunder/fffactory/issues/181).
+[#181](https://github.com/yaunder/fffactory/issues/181); `upgrade`'s migration
+of a schema-1 document by [#182](https://github.com/yaunder/fffactory/issues/182).

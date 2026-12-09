@@ -29,6 +29,7 @@ import { isRecord } from "./validation";
 import { CHANGE_TYPES, type ChangeType } from "./change-classification";
 import type { DispatchSchedule } from "./dispatch-projection";
 import type { BootstrapContext } from "./backend-bootstrap";
+import type { SchemaMigration } from "./instance-migration";
 import type { PinMove } from "./release-compatibility";
 
 export const PLAN_SCHEMA_VERSION = 1;
@@ -351,7 +352,7 @@ function plannedRepositories(
  * workers skipped. Each worker's install is idempotent, so the workers stage depends only on
  * factory.json and the release, which a saved plan is bound to; a worker whose machine is
  * stopped is skipped, and apply never starts it. An upgrade's review also carries the pin move
- * it approves.
+ * it approves, and a schema-1 factory.json's migration approved with it.
  */
 export interface FactoryPlanReview {
   readonly kind: "factory";
@@ -364,6 +365,8 @@ export interface FactoryPlanReview {
   readonly dispatch: readonly ReviewedDispatch[];
   readonly stopped: readonly HostKey[];
   readonly pinMove?: PinMove;
+  /** An upgrade's migration of a schema-1 factory.json: absent otherwise. */
+  readonly migration?: SchemaMigration;
   /** The log archive, for a factory.json enabling it: absent otherwise. */
   readonly archive?: PlannedArchive;
 }
@@ -396,6 +399,7 @@ export interface FactoryPlanReviewInput {
   readonly dispatch: readonly PlannedDispatch[];
   readonly stopped: readonly HostKey[];
   readonly pinMove?: PinMove | undefined;
+  readonly migration?: SchemaMigration | undefined;
   readonly archive?: PlannedArchive | undefined;
 }
 
@@ -431,6 +435,7 @@ export function factoryPlanReview(input: FactoryPlanReviewInput): FactoryPlanRev
     dispatch: reviewedDispatch(input.dispatch, repositories),
     stopped: input.stopped,
     ...(input.pinMove === undefined ? {} : { pinMove: input.pinMove }),
+    ...(input.migration === undefined ? {} : { migration: input.migration }),
     ...(input.archive === undefined
       ? {}
       : { archive: { bucket: input.archive.bucket, creates: input.archive.creates } }),

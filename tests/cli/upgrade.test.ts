@@ -491,6 +491,102 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     expect(pin()).toBe("0.2.0");
   });
 
+  describe("a schema-1 factory.json (plan-apply §Upgrade)", () => {
+    const BACKUP = `${PATH}.schema-1.bak`;
+    const DISPATCH = {
+      enabled: true,
+      cron: "*/15 * * * *",
+      timezone: "UTC",
+      provider: "claude",
+      model: "configured-model",
+      mode: "default",
+      cwd: "/home/factory",
+    };
+
+    /** factory.json as schema version 1 wrote it, pinning 0.2.0, `dispatch` on the hosts given. */
+    function schemaOne(hosts: string[], dispatch: Record<string, object>): string {
+      const instance = declaring(...hosts);
+      return text("0.2.0", {
+        schema_version: 1,
+        hosts: (instance.hosts ?? []).map((host) =>
+          dispatch[host.key] === undefined ? host : { ...host, dispatch: dispatch[host.key] },
+        ),
+      });
+    }
+
+    test("is migrated with the pin: the review shows the migration, and once approved its text is kept beside it and the schema-2 document written", async () => {
+      const document = schemaOne(["builder-1"], { "builder-1": { enabled: false } });
+      const { context, out, err, store, prompt } = cli({ document });
+      expect(await run(["upgrade"], context)).toBe(0);
+      expect(err).toEqual([]);
+      expect(out.slice(0, 12)).toEqual([
+        ...HEADER,
+        "",
+        rule("Plan"),
+        "  Factory   Test factory (fff-abcd1234)",
+        "  Account   123456789012 · eu-west-2",
+        "  Release   0.3.0",
+        "  Pin       factory.json's release pin moves from 0.2.0 to 0.3.0, written once you approve " +
+          "this plan, before anything is applied",
+        `  Schema    factory.json moves from schema version 1 to 2 with the pin, its schema-1 text kept first as ${BACKUP}`,
+        "  Foreman   placed on builder-1, from its hosts[].dispatch",
+        "",
+        "  Infrastructure   no changes",
+      ]);
+      expect(prompt.asked).toEqual([QUESTION]);
+      expect(store.files[BACKUP]).toBe(document);
+      expect(store.files[PATH]).toBe(
+        text("0.3.0", { foreman: { host: "builder-1", dispatch: { enabled: false } } }),
+      );
+    });
+
+    test("ambiguous dispatch is refused before anything reaches AWS, naming the hosts", async () => {
+      const document = schemaOne(["builder-1", "builder-2"], {
+        "builder-1": DISPATCH,
+        "builder-2": DISPATCH,
+      });
+      const { context, out, err, store, identity } = cli({ document });
+      expect(await run(["upgrade"], context)).toBe(1);
+      expect(out).toEqual(HEADER);
+      expect(err).toEqual([
+        "Refusing to upgrade: several hosts declare dispatch (builder-1, builder-2); schema " +
+          "version 2 has one foreman: keep dispatch on one host, with the release factory.json " +
+          "pins, then upgrade",
+      ]);
+      expect(identity.requests).toEqual([]);
+      expect(store.files[PATH]).toBe(document);
+      expect(store.writes).toEqual([]);
+    });
+
+    test("an invalid one is refused by its schema-1 field paths, before anything reaches AWS", async () => {
+      const document = schemaOne(["builder-1"], { "builder-1": { ...DISPATCH, cwd: "relative" } });
+      const { context, err, store, identity } = cli({ document });
+      expect(await run(["upgrade"], context)).toBe(1);
+      expect(err).toEqual([
+        "Invalid factory.json:",
+        "  hosts[0].dispatch.cwd: must be an absolute path",
+      ]);
+      expect(identity.requests).toEqual([]);
+      expect(store.writes).toEqual([]);
+    });
+
+    test("a backup holding other text refuses the upgrade before the plan, and is never replaced", async () => {
+      const document = schemaOne(["builder-1"], { "builder-1": DISPATCH });
+      const { context, err, store, prompt, lockStore, terraform } = cli({ document });
+      store.files[BACKUP] = "an earlier schema-1 text\n";
+      expect(await run(["upgrade"], context)).toBe(1);
+      expect(err).toEqual([
+        `Refusing to upgrade: the schema-1 backup, ${BACKUP}, already holds other text than ` +
+          "factory.json, and an upgrade never replaces it: move it aside, then upgrade again.",
+      ]);
+      expect(prompt.asked).toEqual([]);
+      expect(terraform.calls).toEqual([]);
+      expect(lockStore.locks.size).toBe(0);
+      expect(store.files[BACKUP]).toBe("an earlier schema-1 text\n");
+      expect(store.files[PATH]).toBe(document);
+    });
+  });
+
   test("is listed in the command usage and prints its own usage", async () => {
     const { context, out } = cli();
     expect(await run(["--help"], context)).toBe(0);

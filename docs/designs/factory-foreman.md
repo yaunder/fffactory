@@ -143,15 +143,15 @@ A change to what an existing document means needs a new schema version
 ([instance configuration](../specs/instance-configuration.md#document-schema-version-2)).
 Schema version 2 and the foreman's placement have shipped
 ([foreman §Placement](../specs/foreman.md#placement)).
-`fffactory upgrade` today refuses a factory.json whose `schema_version` is
-earlier than the release's, naming `schema migration`
-([plan and apply §Compatibility refusals](../specs/plan-apply.md#compatibility-refusals-d11)).
 The release gains a narrow v1→v2 migration: it moves one host's dispatch
 settings to `foreman` and writes each host's lanes as one each; when the
 foreman's placement is ambiguous it refuses, naming why. That delivers part of
 M3's schema migration
 ([v2 design §Milestones](fffactory-v2.md#milestones)). The exact migration
-rule, fields and their validation are phases 2 and 3's.
+rule, fields and their validation are phases 2 and 3's. Phase 2's has shipped:
+`fffactory upgrade` migrates a schema-1 factory.json, placing the foreman
+([plan and apply §From schema version 1](../specs/plan-apply.md#from-schema-version-1));
+lanes join it in phase 3.
 
 ## What is removed
 
