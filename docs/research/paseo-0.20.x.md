@@ -373,6 +373,10 @@ Paseo 0.13.2: `/usr/bin/node-22 --version` printed `v22.23.4`. `/usr/bin/npm-22`
 
 ## The MCP gateway's two questions
 
+**Later direction:** [decision 0003](../decisions/0003-factory-foreman.md) makes this
+gateway the [factory foreman's MCP surface](../designs/factory-foreman.md#the-mcp-surface)
+rather than a second central service. The findings below are unchanged.
+
 ### How an answer is sent
 
 | Wait | CLI | `@getpaseo/client` | What the agent received |

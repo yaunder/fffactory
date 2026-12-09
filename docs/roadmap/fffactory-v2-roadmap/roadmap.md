@@ -97,7 +97,12 @@ E3 Repository, dispatch and the switch
 ### M3 — Operate and expand (one-line entries; each gets its own plan-chat when needed)
 
 - Second worker and rollout policy (one at a time, skip offline, stop on unexpected failure).
-- Full upgrade: schema migration with backup (removes the D11 schema refusal).
+  Multi-worker dispatch arrives with the [foreman roadmap](../factory-foreman/roadmap.md)
+  ([decision 0003](../../decisions/0003-factory-foreman.md)).
+- Full upgrade: schema migration with backup (removes the D11 schema refusal). The
+  `factory.json` schema version 1→2 migration arrives with the
+  [foreman roadmap](../factory-foreman/roadmap.md)
+  ([decision 0003](../../decisions/0003-factory-foreman.md#migration)).
 - Base migrations with reboot and reconnect (removes the D11 base refusal).
 - Host retirement: shipped in reduced form as `fffactory worker terminate KEY` (epic #5, #10): a
   scoped Terraform removal plan approved with the host key, then factory.json and the tailnet
