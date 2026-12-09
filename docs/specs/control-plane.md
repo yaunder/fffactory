@@ -388,11 +388,12 @@ refusal over stand-in Node.js versions) and `tests/assets/steps/steps.test.ts`
 setup).
 
 From 0.19 Paseo gives every agent its own MCP tools (`daemon.tools.enabled`,
-default true; the release does not merge it) and refuses a Claude agent whose
-Claude Code is older than 2.1.326, the first version that takes MCP servers the
-way Paseo hands them over. Paseo reads the version from `claude --version`
-before each launch; an older one never starts, and the agent's turn fails with
-`Update Claude Code to 2.1.326 or later to use MCP servers with Paseo`. So the
+default true; the release does not merge it), and from 0.20 it refuses a Claude
+agent whose Claude Code is older than 2.1.326, the first version that takes MCP
+servers the way Paseo hands them over. Paseo reads the version from
+`claude --version` before each launch; an older one never starts, and the
+agent's turn fails with `Update Claude Code to 2.1.326 or later to use MCP
+servers with Paseo`. So the
 Claude Code pin ([host protocol §Agent pins](host-protocol.md#agent-pins),
 2.1.337) moves with this one, in the same release. A worker meets them in stage
 order, though: the workers stage's `harness` step installs the Claude Code pin
@@ -408,7 +409,7 @@ daemon, or the legacy `daemon.mcp.injectIntoAgents: false`, removed after
 2027-06-01) would leave agents without Paseo's tools
 ([Paseo 0.20.x](../research/paseo-0.20.x.md#verdict)). Tested in
 `tests/assets/steps/steps.test.ts` (a Claude Code pin of at least 2.1.326 while
-the Paseo pin is 0.19 or later) and by `just paseo-check`, whose stand-in Claude
+the Paseo pin is 0.20 or later) and by `just paseo-check`, whose stand-in Claude
 reports the pinned Claude Code and must be launched.
 
 fffactory relies on these Paseo contracts, held by 0.20.3
@@ -466,7 +467,7 @@ fffactory relies on these Paseo contracts, held by 0.20.3
 - `paseo run --no-wait --json` launches an agent, prints its `agentId` on
   standard output and returns without waiting for its turn; `--label key=value`
   labels it, and `paseo ls --label key=value` keeps only the agents carrying
-  every label given. From 0.20 `ls --label` refuses a label without a key or
+  every label given. From 0.19 `ls --label` refuses a label without a key or
   `=` (`INVALID_LABEL`), where 0.15.0 listed every agent; fffactory's labels
   are always `key=value`. Paseo reserves label keys starting `paseo.` for itself,
   but checks only agents' calls to its MCP tools, never the CLI; fffactory's are

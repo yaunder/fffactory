@@ -4,7 +4,7 @@
 # no speech model with the merged config, that it accepts the launch and list flags of the Paseo
 # adapter's startRun and runs, that it answers the agent list and inspection they read, and that
 # its project commands register a checkout once and refuse a missing directory, and that it
-# launches an agent on the Claude Code pinned in assets/steps/versions.env, which 0.19+ refuses
+# launches an agent on the Claude Code pinned in assets/steps/versions.env, which 0.20+ refuses
 # when it is too old for the agent tools it gives every agent (docs/specs/control-plane.md
 # §The Paseo pin, §Agent states):
 #
@@ -258,7 +258,7 @@ npm_private=(env HOME="${work}/npm-home" npm_config_cache="${work}/npm-cache" np
 ln -s "${work}/prefix/bin/paseo" "${work}/home/.local/bin/paseo"
 # The provider stand-in: it records its environment and exits. Paseo asks its version first and
 # launches it only when that version passes Paseo's gate for the agent tools it gives every agent
-# (0.19+), so the stand-in reports the Claude Code the release pins, and the version probe's
+# (0.20+), so the stand-in reports the Claude Code the release pins, and the version probe's
 # environment is kept apart from the launch's: an agent launched proves the two pins agree.
 # shellcheck disable=SC1091
 source "${root}/assets/steps/versions.env"

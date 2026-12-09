@@ -311,8 +311,8 @@ describe("no SSM in the worker path", () => {
 
 describe("the pins and the plugin manifest", () => {
   /**
-   * Paseo 0.19 and later give every agent Paseo's MCP tools and refuse to launch a Claude Code
-   * older than 2.1.326 with them (control-plane.md §The Paseo pin), so the two pins move
+   * Paseo 0.19 and later give every agent Paseo's MCP tools, and 0.20 and later refuse to launch
+   * a Claude Code older than 2.1.326 with them (control-plane.md §The Paseo pin), so the two pins move
    * together. `just paseo-check` proves the pair against the real Paseo; this keeps either pin
    * from moving alone.
    */
@@ -329,9 +329,9 @@ describe("the pins and the plugin manifest", () => {
     };
     const paseo = await pin("control-plane/versions.env", "PASEO_VERSION");
     const claude = await pin("versions.env", "CLAUDE_CODE_VERSION");
-    expect(atLeast(paseo, [0, 19, 0]) && !atLeast(claude, [2, 1, 326])).toBe(false);
+    expect(atLeast(paseo, [0, 20, 0]) && !atLeast(claude, [2, 1, 326])).toBe(false);
     expect(atLeast([2, 1, 326], [2, 1, 326]) && !atLeast([2, 1, 302], [2, 1, 326])).toBe(true);
-    expect(atLeast([0, 20, 3], [0, 19, 0]) && !atLeast([0, 15, 0], [0, 19, 0])).toBe(true);
+    expect(atLeast([0, 20, 3], [0, 20, 0]) && !atLeast([0, 19, 3], [0, 20, 0])).toBe(true);
   });
 
   test("the manifest passes the plugins step's own validator", async () => {

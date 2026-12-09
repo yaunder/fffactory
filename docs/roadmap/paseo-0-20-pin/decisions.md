@@ -51,7 +51,7 @@
 
 ✓ Claude Code pin
    Chose: raise CLAUDE_CODE_VERSION to 2.1.337 (npm's latest, integrity sha512-JuH7xI6I…mQ4GCw==) in task 3, with the Paseo pin.
-   Rationale: Paseo 0.19+ turns agent MCP tools on by default (`daemon.tools.enabled`), which needs Claude Code ≥2.1.326; under the merged config every Claude agent on the 2.1.302 pin fails its first turn (found by task 1's probe). A steps test and `just paseo-check` now hold the two pins together.
+   Rationale: Paseo 0.19+ turns agent MCP tools on by default (`daemon.tools.enabled`), and 0.20+ refuses them to a Claude Code older than 2.1.326; under the merged config every Claude agent on the 2.1.302 pin fails its first turn (found by task 1's probe). A steps test and `just paseo-check` now hold the two pins together.
    Rejected alternatives:
      - merging `daemon.mcp.injectIntoAgents: false`: the legacy key is removed after 2027-06-01, and it keeps agents without Paseo's tools.
      - both: raising the pin alone suffices, and the merge would still drop the tools.
