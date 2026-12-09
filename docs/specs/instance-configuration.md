@@ -73,7 +73,7 @@ earlier document.
 | `hosts[].repositories[]` | Repository placement: keys of declared repositories, each at most once. |
 | `hosts[].interactive_logins[]` | Accounts kept on a human's login on this host, each at most once: `github`, `openai`, `anthropic`. See [API credentials](#api-credentials). |
 | `foreman` | Optional; the factory's one foreman. Absent, dispatch is requested on no host. See [foreman §Placement](foreman.md#placement). |
-| `foreman.host` | Required inside `foreman`: the key of a host `hosts[]` declares, where the foreman is placed and dispatch is requested. |
+| `foreman.host` | Required inside `foreman`: the key of a host `hosts[]` declares, where the foreman is placed and dispatch is requested. Removing that host with [`fffactory worker terminate KEY`](worker-lifecycle.md#the-foremans-host) removes `foreman` with it. |
 | `foreman.dispatch` | Desired dispatch settings: `enabled` (boolean), `cron`, `timezone`, `provider`, `model`, `mode` (non-blank strings), and `cwd` (absolute path). When enabled, every schedule field is required; no runtime default is applied. |
 
 ### Schema version 1

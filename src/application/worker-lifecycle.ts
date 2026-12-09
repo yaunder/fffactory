@@ -42,6 +42,7 @@ import {
 } from "../domain/instance";
 import {
   failedAfterRemoval,
+  foremanGoesWith,
   recordedKeysUnreadable,
   removalApplyFailed,
   removalConfigurationChanged,
@@ -244,13 +245,15 @@ export type PowerProgress =
   | { readonly kind: "planning_removal"; readonly key: HostKey }
   /**
    * The removal plan, shown before the host key is asked for: what it targets, Terraform's
-   * changes, and the worker it removes from factory.json and the tailnet.
+   * changes, the worker it removes from factory.json and the tailnet, and whether the foreman,
+   * placed on its host, goes from factory.json with it.
    */
   | {
       readonly kind: "removal_plan";
       readonly target: PlanTarget;
       readonly changes: readonly ResourceChange[];
       readonly worker: WorkerIdentity;
+      readonly foreman: boolean;
     }
   /** Terraform applies the removal plan. */
   | { readonly kind: "applying_removal" }
@@ -397,6 +400,8 @@ interface Power {
 interface HostRemovalPlan {
   readonly configuration: Configuration;
   readonly remaining: FactoryInstance;
+  /** Whether the foreman goes with the host, which `remaining` then leaves out. */
+  readonly foreman: boolean;
 }
 
 /** The command a request runs: terminate removes the host unless it keeps it. */
@@ -481,7 +486,11 @@ function removalCheck(
   const { configuration } = request;
   if (configuration === undefined)
     throw new Error("terminate without --keep needs factory.json's path and text");
-  return { configuration, remaining: withoutHost(request.instance, key) };
+  return {
+    configuration,
+    remaining: withoutHost(request.instance, key),
+    foreman: foremanGoesWith(request.instance, key),
+  };
 }
 
 async function powerWorker(
@@ -1384,6 +1393,7 @@ async function planAndRemove(
     target,
     changes: planning.changes,
     worker: power.worker,
+    foreman: removalOf(power).foreman,
   });
   const ended = await unconfirmed(deps, power, log, progress, removing.machine);
   if (ended !== undefined) return ended;
@@ -1562,7 +1572,8 @@ async function writeAndClean(
   removing: Removing,
 ): Promise<WorkerPower> {
   const { worker } = power;
-  const { path } = removalOf(power).configuration;
+  const { configuration, foreman } = removalOf(power);
+  const { path } = configuration;
   await log.stage("writing");
   if (deps.interrupted()) return interruptedUnder(log, progress);
   const unwritten = await writeWithoutHost(deps, power);
@@ -1571,7 +1582,8 @@ async function writeAndClean(
     deps.progress({ kind: "configuration_written", key: worker.key, path });
   }
   if (deps.interrupted()) return interruptedUnder(log, progress);
-  if (unwritten !== undefined) return failedUnder(log, removalUnwritten(worker, path, unwritten));
+  if (unwritten !== undefined)
+    return failedUnder(log, removalUnwritten(worker, path, unwritten, foreman));
   const { admin } = removing;
   const removal = admin === undefined ? undefined : await tailnetCleanup(deps, power, log, admin);
   if (deps.interrupted()) return interruptedUnder(log, progress);

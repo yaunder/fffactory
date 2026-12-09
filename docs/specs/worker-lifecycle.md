@@ -244,7 +244,8 @@ The last host factory.json declares is removed like any other, under the same
 lock, plan, typed key and record: an empty factory is a factory
 ([instance configuration §Completeness](instance-configuration.md#completeness)).
 Its machine, its recorded host key, its factory.json entry (and with it its
-repository placements) and its tailnet devices go; the
+repository placements, and the foreman when placed on it: see
+[The foreman's host](#the-foremans-host)) and its tailnet devices go; the
 factory's shared infrastructure stays: the state bucket and Terraform state,
 the network, the hosts' IAM role and instance profile, whose policy then allows
 only the Tailscale enrollment key and the factory-wide credential references
@@ -265,7 +266,9 @@ The removal, under the same lock and record:
 1. Plan. This release's Terraform tree is materialized as `plan` materializes
    it. The host keys the state records are read as for any plan
    ([provisioning §Stable host keys](provisioning.md#stable-host-keys)); a
-   record that cannot be read is refused. factory.json without the host is built
+   record that cannot be read is refused. factory.json without the host (and
+   without `foreman` when the foreman is placed on it,
+   [The foreman's host](#the-foremans-host)) is built
    in memory, by own entries, and projected with the recorded keys less the
    removed one; any other issue, such as another host already removed by hand,
    is refused, listed by field path. The factory root is planned from that
@@ -352,6 +355,9 @@ The removal, under the same lock and record:
    Tailnet: delete the devices named fff-abcd1234-builder-1 that carry the factory's tag.
    ```
 
+   On the foreman's host, a line after the host's says the foreman goes with it
+   ([The foreman's host](#the-foremans-host)).
+
 4. The typed-key [confirmation](#confirmation-typed-key), or `--confirm KEY`.
 5. factory.json must still be the exact text read in step 1 of the
    [order](#order): otherwise `factory.json changed after fffactory read it:
@@ -365,7 +371,8 @@ The removal, under the same lock and record:
    applying its removal`, factory.json unwritten.
 7. Write factory.json without the host (`InstanceStore.write`, atomic), only if
    it is still the text read; `factory.json no longer declares host KEY: PATH`.
-   Every other field and host is kept; the document is written as
+   Every other field and host is kept, and `foreman` too unless it is placed on
+   the host; the document is written as
    `JSON.stringify` with two spaces, as `upgrade` writes it.
 8. Delete the worker's tailnet devices ([Tailnet device removal](#tailnet-device-removal)).
 
@@ -398,7 +405,7 @@ and releases the lock:
 | Planning (`Planning the removal failed: REASON`) | Nothing applied: the machine and factory.json as they were. | Rerun `fffactory worker terminate KEY`. |
 | Terraform's apply (`Removing the host failed: REASON`) | Terraform may have destroyed the machine; factory.json untouched, still declaring the host. | Rerun `fffactory worker terminate KEY`: it plans again from what exists, which may be a machine shutting down or gone, and finishes. |
 | The key still recorded after the apply | The machine destroyed; factory.json untouched. | Rerun `fffactory worker terminate KEY`. |
-| Writing factory.json, or it changed meanwhile (`Terraform destroyed host KEY's machine and no longer records it, but factory.json could not be written (REASON): it still declares the host`) | No machine, no recorded key; factory.json still declaring the host, whose next `fffactory apply` would create it afresh; its devices not yet deleted. | Remove the host KEY from `hosts` in PATH yourself and delete the devices named HOSTNAME at the admin console, or rerun `fffactory worker terminate KEY` once factory.json can be written: it finds the machine gone and finishes. |
+| Writing factory.json, or it changed meanwhile (`Terraform destroyed host KEY's machine and no longer records it, but factory.json could not be written (REASON): it still declares the host`) | No machine, no recorded key; factory.json still declaring the host, whose next `fffactory apply` would create it afresh; its devices not yet deleted. | Remove the host KEY from `hosts` (and `foreman`, when placed on the host) in PATH yourself and delete the devices named HOSTNAME at the admin console, or rerun `fffactory worker terminate KEY` once factory.json can be written: it finds the machine gone and finishes. |
 | Deleting a device | The host removed everywhere but the tailnet: exit 2, `partial`. | Remove the remaining devices named HOSTNAME at the admin console ([Tailnet device removal](#tailnet-device-removal)). |
 | Any other error once factory.json is written, such as the operation record's write before the devices are deleted | The host removed everywhere but the tailnet, whose devices may remain; a rerun would be refused, since factory.json no longer declares the host. | Remove the remaining devices named HOSTNAME at the admin console. |
 
@@ -406,6 +413,42 @@ A failed Terraform command's reason is fffactory's own; its diagnostics are
 kept in a private local file whose path alone is printed after the failure, as
 for `apply` ([plan-apply §Failure](plan-apply.md#failure)), and never reach the
 operation record.
+
+### The foreman's host
+
+When `foreman.host` is KEY ([foreman §Placement](foreman.md#placement)),
+removing the host removes `foreman` with it, as schema version 1 removed the
+host's dispatch settings with its entry
+([#183](https://github.com/yaunder/fffactory/issues/183)). The written
+factory.json is valid schema version 2 with no `foreman`: the factory has no
+foreman, and dispatch is requested on no host, until the operator places one on
+a declared host and runs `fffactory apply`. Nothing moves the foreman to another
+host. The foreman's dispatch schedule goes with the host's machine.
+
+The removal plan says so, on the line after the host's, and the operator
+approves it with the typed key like the rest of the plan:
+
+```text
+factory.json: remove host builder-1.
+factory.json: remove the foreman with its host builder-1; the factory has no foreman until you place one.
+```
+
+`foreman` is left out of the same in-memory document the plan is projected
+from and that step 7 writes, built from the text read in step 1 of the
+[order](#order), so the staleness checks of steps 5 and 7 cover it: a
+factory.json changed after it was read is refused before the apply, or left
+unwritten after it, foreman and all. Removing any other host keeps `foreman` as
+it was, and the plan says nothing of it. With `--keep`, factory.json is
+untouched, host and foreman alike ([Terminate (keep)](#terminate-keep)).
+
+When factory.json could not be written (the table above), a rerun removes the
+foreman with the host as the first run would have. The next action says to
+remove `foreman` by hand with the host, since validation refuses a
+`foreman.host` naming a host `hosts` no longer declares:
+
+```text
+Next: Remove the host builder-1 from hosts, and foreman (placed on it), in /work/.fffactory/factory.json yourself and delete the Tailscale devices named fff-abcd1234-builder-1 at https://login.tailscale.com/admin/machines, or rerun `fffactory worker terminate builder-1` once factory.json can be written: it finds the machine gone and finishes the removal.
+```
 
 ## Terminate (keep)
 
@@ -1111,7 +1154,7 @@ what status prints of a worker.
 | Domain | `src/domain/worker-removability.ts` | Inspect's verdict and its inspection document, free of next actions (`RemovalInspection`: removable, refused or not inspected and why, from terminate's inspection or what its machine decides, judged by `removalGate`, and the worker's unarchived evidence, `UnarchivedEvidence` from `unarchivedEvidence`, unknown as `UNARCHIVED_UNKNOWN`, said by `saysUnarchived`), with a refusal's next action beside it, completed by the judging command's `RemovalGateActions` (`WorkerRemovability`, `workerRemovability`), inspect's next actions (`inspectGateActions`, `thenRerunInspect`) and its exit code (`removalExitCode`). Pure. |
 | Domain | `src/domain/control-plane.ts` | `agentActivity`: a worker's agents as inspect and status report them. Pure. |
 | Domain | `src/domain/work-inspection.ts` | The work inspection's document, its parser, the fixed command, and what counts as unresolved work (`workFindings`). Pure. |
-| Domain | `src/domain/host-removal.ts` | Terminate's removal: factory.json without the host by own entries (`withoutHost`; the last host leaves `hosts` empty), the scoped removal rule over Terraform's JSON plan (`removalPlanRefusal`, the secret-reading policy's allowed update included), and the words of its refusals and failures. Pure; the removal plan as shown is the CLI's. |
+| Domain | `src/domain/host-removal.ts` | Terminate's removal: factory.json without the host by own entries (`withoutHost`; the last host leaves `hosts` empty; the foreman placed on the host goes with it, `foremanGoesWith`), the scoped removal rule over Terraform's JSON plan (`removalPlanRefusal`, the secret-reading policy's allowed update included), and the words of its refusals and failures. Pure; the removal plan as shown is the CLI's. |
 | Domain | `src/domain/plan.ts`, `src/domain/stable-host-keys.ts` | The D11 refusal of a host removed by hand, naming `fffactory worker terminate KEY`. |
 | Domain | `src/domain/tailnet.ts` | `selectWorkerDevices`: the devices terminate deletes (the reported hostname, never the MagicDNS label, and the factory's tag) and the untagged ones it reports. |
 | Domain | `src/domain/operation.ts` | `startStageOperation`, `withMachine`, terminate's inspection beside `forced` (`InspectionRecord`, `withInspection`) and the lifecycle stage's statuses. |
@@ -1124,7 +1167,7 @@ what status prints of a worker.
 | Infrastructure | `src/infrastructure/ec2-machine-control.ts` | `ec2MachineControl` over `StopInstances`, `StartInstances`, `TerminateInstances` and `DescribeInstances` (AWS SDK for JavaScript v3, imported on first use), each call within 15 s (`EC2_CONTROL_TIMEOUT_MS`), failures by error name, a request past its deadline `unanswered`. |
 | Infrastructure | `src/infrastructure/aws-secrets-manager-store.ts` | `GetSecretValue` by ARN, within 30 s. |
 | Infrastructure | `src/infrastructure/tailscale-api-admin.ts` | `tailscaleApiAdmin`: the token exchange, the device list and deletion over HTTPS with `fetch` (plain HTTP only to a loopback stand-in run from source), each within 15 s, no redirects, failures by HTTP status or network code; `tailscaleApiBase`, the API, or the loopback stand-in `FFFACTORY_TAILSCALE_API` names, refusing anything else unechoed. |
-| CLI adapter | `src/cli/commands/worker.ts` | Arguments, progress, the removal plan (the `removal_plan` progress event carries its target, Terraform's changes and the worker, which `describeRemovalPlan` in `src/cli/presentation/plan.ts` lays out before the typed host key is asked for), the reports, Terraform's diagnostics path, the exit code; `waitsOnInterrupt`; this release's Terraform tree, materialized only when a removal runs. |
+| CLI adapter | `src/cli/commands/worker.ts` | Arguments, progress, the removal plan (the `removal_plan` progress event carries its target, Terraform's changes, the worker and whether the foreman goes with it, which `describeRemovalPlan` in `src/cli/presentation/plan.ts` lays out before the typed host key is asked for), the reports, Terraform's diagnostics path, the exit code; `waitsOnInterrupt`; this release's Terraform tree, materialized only when a removal runs. |
 | CLI adapter | `src/cli/commands/worker-inspect.ts` | `worker inspect`'s arguments, refusals, report, `--json` document (`inspectionJson`, `WORKER_INSPECTION_SCHEMA_VERSION`, published as `schemas/worker-inspection.schema.json`) and exit code; its report and its refusal of a `KEY` (`keyRefusalReport`) laid out by `src/cli/presentation/worker-inspection.ts` (with `unarchivedWords`, the words terminate and teardown say a worker's unarchived evidence in), each worker's agents by `src/cli/presentation/agents.ts`. |
 
 Tests: `tests/domain/worker-lifecycle.test.ts` (the host key check, an argument
@@ -1219,12 +1262,16 @@ That the next plan creates a terminated worker afresh is
 create`).
 
 Terminate (remove): `tests/domain/host-removal.test.ts` (the host removed by
-own entries, the last host leaving a valid and complete empty factory, the scoped removal rule: only the named
+own entries, the last host leaving a valid and complete empty factory, the
+foreman's host leaving a valid v2 document without `foreman`, the last host
+too, and another host's removal keeping it, the scoped removal rule: only the named
 delete passes, and extra creates, updates, other deletes, replaces, unknown
 actions and an unreadable plan fail closed; a plan that does not destroy the
 machine EC2 lists, or destroys one it does not; the policy update dropping
 exactly the removed Paseo password and any other policy change refused; the
-failures' words); `tests/cli/presentation/plan.test.ts` (the plan as shown);
+failures' words, `foreman` named with the host when factory.json is unwritten
+on the foreman's host); `tests/cli/presentation/plan.test.ts` (the plan as shown,
+with the foreman's line on its host);
 `scripts/terraform-check.ts` with `scripts/terraform-removal-check.ts` and
 `scripts/terraform-state-fixture.ts` (the rule against Terraform's real
 removal plans from synthesized fixture states: a host with its own password,
@@ -1245,8 +1292,13 @@ plan, saying so, and declined changing nothing; a failed plan or apply leaving f
 diagnostics file, never in the record; factory.json that cannot be written,
 then a rerun finishing; a machine already gone, or being terminated; a state
 still recording the key applied and checked; the gates; a device left behind;
-an interrupt during Terraform's apply and after the write); and
-`tests/cli/worker.test.ts` (the plan and reports, a refused plan, Terraform's
+an interrupt during Terraform's apply and after the write; the foreman's host:
+the plan saying the foreman goes and factory.json written valid without it,
+another host's removal keeping it, factory.json changed after it was read
+applying and writing nothing, factory.json that cannot be written naming
+`foreman` in the next action, and `--keep` writing nothing); and
+`tests/cli/worker.test.ts` (the plan and reports, the foreman's line on its
+host and none on another, a refused plan, Terraform's
 diagnostics path, a machine already gone, the last host removed and the empty
 factory validated, planned and reported, then a replacement of another size
 planned as a create, both interruptions).

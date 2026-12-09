@@ -35,19 +35,29 @@ function refusal(summary: string, nextAction: string, details: readonly string[]
 const rerun = (key: HostKey) => `\`${workerCommandLine("terminate", key)}\``;
 
 /**
- * The instance without host `key`, by own entries; every other field and host as it was. The
- * host's repository placements are its own entry's, so they go with it; removing the last host
- * leaves `hosts` an empty list, a complete factory with no worker.
+ * Whether removing host `key` removes the foreman with it: the foreman is placed on that host
+ * (`docs/specs/foreman.md` §Placement), as schema version 1's dispatch settings were its entry's.
  */
-// TODO(re-evaluate when #183 lands): remove `foreman` with the host it is placed on; until then a
-// foreman left naming the removed host makes factory.json invalid (`foreman.host`).
+export function foremanGoesWith(instance: FactoryInstance, key: HostKey): boolean {
+  return instance.foreman?.host === key;
+}
+
+/**
+ * The instance without host `key`, by own entries; every other field and host as it was. The
+ * host's repository placements are its own entry's, so they go with it, and so does the foreman
+ * placed on it (`foremanGoesWith`): the factory then has no foreman until the operator places
+ * one. Removing the last host leaves `hosts` an empty list, a complete factory with no worker.
+ */
 export function withoutHost(instance: FactoryInstance, key: HostKey): FactoryInstance {
+  const foremanGoes = foremanGoesWith(instance, key);
   return Object.fromEntries(
-    Object.entries(instance).map(([field, value]) =>
-      field === "hosts" && Array.isArray(value)
-        ? [field, value.filter((host: { readonly key: string }) => host.key !== key)]
-        : [field, value],
-    ),
+    Object.entries(instance)
+      .filter(([field]) => !(foremanGoes && field === "foreman"))
+      .map(([field, value]) =>
+        field === "hosts" && Array.isArray(value)
+          ? [field, value.filter((host: { readonly key: string }) => host.key !== key)]
+          : [field, value],
+      ),
   ) as unknown as FactoryInstance;
 }
 
@@ -304,13 +314,20 @@ export function removalStillRecorded(key: HostKey): Refusal {
 
 /**
  * Terraform removed the host, but factory.json could not be written, or changed meanwhile: it
- * still declares the host, which is exactly what to undo.
+ * still declares the host, which is exactly what to undo, and the foreman placed on it
+ * (`foreman`), which validation refuses once its host is gone.
  */
-export function removalUnwritten(worker: WorkerIdentity, path: string, reason: string): Refusal {
+export function removalUnwritten(
+  worker: WorkerIdentity,
+  path: string,
+  reason: string,
+  foreman: boolean,
+): Refusal {
   const { key, hostname } = worker;
+  const fields = foreman ? "hosts, and foreman (placed on it)," : "hosts";
   return refusal(
     `Terraform destroyed host ${key}'s machine and no longer records it, but factory.json could not be written (${reason}): it still declares the host`,
-    `Remove the host ${key} from hosts in ${path} yourself and delete the Tailscale devices ` +
+    `Remove the host ${key} from ${fields} in ${path} yourself and delete the Tailscale devices ` +
       `named ${hostname} at ${ADMIN_CONSOLE}, or rerun ${rerun(key)} once factory.json can be ` +
       "written: it finds the machine gone and finishes the removal.",
     ["Until the host is removed from factory.json, `fffactory apply` would create it afresh."],

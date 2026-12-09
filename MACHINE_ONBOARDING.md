@@ -860,6 +860,10 @@ Terraform plan that may only destroy that worker's instance, and once you type
 the host key applies it, writes factory.json without the host and deletes its
 Tailscale devices
 ([worker lifecycle §Terminate (remove)](docs/specs/worker-lifecycle.md#terminate-remove)).
+Removing the foreman's host removes `foreman` with it, which the plan says: the
+factory then has no foreman until you place one on another host and run
+`fffactory apply`
+([§The foreman's host](docs/specs/worker-lifecycle.md#the-foremans-host)).
 Apply any other pending change first: the removal plan refuses one. Until
 milestone M3, a plan that would destroy or replace a worker any other way is
 refused too: there is no guided replacement or snapshot. To replace or resize a

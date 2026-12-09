@@ -69,6 +69,15 @@ is not fffactory's to guess. The upgrade's review shows where the foreman is
 placed and whose settings are dropped
 ([plan and apply §From schema version 1](plan-apply.md#from-schema-version-1)).
 
+Terminating the foreman's host with `fffactory worker terminate KEY` (without
+`--keep`) removes `foreman` with the host, as schema version 1 removed a host's
+dispatch settings with its entry: factory.json is written valid, with no
+`foreman`, and the factory has no foreman until the operator places one. The
+removal plan the operator approves says the foreman goes with its host, and
+removing any other host keeps `foreman` unchanged. Nothing moves the foreman to
+another host
+([worker lifecycle §The foreman's host](worker-lifecycle.md#the-foremans-host)).
+
 `dispatchSettingsOf(instance, key)` in `src/domain/instance.ts` is the one
 statement of this rule: the foreman's dispatch settings for the foreman's host,
 none for every other. The plan (`plannedDispatch`), apply's dispatch stage and
@@ -82,6 +91,8 @@ none for every other. The plan (`plannedDispatch`), apply's dispatch stage and
 | Each worker's planned dispatch from placement | domain (pure) | `src/domain/plan.ts` (`plannedDispatch`) |
 | Apply's dispatch stage and `status` reading placement | application | `src/application/apply-factory.ts`, `src/application/status.ts` |
 | A schema-1 factory.json's foreman (`migrateToV2`) | domain (pure) | `src/domain/instance-migration.ts` |
+| The foreman removed with its host (`foremanGoesWith`, `withoutHost`) | domain (pure) | `src/domain/host-removal.ts` |
+| The removal plan's foreman line | cli | `src/cli/presentation/plan.ts` (`describeRemovalPlan`) |
 
 Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
 `hosts[].dispatch` unknown, completeness and `dispatchSettingsOf`),
@@ -93,8 +104,16 @@ activated, another host's schedule removed), `tests/application/status.test.ts`
 (a schedule left on another host does not match factory.json),
 `tests/domain/instance-migration.test.ts` (each row of the migration's rule and
 its refusal), `tests/application/upgrade.test.ts` (the plan made from the
-migrated document requesting dispatch on the foreman's host alone).
+migrated document requesting dispatch on the foreman's host alone),
+`tests/domain/host-removal.test.ts` (the foreman's host removed leaving a valid
+v2 document without `foreman`, the last host too; another host's removal keeping
+it), `tests/application/worker-lifecycle.test.ts` and `tests/cli/worker.test.ts`
+(terminate's removal plan saying the foreman goes, the document written without
+it, and `--keep` writing nothing), `tests/cli/presentation/plan.test.ts` (the
+removal plan's foreman line).
 
 Introduced by [#181](https://github.com/yaunder/fffactory/issues/181), the
-migration's placement by [#182](https://github.com/yaunder/fffactory/issues/182)
+migration's placement by [#182](https://github.com/yaunder/fffactory/issues/182),
+terminate's removal of the foreman with its host by
+[#183](https://github.com/yaunder/fffactory/issues/183)
 ([phase 2](../roadmap/factory-foreman/phases/phase-2.md)).

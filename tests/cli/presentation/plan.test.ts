@@ -1109,7 +1109,9 @@ describe("the removal plan shown for approval (worker-lifecycle §Terminate (rem
   // TODO(re-evaluate when epic #18 restyles `worker terminate`): replace these unstyled lines
   // with the removal plan's blocks.
   test("names the factory, Terraform's changes, the factory.json edit and the devices", () => {
-    expect(describeRemovalPlan({ target: TARGET, changes: deleting, worker: BUILDER_1 })).toEqual([
+    expect(
+      describeRemovalPlan({ target: TARGET, changes: deleting, worker: BUILDER_1, foreman: false }),
+    ).toEqual([
       "Removal plan:",
       "  Configuration: /work/.fffactory/factory.json",
       "  Factory: Test factory (fff-abcd1234)",
@@ -1121,8 +1123,23 @@ describe("the removal plan shown for approval (worker-lifecycle §Terminate (rem
       "factory.json: remove host builder-1.",
       "Tailnet: delete the devices named fff-abcd1234-builder-1 that carry the factory's tag.",
     ]);
-    expect(describeRemovalPlan({ target: TARGET, changes: [], worker: BUILDER_1 })).toContain(
-      "Infrastructure: no changes.",
-    );
+    expect(
+      describeRemovalPlan({ target: TARGET, changes: [], worker: BUILDER_1, foreman: false }),
+    ).toContain("Infrastructure: no changes.");
+  });
+
+  test("on the foreman's host, says the foreman goes with it (foreman §Placement)", () => {
+    const lines = describeRemovalPlan({
+      target: TARGET,
+      changes: deleting,
+      worker: BUILDER_1,
+      foreman: true,
+    });
+    expect(lines.slice(-3)).toEqual([
+      "factory.json: remove host builder-1.",
+      "factory.json: remove the foreman with its host builder-1; the factory has no foreman " +
+        "until you place one.",
+      "Tailnet: delete the devices named fff-abcd1234-builder-1 that carry the factory's tag.",
+    ]);
   });
 });

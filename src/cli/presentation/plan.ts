@@ -92,11 +92,15 @@ function describeInfrastructure(changes: readonly ResourceChange[]): string[] {
   ];
 }
 
-/** The removal plan, as the operator approves it with the host key. */
+/**
+ * The removal plan, as the operator approves it with the host key; on the foreman's host it says
+ * the foreman goes from factory.json with it.
+ */
 export function describeRemovalPlan(plan: {
   readonly target: PlanTarget;
   readonly changes: readonly ResourceChange[];
   readonly worker: WorkerIdentity;
+  readonly foreman: boolean;
 }): string[] {
   const { worker } = plan;
   return [
@@ -104,6 +108,12 @@ export function describeRemovalPlan(plan: {
     ...describeTarget(plan.target),
     ...describeInfrastructure(plan.changes),
     `factory.json: remove host ${worker.key}.`,
+    ...(plan.foreman
+      ? [
+          `factory.json: remove the foreman with its host ${worker.key}; the factory has no ` +
+            "foreman until you place one.",
+        ]
+      : []),
     `Tailnet: delete the devices named ${worker.hostname} that carry the factory's tag.`,
   ];
 }
