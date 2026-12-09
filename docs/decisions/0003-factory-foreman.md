@@ -1,7 +1,7 @@
 # 0003 — The factory foreman
 
 Status: adopted. Extends [0002](0002-fffactory-v2.md); does not supersede it.
-The foreman design, `docs/designs/factory-foreman.md`, is pending. The
+The [foreman design](../designs/factory-foreman.md) describes the direction. The
 [roadmap](../roadmap/factory-foreman/roadmap.md) sequences the work and records
 the reasoning behind each choice.
 
