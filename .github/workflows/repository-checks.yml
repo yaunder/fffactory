@@ -37,3 +37,4 @@ jobs:
           python3 assets/steps/dispatch/tests/test_dispatch_schedule.py
           python3 assets/steps/control-plane/tests/test_paseo_auth.py
           python3 assets/steps/control-plane/tests/test_paseo_config.py
+          python3 assets/steps/control-plane/tests/test_node_floor.py

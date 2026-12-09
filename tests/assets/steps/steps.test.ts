@@ -13,7 +13,12 @@ const ROOT = join(import.meta.dir, "../../..");
 const STEPS = join(ROOT, "assets/steps");
 const SCRIPTS = (await readdir(STEPS)).filter((name) => name.endsWith(".sh")).sort();
 const CONTROL_PLANE = join(STEPS, "control-plane");
-const CONTROL_PLANE_SCRIPTS = ["paseo-auth.sh", "paseo-config.sh", "setup-host.sh"];
+const CONTROL_PLANE_SCRIPTS = [
+  "node-floor.sh",
+  "paseo-auth.sh",
+  "paseo-config.sh",
+  "setup-host.sh",
+];
 const DISPATCH_RUNTIME = [
   "src/host/dispatcher.ts",
   "assets/steps/dispatch/dispatch-schedule.sh",
@@ -196,6 +201,38 @@ describe("the release-owned Paseo programs", () => {
   });
 
   /**
+   * `tests/test_node_floor.py` runs the floor check itself over stand-in Node.js versions; this
+   * checks that `versions.env` names the floor, that setup requires it like the pin, and that
+   * setup runs the check on the `node` `paseo` runs under before it can skip or download.
+   */
+  test("versions.env names the pinned Paseo's Node.js floor, and setup requires it", async () => {
+    const versions = await readFile(join(CONTROL_PLANE, "versions.env"), "utf8");
+    expect(versions).toMatch(/^PASEO_NODE_MIN=22\.16\.0$/m);
+    expect(versions).toMatch(/engines\.node/);
+    const setup = await readFile(join(CONTROL_PLANE, "setup-host.sh"), "utf8");
+    const position = (pattern: RegExp) => setup.search(pattern);
+    const required = position(/\n: "\$\{PASEO_NODE_MIN:\?[^}\n]+\}"\n/);
+    expect(required).toBeGreaterThan(position(/\nsource "\$\{script_dir\}\/versions\.env"\n/));
+    expect(required).toBeGreaterThan(-1);
+    expect(setup).toMatch(/\[\[ -x \$\{script_dir\}\/node-floor\.sh &&/);
+  });
+
+  test("setup refuses a Node.js below the floor before it changes anything, skips or downloads", async () => {
+    const setup = await readFile(join(CONTROL_PLANE, "setup-host.sh"), "utf8");
+    const position = (pattern: RegExp) => setup.search(pattern);
+    // As factory, on factory's PATH, where paseo's `/usr/bin/env` shebang finds its node.
+    const floor = position(
+      /\nfactory_command "\$\{script_dir\}\/node-floor\.sh" "\$\{PASEO_NODE_MIN\}" \|\| exit 1\n/,
+    );
+    expect(floor).toBeGreaterThan(position(/\n: "\$\{PASEO_NODE_MIN:\?/));
+    expect(floor).toBeGreaterThan(-1);
+    expect(position(/\ninstall -d /)).toBeGreaterThan(floor);
+    expect(position(/installed="\$\(factory_command paseo --version/)).toBeGreaterThan(floor);
+    expect(position(/npm-22 pack/)).toBeGreaterThan(floor);
+    expect(setup.match(/node-floor\.sh" /g)).toHaveLength(1);
+  });
+
+  /**
    * The daemon authenticates against the bcrypt hash setup merged into config.json, so it never
    * holds `PASEO_PASSWORD`, which every agent, tool and hook it launches would inherit.
    */
@@ -273,6 +310,30 @@ describe("no SSM in the worker path", () => {
 });
 
 describe("the pins and the plugin manifest", () => {
+  /**
+   * Paseo 0.19 and later give every agent Paseo's MCP tools, and 0.20 and later refuse to launch
+   * a Claude Code older than 2.1.326 with them (control-plane.md §The Paseo pin), so the two pins move
+   * together. `just paseo-check` proves the pair against the real Paseo; this keeps either pin
+   * from moving alone.
+   */
+  test("the pinned Claude Code is one the pinned Paseo's agent tools accept", async () => {
+    const pin = async (file: string, name: string) => {
+      const text = await readFile(join(STEPS, file), "utf8");
+      const version = text.match(new RegExp(`^${name}=(\\d+)\\.(\\d+)\\.(\\d+)$`, "m"));
+      expect(version).not.toBeNull();
+      return (version ?? []).slice(1).map(Number);
+    };
+    const atLeast = (version: number[], floor: number[]) => {
+      const at = version.findIndex((part, index) => part !== floor[index]);
+      return at === -1 || (version[at] ?? 0) > (floor[at] ?? 0);
+    };
+    const paseo = await pin("control-plane/versions.env", "PASEO_VERSION");
+    const claude = await pin("versions.env", "CLAUDE_CODE_VERSION");
+    expect(atLeast(paseo, [0, 20, 0]) && !atLeast(claude, [2, 1, 326])).toBe(false);
+    expect(atLeast([2, 1, 326], [2, 1, 326]) && !atLeast([2, 1, 302], [2, 1, 326])).toBe(true);
+    expect(atLeast([0, 20, 3], [0, 20, 0]) && !atLeast([0, 19, 3], [0, 20, 0])).toBe(true);
+  });
+
   test("the manifest passes the plugins step's own validator", async () => {
     expect(
       pluginPins(JSON.parse(await readFile(join(STEPS, "plugins.json"), "utf8"))),

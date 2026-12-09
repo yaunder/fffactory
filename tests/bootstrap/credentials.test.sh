@@ -151,7 +151,7 @@ printf '%s\n' "$*" >>/tmp/claude.args
 settings=/etc/claude-code/managed-settings.json
 helper="$(sed -n 's/.*"apiKeyHelper": "\(.*\)".*/\1/p' "$settings" 2>/dev/null || true)"
 case "${1:-} ${2:-}" in
-  # As Claude Code 2.1.302 does: a configured helper passes, and it is not run.
+  # As Claude Code 2.1.302 and 2.1.337 do: a configured helper passes, and it is not run.
   "auth status") [[ -n $helper ]] ;;
   "-p "*)
     [[ -n $helper ]] || { echo "Not logged in" >&2; exit 1; }

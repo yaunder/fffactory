@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 
-"""Exercise schedule reconciliation with the pinned CLI's (Paseo 0.15.0) JSON contract."""
+"""Exercise schedule reconciliation with the pinned CLI's (Paseo 0.20.3) JSON contract.
+
+The mock departs from it in one place: it lists and inspects a schedule whose target is an
+existing agent, which the real `schedule ls` hides and `schedule inspect` refuses with
+`Schedule not found` (0.15.0 and 0.20.3 alike). The `existing-agent target` subtest therefore
+drives a branch the real CLI never reaches; see the reconciler's TODO.
+"""
 
 import json
 import os
@@ -26,6 +32,10 @@ record = json.loads(state.read_text())
 def flag(name, default=None):
     return args[args.index(name)+1] if name in args else default
 def save(value): state.write_text(json.dumps(value))
+# TODO(re-evaluate when the reconciler is ported to TypeScript or `schedule ls --all` shows a
+# factory-dispatch schedule that targets an existing agent): hide such a schedule from ls
+# (Paseo lists it only with --all) and refuse it on inspect with "Schedule not found", as
+# Paseo 0.15.0 and 0.20.3 do.
 if args[:2] == ["schedule", "ls"]:
     rows = [] if record is None else [{"id":record["id"],"name":record["name"]}]
     if os.environ.get("MOCK_DUPLICATE") == "1":
@@ -278,6 +288,10 @@ class DispatchScheduleTest(unittest.TestCase):
             ("completed", lambda schedule: schedule.update(status="completed")),
             ("thinking option", lambda schedule:
                 schedule["target"]["config"].update(thinkingOptionId="high")),
+            # TODO(re-evaluate when the reconciler is ported to TypeScript or `schedule ls --all`
+            # shows a factory-dispatch schedule that targets an existing agent): the real CLI
+            # hides and refuses this schedule, so this case passes only because the mock lists
+            # and inspects it.
             ("existing-agent target", lambda schedule: schedule.update(
                 target={"type": "agent", "agentId": "agent-1"})),
         )

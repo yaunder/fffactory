@@ -122,6 +122,12 @@ if [[ ${matches} == false && ${mode} == apply ]]; then
     # Paseo's update reaches only new-agent schedules, has no thinking option flag, and
     # cannot reopen a completed schedule. Recreate only when an in-place update cannot
     # reach the declared state: recreating drops the schedule's identity and run history.
+    # TODO(re-evaluate when the reconciler is ported to TypeScript or `schedule ls --all`
+    # shows a factory-dispatch schedule that targets an existing agent): list with
+    # `schedule ls --all` and delete such a schedule by ID. Paseo 0.15.0 and 0.20.3 hide it
+    # from `schedule ls` and refuse it on `inspect`, so the reconciler never sees one: the
+    # `.target.type` test above never holds, and the reconciler would create a second
+    # schedule beside it.
     "${paseo}" schedule delete "${ids}" --json >/dev/null
     "${paseo}" schedule create --cron "$(jq -r .cron <<<"${desired}")" \
       --timezone "$(jq -r .timezone <<<"${desired}")" \

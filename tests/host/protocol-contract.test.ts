@@ -437,8 +437,8 @@ describe("host work inspect, both sides", () => {
 });
 
 /**
- * A worker's Paseo, as 0.15.0 answers: a dispatched agent waiting on a permission, an agent at
- * work, a dispatched agent whose turn ended, and one not loaded.
+ * A worker's Paseo, as 0.20.3 answers, its rows trimmed: a dispatched agent waiting on a
+ * permission, an agent at work, a dispatched agent whose turn ended, and one not loaded.
  */
 const PASEO: ProcessRunner = async (argv) => {
   const rows = [
@@ -539,7 +539,7 @@ describe("dispatch reconcile with its repository registration, both sides", () =
 
   /**
    * A worker placing alpha, team/beta, gamma and delta, gamma not yet cloned, whose schedule
-   * reconciles and whose Paseo, as 0.15.0 answers, already has alpha and refuses delta.
+   * reconciles and whose Paseo, as 0.20.3 answers, already has alpha and refuses delta.
    */
   async function registeringWorker(): Promise<ProcessRunner> {
     const repositories: Repository[] = ["alpha", "team/beta", "gamma", "delta"].map((path) => ({

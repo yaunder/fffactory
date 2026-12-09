@@ -1,7 +1,7 @@
 /**
  * The Paseo execution backend (`docs/specs/execution-backend.md` §The `ExecutionBackend`
  * contract) over a scripted runner: the exact commands it runs, as `factory` through the active
- * release's auth wrapper, Paseo 0.15.0's answers, and that no password reaches an argument, an
+ * release's auth wrapper, Paseo 0.20.3's answers, and that no password reaches an argument, an
  * environment or a result.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -133,7 +133,7 @@ function worker(
 const backend = (run: ProcessRunner, options: { isRoot?: boolean; now?: () => Date } = {}) =>
   paseoBackend(worker(run, options), BUDGET_MS);
 
-/** A row of `paseo project ls --json`, as Paseo 0.15.0 prints it. */
+/** A row of `paseo project ls --json`, as Paseo 0.20.3 prints it. */
 function project(path: string) {
   return { projectId: `proj-${path.length}`, name: path.split("/").at(-1), kind: "git", path };
 }
@@ -304,21 +304,32 @@ describe("registering the placed checkouts as Paseo projects", () => {
   });
 });
 
-/** A row of `paseo ls --json`, as Paseo 0.15.0 prints it. */
+/**
+ * A row of `paseo ls --json`, as Paseo 0.20.3 prints it for an agent launched with a model and
+ * no label: 0.15.0's row printed neither the timestamps nor `archivedAt`, `background`, `labels`
+ * and `workspaceId`. The adapter reads only `id` and `status`.
+ */
 function row(id: string, status: string) {
   return {
     id,
     shortId: id.slice(0, 7),
     name: "Fix the build",
-    provider: "claude",
+    provider: "claude/claude-sonnet-5",
     thinking: "auto",
     status,
     cwd: "/workspace/repos/factory",
     created: "2 hours ago",
+    createdAt: "2026-12-09T05:00:00.000Z",
+    updatedAt: "2026-12-09T05:12:00.000Z",
+    lastUserMessageAt: "2026-12-09T05:00:00.000Z",
+    archivedAt: null,
+    background: false,
+    labels: {},
+    workspaceId: "wks_0f1e2d3c4b5a6978",
   };
 }
 
-/** `paseo agent inspect ID --json`, as Paseo 0.15.0 prints it, trimmed to what matters. */
+/** `paseo agent inspect ID --json`, as Paseo 0.20.3 prints it, trimmed to what matters. */
 function inspection(id: string, pending: readonly { id: string; tool: string }[]): ProcessOutcome {
   return json({
     Id: id,
@@ -743,7 +754,7 @@ const LAUNCH = [
   "/fff:work-epic 101\n\nWork it.",
 ];
 
-/** A scripted Paseo launching every run as `agent-1`, as 0.15.0 answers `run --no-wait --json`. */
+/** A scripted Paseo launching every run as `agent-1`, as 0.20.3 answers `run --no-wait --json`. */
 const launching = (answer: ProcessOutcome = json({ agentId: "agent-1", status: "running" })) =>
   recording(([verb]) => (verb === "run" ? answer : exited(2, "", "unknown command")));
 
