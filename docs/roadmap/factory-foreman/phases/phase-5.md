@@ -19,3 +19,14 @@ When ready to execute this phase:
   /plan-chat
 
 The handoff skill will read this file as its starting point. Direction-level decisions: docs/roadmap/factory-foreman/direction/decisions.md
+
+## Captured tasks
+Epic: #204 — Foreman phase 5 — dispatch across workers
+- #205 — T1 — The foreman is told where every repository is placed
+- #206 — T2 — Launching on a remote target
+- #207 — T3 — The worker prepares a checkout on request
+- #208 — T4 — The foreman prepares a remote target
+- #209 — T5 — Choosing a target
+- #210 — T6 — The foreman's tick dispatches across workers
+- #211 — T7 — Adoption is checked across every placed repository
+- #212 — T8 — A host that runs only the foreman; the phase's docs
