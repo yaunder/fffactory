@@ -317,10 +317,13 @@ rules are `src/domain/dispatch-policy.ts`, its reads and launch
    launched for it, finished or not (`existing dispatched agent`): an epic is
    never launched twice. That ask names no lane, so a run launched before
    lanes still holds its epic. Before the
-   launch, the release's repository program plans then applies the placed
-   checkouts (`sync-repositories.sh --plan`, `--apply`), the checkout is checked
-   again as above, fetched, and must be at `origin/BRANCH`; any refusal skips
-   the epic with its reason (a diverged checkout's `DIVERGED`, from `--plan`).
+   launch, it prepares the checkout, the one preparation `host dispatch prepare`
+   also runs on request ([host protocol §dispatch prepare](host-protocol.md#dispatch-prepare),
+   `prepareCheckout`): the release's repository program plans then applies the
+   placed checkouts (`sync-repositories.sh --plan`, `--apply`), the checkout is
+   checked again as above, fetched, and must be at `origin/BRANCH`; a refusal
+   skips the epic with its reason (a diverged checkout's `DIVERGED`, from
+   `--plan`).
    It launches through the backend's `startRun`
    ([execution backend §Start](execution-backend.md#start)): the epic's launch
    identity, in the epic lane, the checkout, `origin/BRANCH`, the branch
@@ -399,7 +402,8 @@ of its number no duplicate),
 the caller's environment reaching them and the backend, a run for another epic
 or another repository's run for the same epic being no duplicate, the
 end-to-end launch and duplicate list through the Paseo backend, the lock and
-the Python dispatcher's, the failures of a tick (the epic's runs unreadable, a
+the Python dispatcher's, the preparation `host dispatch prepare` runs on
+request (each refusal, the same as the tick's for the same checkout), the failures of a tick (the epic's runs unreadable, a
 run not started, the host configuration missing or another worker's) and output
 that is not UTF-8.
 `tests/domain/dispatch-policy.test.ts` covers the rules (a standalone issue's
@@ -701,8 +705,9 @@ configuration flag alone.
 | The versioned desired and observed dispatch documents, the not-requested projection that stops dispatch and how stopping ended (`DispatchStop`) | domain (pure) | `src/domain/dispatch-projection.ts` |
 | The root endpoint, asset installation, privilege drop, persisted observation, the trigger reconciled and inspected through `DispatchTrigger`, and registering the placed checkouts present on disk after the schedule | host | `src/host/dispatch.ts` |
 | Dispatch policy: the placed repositories, which issues are standalone work (`standaloneIssue`), readiness, each lane's capacity by the busy rule against its configured slots (`capacityReached`), the launch's names and invocation by kind (`workEpicInvocation`, `workIssueInvocation`, its TODO), the pickup comment and its marker's hold (`pickupComment`, `isPickupMarker`), and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
-| The dispatcher: epics and standalone issues (`epicTick`, `issueTick`), GitHub and Git reads as `factory`, the host configuration's factory and host key, dispatch's login and each epic's or issue's comments, the pickup comment posted after a launch, its only GitHub write, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check (also in process from root for `dispatch adoption`), the runs from the backend for each lane's capacity and the duplicate check, the launch through its `startRun`, naming no backend's command | host | `src/host/dispatcher.ts` |
-| `host dispatch run [--adoption-only]`, refused as root | host (driving) | `src/cli/commands/host.ts` |
+| The dispatcher: epics and standalone issues (`epicTick`, `issueTick`), GitHub and Git reads as `factory`, the host configuration's factory and host key, dispatch's login and each epic's or issue's comments, the pickup comment posted after a launch, its only GitHub write, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check (also in process from root for `dispatch adoption`), the runs from the backend for each lane's capacity and the duplicate check, the checkout's preparation (`prepareCheckout`, also `host dispatch prepare`'s), the launch through its `startRun`, naming no backend's command | host | `src/host/dispatcher.ts` |
+| The preparation's document and its parser (`preparationJson`, `parsePreparation`) | domain (pure) | `src/domain/dispatch-preparation.ts` |
+| `host dispatch run [--adoption-only]` and `host dispatch prepare ALIAS --json`, refused as root | host (driving) | `src/cli/commands/host.ts` |
 | The dispatch skill | release assets | `assets/steps/dispatch/skill/` |
 
 The trigger's seam, its Paseo adapter and the schedule reconciler's layers are in
@@ -731,3 +736,5 @@ workflow queue's words backend-neutral:
 configured slots: [#190](https://github.com/yaunder/fffactory/issues/190).
 The pickup comment: [#165](https://github.com/yaunder/fffactory/issues/165). Standalone issues
 with `work-issue`: [#166](https://github.com/yaunder/fffactory/issues/166).
+The checkout's preparation on request, `host dispatch prepare`:
+[#207](https://github.com/yaunder/fffactory/issues/207).

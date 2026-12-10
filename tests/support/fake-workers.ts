@@ -626,6 +626,9 @@ export function fakeWorker(
     runDispatch: async () => {
       throw new Error("host dispatch run was not expected");
     },
+    prepareDispatch: async () => {
+      throw new Error("host dispatch prepare was not expected");
+    },
     inspectWork: async () => {
       throw new Error("host work inspect was not expected");
     },

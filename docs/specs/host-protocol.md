@@ -1445,6 +1445,70 @@ timeline.
 | As root | 1, nothing: `fffactory host dispatch run: run it as factory, never root; the dispatch skill runs it` on standard error |
 | With anything else | 1, nothing |
 
+## dispatch prepare
+
+```text
+/opt/fffactory/current/bin/fffactory host dispatch prepare ALIAS --json
+```
+
+The dispatcher's preparation of one placed checkout, on request
+([dispatch §The dispatcher](dispatch.md#the-dispatcher)): the foreman runs it
+on a worker as `factory`, with the active release's executable, to bring the
+checkout it launches from to its declared remote branch. It is not run through
+the activator, and it takes no lock, neither the host-operation lock nor the
+dispatch lock, which the foreman's tick holds on its own host while it asks.
+The operator's fffactory never runs it. It needs no dispatch projection, host
+configuration or dispatch directory: it reads only the worker's own repository
+manifest (`REPOSITORY_MANIFEST_PATH`), for the repository placed on its host
+(its hostname up to the first dot) by `ALIAS`, and decides the checkout's path
+from it; the caller names nothing else. In order, as the dispatcher's own
+preparation, one function for both (`prepareCheckout`, `src/host/dispatcher.ts`):
+
+1. The release's repository program plans, then applies, the placed checkouts
+   (`sync-repositories.sh --plan`, then `--apply`, given
+   `FACTORY_REPOSITORY_ROOT`).
+2. The checkout must be the clean primary clone the manifest declares (not a
+   link, its own Git top level, the declared GitHub remote, the declared
+   branch, nothing uncommitted or untracked).
+3. It fetches `origin BRANCH` (`git fetch --no-tags`).
+4. HEAD must be at `origin/BRANCH`.
+
+Each command runs in the environment and directory it was started with, the
+checkout's Git commands in the checkout, within 15 minutes. The first refusal
+ends it, with today's reason: the repository program's own (`DIRTY`, `BRANCH`,
+`AHEAD`, `DIVERGED`, a wrong origin, a link in place of the checkout, each with
+the command that refused), or the checkout's (`not a primary checkout`, `wrong
+origin remote`, `checkout is dirty`, `checkout is not at origin/BRANCH`, ...).
+
+It prints one document on one line of standard output
+(`src/domain/dispatch-preparation.ts`, `preparationJson`), not versioned:
+
+```json
+{"prepared":{"repository":"product","checkout":"/workspace/repos/product","base":"origin/main"}}
+{"refused":{"repository":"product","reason":"... DIVERGED product local main diverged from origin/main; left untouched"}}
+```
+
+`repository` is the alias asked, `checkout` the checkout's absolute path and
+`base` `origin/BRANCH`, where its HEAD is. An alias the manifest does not place
+on the host is refused, `the repository is not placed on this host`
+(`NOT_PLACED`), running nothing.
+
+| Run | Exit and output |
+| --- | --- |
+| As `factory`, prepared or refused | 0, the document on one line of standard output; nothing on standard error |
+| As `factory`, it failed (the manifest missing, unreadable, not JSON or invalid, its host absent from it, a command that did not finish) | 1, nothing on standard output; `fffactory host dispatch prepare: <reason>` on one line on standard error |
+| As root | 1, nothing: `fffactory host dispatch prepare: run it as factory, never root; the foreman runs it` on standard error |
+| Without exactly one repository alias (a repository key's format), which is never echoed | 1, nothing: `fffactory host dispatch prepare: name one repository alias` on standard error |
+| Without `--json`, or with anything else | 1, nothing |
+
+`parsePreparation` reads the document back for the foreman from a target's
+output: its last non-empty line, whatever precedes it, stripped, which must be
+the document alone: exactly one of `prepared` and `refused`, `repository` an
+alias, `checkout` an absolute path without a control character, `base`
+`origin/` and a branch without whitespace or a control character, and `reason`
+not empty. Fields it does not know are ignored. A malformed document is named by
+its field, never quoted.
+
 ## agents
 
 ```text
@@ -1627,6 +1691,7 @@ byte and read back by the CLI side over the transport.
 | Domain | `src/domain/host-projection.ts` | The host projection, its canonical text and its parser. Pure. |
 | Domain | `src/domain/control-plane.ts` | fffactory's agent states, the busy rule (`workerActivity`), the activity and action documents, `activityJson`, `parseActivityDocument`. Pure. |
 | Domain | `src/domain/dispatch-projection.ts` | The dispatch projection, adoption and inspection documents, their parsers, and fixed inspect command. Pure. |
+| Domain | `src/domain/dispatch-preparation.ts` | `host dispatch prepare`'s document (`Preparation`), `preparationJson`, `parsePreparation` and `NOT_PLACED`. Pure. |
 | Domain | `src/domain/installation.ts` | `INSTALL_STEPS`, step results, the install state rule, the apply document and record, `Installation`, and reading the activator's answer. Pure. |
 | Domain | `src/domain/collector-installation.ts` | The collector's service and timer text, limits, state directory and configuration from the projection. Pure. |
 | Domain | `src/domain/readiness.ts` | The verify document, enrollment states, and the next actions the CLI names ([readiness](readiness.md)). Pure. |
@@ -1652,7 +1717,7 @@ byte and read back by the CLI side over the transport.
 | Worker | `src/host/unit-step.ts` | What the `collector` and `foreman` steps share: `systemctl` within the step's budget, and root's files written, removed and looked at. |
 | Worker | `src/host/verify.ts` | `workerVerifier`: the verifiers and enrollment checks. |
 | Worker | `src/host/dispatch.ts` | Dispatch adoption, installation, reconciliation and checked observation through the dispatch trigger, with privilege drop, and registering the placed checkouts through the execution backend after the schedule. |
-| Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host dispatch run`, the dispatcher, and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
+| Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host dispatch run`, the dispatcher, `host dispatch prepare`, its preparation of one checkout on request (`prepareCheckout`, the tick's own), and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
 | Worker | `src/host/dispatch-trigger.ts`, `src/host/paseo-trigger.ts` | `DispatchTrigger` and its one selection point; `paseoTrigger`, the Paseo adapter running the schedule reconciler as `factory` ([dispatch trigger](dispatch-trigger.md)). |
 | Worker | `src/host/work.ts` | `workerWork`: the work inspection, over the worker's working trees under the repository root and the execution backend's workspace roots, as `factory`, read-only, and the archive's backlog, from the collector's checkpoint and its discovery (`discoverSources` in `src/host/collect.ts`), as root. |
 | Worker | `src/host/control-plane.ts` | `workerControlPlane`: the control-plane activity, install, reload and restart, and `host agents`: privilege, the projection and the password read by reference, the rest asked of the execution backend. |
@@ -1663,7 +1728,7 @@ byte and read back by the CLI side over the transport.
 | Worker | `src/host/foreman-server.ts` | `workerForeman`: `host foreman serve`, the foreman's MCP server ([foreman §The MCP surface](foreman.md#the-mcp-surface)). |
 | Worker | `src/host/endpoint.ts` | `workerEndpoint`: all worker endpoints together. |
 | Worker | `assets/steps/` | The wrapped install steps, the pins and the plugin manifest. |
-| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch run, work, agents, collect and foreman serve operations. |
+| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch run, dispatch prepare, work, agents, collect and foreman serve operations. |
 
 Tests: `tests/host/protocol-contract.test.ts` is the contract: four worker
 filesystems (`tests/host/worker-scenarios.ts`: installed with enrollment
@@ -1690,12 +1755,22 @@ backend's runs over a scripted Paseo (the auth wrapper run as itself, in
 `factory`'s environment, the budget each command is given, an unreadable list),
 and `tests/cli/host.test.ts` its exit statuses and refusals, `host dispatch
 run`'s (its summary, its adoption report and exit 2, a failed tick's one line,
-root refused), and `host collect`'s
+root refused), `host dispatch prepare`'s (its document on one line, prepared or
+refused, a failure's one line, root and anything but one alias refused, no
+argument echoed), and `host collect`'s
 lines, exit statuses and refusals (root, no `--once`), and `host foreman
 serve`'s (its line, serving until its server closes, a failure's one line, root
 refused); `tests/host/collection.test.ts`
 runs `host collect --once` itself against a loopback instance metadata service
-and stub STS and S3 ([collector §Credentials and publishing](collector.md#credentials-and-publishing)). The other direction, a document the CLI sends, is
+and stub STS and S3 ([collector §Credentials and publishing](collector.md#credentials-and-publishing)).
+`tests/host/dispatcher.test.ts` runs `host dispatch prepare` itself over the
+dispatcher's temporary-root worker (a checkout brought to `origin/BRANCH` and
+prepared; each refusal: dirty, a wrong remote or branch, ahead, diverged, a
+link, the remote moved on after the sync; an unplaced alias; the same refusal
+as the tick's for the same checkout; the manifest's failures; root; no
+projection, configuration or lock needed), and
+`tests/domain/dispatch-preparation.test.ts` the document's round trip and its
+parser (the last non-empty line, each malformed field named, never quoted). The other direction, a document the CLI sends, is
 `tests/host/fixtures/dispatch-not-requested.json`, the projection that stops
 dispatch ([dispatch §Stopping dispatch](dispatch.md#stopping-dispatch)): the
 CLI side builds it byte for byte, and the worker side parses it without loss.

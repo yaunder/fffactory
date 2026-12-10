@@ -120,6 +120,10 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   environment. The exact Paseo commands are
   `paseo-backend.test.ts`'s. It holds the real dispatch lock (`flockExclusive`),
   and the Python dispatcher's under the temporary root's Paseo home where a case needs it.
+  It runs `host dispatch prepare` (`prepareDispatch`) over the same worker, from the temporary
+  root rather than the dispatch directory: each refusal from a checkout arranged for it (one
+  case's repository program wrapped to push to the remote after `--apply`), and the same
+  refusal as the tick's for the same checkout.
   `dispatch.test.ts` covers the activator's adoption over a scripted runner.
 - `paseo-trigger.test.ts` runs the Paseo trigger over a scripted runner: the reconciler's exact
   command, timeout and environment (`PASEO_HOME` and `FACTORY_PASEO_BIN` set there, and nowhere

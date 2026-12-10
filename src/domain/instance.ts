@@ -67,7 +67,8 @@ const S3_BUCKET_NAME_MAX = 63;
 /** Regions without S3's account-regional namespace, which names the log archive. */
 const NO_ACCOUNT_REGIONAL_NAMESPACE: readonly string[] = ["me-south-1", "me-central-1"];
 const REPOSITORY_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const isRepositoryKey = (value: string) => REPOSITORY_KEY.test(value);
+/** Whether `value` is a repository key, the alias a manifest places it by. */
+export const isRepositoryKey = (value: string) => REPOSITORY_KEY.test(value);
 const isHostKey = (value: string) => HOST_KEY.test(value);
 
 function parseWith<T>(expression: RegExp, message: string) {

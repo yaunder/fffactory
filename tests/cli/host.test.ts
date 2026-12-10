@@ -16,7 +16,13 @@ import {
   type DispatchSummary,
   dispatchSummaryJson,
 } from "../../src/domain/dispatch-policy";
-import type { DispatchTick } from "../../src/host/dispatcher";
+import {
+  NOT_PLACED,
+  type Preparation,
+  parsePreparation,
+  preparationJson,
+} from "../../src/domain/dispatch-preparation";
+import type { DispatchPreparation, DispatchTick } from "../../src/host/dispatcher";
 import { type WorkInspection, workInspectionJson } from "../../src/domain/work-inspection";
 import type { CollectionReport } from "../../src/host/collect";
 import type { HostCollection } from "../../src/host/collection";
@@ -267,6 +273,88 @@ describe("fffactory host dispatch run (dispatch §The dispatcher)", () => {
       expect(await run(args, cli.context)).toBe(1);
       expect({ out: cli.out, calls: cli.calls }).toEqual({ out: [], calls: [] });
     }
+  });
+});
+
+describe("fffactory host dispatch prepare (host protocol §dispatch prepare)", () => {
+  const PREPARED: Preparation = {
+    kind: "prepared",
+    repository: "product",
+    checkout: "/workspace/repos/product",
+    base: "origin/main",
+  };
+
+  function preparing(preparation: DispatchPreparation, isRoot = false) {
+    const calls: string[] = [];
+    const worker = fakeWorker(inspection(HOST), {
+      isRoot: () => isRoot,
+      prepareDispatch: async (alias) => {
+        calls.push(alias);
+        return preparation;
+      },
+    });
+    return { ...harness(new MemoryInstanceStore(), {}, { worker }), calls };
+  }
+
+  test("prints the prepared document on one line, exit 0", async () => {
+    const cli = preparing(PREPARED);
+    expect(await run(["host", "dispatch", "prepare", "product", "--json"], cli.context)).toBe(0);
+    expect(cli.out).toEqual([preparationJson(PREPARED)]);
+    expect(cli.err).toEqual([]);
+    expect(cli.calls).toEqual(["product"]);
+    expect(parsePreparation(cli.out.join("\n"))).toEqual({ ok: true, preparation: PREPARED });
+  });
+
+  test.each(["DIVERGED product local main diverged from origin/main; left untouched", NOT_PLACED])(
+    "prints a refusal as its document, exit 0: %s",
+    async (reason) => {
+      const refused: Preparation = { kind: "refused", repository: "product", reason };
+      const cli = preparing(refused);
+      expect(await run(["host", "dispatch", "prepare", "product", "--json"], cli.context)).toBe(0);
+      expect(cli.out).toEqual([preparationJson(refused)]);
+      expect(cli.err).toEqual([]);
+    },
+  );
+
+  test("a failure prints nothing on standard output and its reason on one line, exit 1", async () => {
+    const cli = preparing({ kind: "failed", reason: "the repository manifest is not JSON" });
+    expect(await run(["host", "dispatch", "prepare", "product", "--json"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host dispatch prepare: the repository manifest is not JSON",
+    ]);
+  });
+
+  test("refuses root, before anything is read", async () => {
+    const cli = preparing(PREPARED, true);
+    expect(await run(["host", "dispatch", "prepare", "product", "--json"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.calls).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host dispatch prepare: run it as factory, never root; the foreman runs it",
+    ]);
+  });
+
+  test("needs --json and one repository alias, never echoing what it was given", async () => {
+    for (const args of [
+      ["host", "dispatch", "prepare", "product"],
+      ["host", "dispatch", "prepare", "--json"],
+      ["host", "dispatch", "prepare", "product", "other", "--json"],
+      ["host", "dispatch", "prepare", "product", "--json", "--force"],
+      ["host", "dispatch", "prepare", "../secret-value", "--json"],
+      ["host", "dispatch", "prepare", "-secret-value", "--json"],
+    ]) {
+      const cli = preparing(PREPARED);
+      expect(await run(args, cli.context)).toBe(1);
+      expect({ out: cli.out, calls: cli.calls }).toEqual({ out: [], calls: [] });
+      expect(cli.err.join("\n")).not.toContain("secret-value");
+    }
+  });
+
+  test("--help names it", async () => {
+    const { context, out } = harness(new MemoryInstanceStore());
+    expect(await run(["host", "--help"], context)).toBe(0);
+    expect(out).toContain("       fffactory host dispatch prepare ALIAS --json");
   });
 });
 

@@ -29,6 +29,7 @@ import {
   dispatchProjectionJson,
 } from "../../src/domain/dispatch-projection";
 import { type Pickup, pickupComment } from "../../src/domain/dispatch-policy";
+import { NOT_PLACED } from "../../src/domain/dispatch-preparation";
 import { hostProjection, hostProjectionJson } from "../../src/domain/host-projection";
 import { WORKER_PATHS } from "../../src/domain/host-protocol";
 import type { FactoryId, HostKey, Lanes, Release } from "../../src/domain/instance";
@@ -1836,6 +1837,232 @@ describe("the checkout (dispatch §The dispatcher)", () => {
     },
     SLOW,
   );
+});
+
+/**
+ * `host dispatch prepare ALIAS` as `factory`, from wherever its caller runs it (`root`, not the
+ * dispatch directory), with the backend `chosen` if given, which it never asks.
+ */
+function prepare(
+  alias = "product",
+  options: { isRoot?: boolean; chosen?: ReturnType<typeof backend> } = {},
+) {
+  const caller: DispatchCaller = { environment, cwd: () => root };
+  const select = (options.chosen ?? backend()).select;
+  return workerDispatcher(worker(options.isRoot), caller, select).prepareDispatch(alias);
+}
+
+/** A commit on the remote's `main` the checkout does not have, pushed from another clone. */
+async function pushedElsewhere(file = "remote.txt") {
+  const other = join(root, "other");
+  git(["clone", "--quiet", files.remote, other]);
+  git(["config", "user.name", "Test"], other);
+  git(["config", "user.email", "test@example.invalid"], other);
+  await writeFile(join(other, file), "remote");
+  git(["add", file], other);
+  git(["commit", "--quiet", "-m", "Remote work"], other);
+  git(["push", "--quiet", "origin", "main"], other);
+  return other;
+}
+
+/** A commit on the checkout's `main` the remote does not have. */
+async function committedLocally() {
+  await writeFile(join(files.checkout, "local.txt"), "local");
+  git(["add", "local.txt"], files.checkout);
+  git(["commit", "--quiet", "-m", "Local work"], files.checkout);
+}
+
+/** The modes the release's repository program was run in, in order. */
+const syncModes = async () =>
+  (await readFile(files.sync, "utf8").catch(() => "")).split("\n").filter(Boolean);
+
+describe("preparing a checkout on request (host protocol §dispatch prepare)", () => {
+  test(
+    "plans then applies the placed checkouts and answers the checkout prepared at origin/BRANCH",
+    async () => {
+      const other = await pushedElsewhere();
+      const chosen = backend();
+      expect(await prepare("product", { chosen })).toEqual({
+        kind: "prepared",
+        repository: "product",
+        checkout: files.checkout,
+        base: "origin/main",
+      });
+      expect(await syncModes()).toEqual(["--plan", "--apply"]);
+      expect(git(["rev-parse", "HEAD"], files.checkout)).toBe(git(["rev-parse", "HEAD"], other));
+      // It asks neither GitHub nor the execution backend anything.
+      expect(await lines(files.gh)).toEqual([]);
+      expect(chosen.calls).toEqual([]);
+    },
+    SLOW,
+  );
+
+  test(
+    "needs no dispatch projection, host configuration or dispatch directory, and takes no lock",
+    async () => {
+      // The foreman's tick holds the dispatch lock on its own host while it prepares there.
+      await rm(join(root, DISPATCH_PROJECTION_PATH));
+      await rm(join(root, WORKER_PATHS.configuration));
+      const path = join(root, DISPATCH_LOCK);
+      await mkdir(dirname(path), { recursive: true });
+      const held = await flockExclusive(path);
+      if (held === undefined) throw new Error("the lock was not taken");
+      try {
+        expect(await prepare()).toMatchObject({ kind: "prepared" });
+      } finally {
+        held.release();
+      }
+    },
+    SLOW,
+  );
+
+  test.each([
+    [
+      "a dirty checkout",
+      () => writeFile(join(files.checkout, "dirty.txt"), "local change"),
+      "DIRTY",
+      ["--plan"],
+    ],
+    [
+      "a wrong remote",
+      async () => {
+        git(["remote", "set-url", "origin", "https://github.com/acme/other.git"], files.checkout);
+      },
+      "origin is https://github.com/acme/other.git",
+      ["--plan"],
+    ],
+    [
+      "a wrong branch",
+      async () => {
+        git(["checkout", "--quiet", "-b", "elsewhere"], files.checkout);
+      },
+      "BRANCH",
+      ["--plan"],
+    ],
+    [
+      "a diverged checkout",
+      async () => {
+        await pushedElsewhere();
+        await committedLocally();
+      },
+      "DIVERGED",
+      ["--plan"],
+    ],
+    ["a checkout ahead of its remote", committedLocally, "AHEAD", ["--plan"]],
+    [
+      "a link in place of the checkout",
+      async () => {
+        const elsewhere = join(root, "elsewhere");
+        git(["clone", "--quiet", files.remote, elsewhere]);
+        git(["remote", "set-url", "origin", REMOTE], elsewhere);
+        await rm(files.checkout, { recursive: true, force: true });
+        await symlink(elsewhere, files.checkout);
+      },
+      "destination contains a symbolic link",
+      ["--plan"],
+    ],
+    [
+      "a remote that moved on after the sync",
+      async () => {
+        // The sync leaves the checkout at the remote's main; a push lands before the fetch.
+        const other = join(root, "other");
+        git(["clone", "--quiet", files.remote, other]);
+        git(["config", "user.name", "Test"], other);
+        git(["config", "user.email", "test@example.invalid"], other);
+        const real = join(REPOSITORY_STEPS, "sync-repositories.sh");
+        const late = [
+          `printf 'late\\n' > '${other}/late.txt'`,
+          `git -C '${other}' add late.txt`,
+          `git -C '${other}' commit --quiet -m Late`,
+          `git -C '${other}' push --quiet origin main`,
+        ].join(" && ");
+        await writeFile(
+          join(root, SYNC_SCRIPT),
+          `#!/bin/sh\nprintf '%s\\n' "$1" >> '${files.sync}'\n'${real}' "$@" || exit\nif [ "$1" = --apply ]; then ${late} >/dev/null; fi\n`,
+          { mode: 0o755 },
+        );
+      },
+      "checkout is not at origin/main",
+      ["--plan", "--apply"],
+    ],
+  ])(
+    "refuses %s with today's reason, exit 0's document",
+    async (_name, arrange, reason, modes) => {
+      await arrange();
+      const preparation = await prepare();
+      expect(preparation).toMatchObject({ kind: "refused", repository: "product" });
+      expect(preparation.kind === "refused" && preparation.reason).toContain(reason);
+      expect(await syncModes()).toEqual(modes);
+    },
+    SLOW,
+  );
+
+  test(
+    "refuses an alias the manifest does not place on its host, running nothing",
+    async () => {
+      expect(await prepare("other")).toEqual({
+        kind: "refused",
+        repository: "other",
+        reason: NOT_PLACED,
+      });
+      expect(await syncModes()).toEqual([]);
+    },
+    SLOW,
+  );
+
+  test(
+    "is the tick's own preparation: the same checkout refused for the same reason",
+    async () => {
+      await pushedElsewhere();
+      await committedLocally();
+      const preparation = await prepare();
+      if (preparation.kind !== "refused") throw new Error("the checkout was prepared");
+      const summary = await invoke();
+      expect(summary.started).toEqual([]);
+      expect(summary.skipped).toEqual([
+        { repository: "product", epic: 101, reason: preparation.reason },
+      ]);
+    },
+    SLOW,
+  );
+
+  test.each([
+    ["no manifest", () => rm(join(root, REPOSITORY_MANIFEST_PATH)), undefined],
+    [
+      "a manifest that does not name the host",
+      () =>
+        writeFile(
+          join(root, REPOSITORY_MANIFEST_PATH),
+          JSON.stringify({ version: 2, repositories: {}, repository_sets: {}, hosts: {} }),
+        ),
+      "host test-host is absent from the deployed manifest",
+    ],
+    [
+      "a manifest that is not JSON",
+      () => writeFile(join(root, REPOSITORY_MANIFEST_PATH), "{"),
+      "the repository manifest is not JSON",
+    ],
+  ])(
+    "fails for %s, running nothing",
+    async (_name, arrange, reason) => {
+      await arrange();
+      const preparation = await prepare();
+      expect(preparation.kind).toBe("failed");
+      if (reason !== undefined) expect(preparation).toEqual({ kind: "failed", reason });
+      expect(await syncModes()).toEqual([]);
+    },
+    SLOW,
+  );
+
+  test("fails as root, before anything is read", async () => {
+    const chosen = backend();
+    expect(await prepare("product", { isRoot: true, chosen })).toEqual({
+      kind: "failed",
+      reason: "run as root",
+    });
+    expect(chosen.calls).toEqual([]);
+    expect(await syncModes()).toEqual([]);
+  });
 });
 
 describe("adoption only (dispatch §The `WorkflowQueue` connector)", () => {

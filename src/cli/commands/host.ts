@@ -5,6 +5,8 @@ import { verificationJson } from "../../domain/readiness";
 import { repositoryInspectionJson } from "../../domain/repository-placement";
 import { activityJson, controlPlaneActionJson } from "../../domain/control-plane";
 import { adoptionReportJson, dispatchSummaryJson } from "../../domain/dispatch-policy";
+import { preparationJson } from "../../domain/dispatch-preparation";
+import { isRepositoryKey } from "../../domain/instance";
 import {
   dispatchAdoptionExitCode,
   dispatchAdoptionJson,
@@ -24,6 +26,7 @@ const USAGE = [
   "       fffactory host control-plane (activity | install | reload | restart)",
   "       fffactory host dispatch (adoption | reconcile | inspect)",
   "       fffactory host dispatch run [--adoption-only]",
+  "       fffactory host dispatch prepare ALIAS --json",
   "       fffactory host work inspect",
   "       fffactory host agents --json",
   "       fffactory host collect --once",
@@ -53,6 +56,11 @@ const USAGE = [
   "                  this worker has room for and print the tick's JSON summary;",
   "                  with --adoption-only, only check the placed repositories'",
   "                  FFFlow adoption.",
+  "  dispatch prepare ALIAS --json",
+  "                  As factory, run by the foreman: bring the checkout this",
+  "                  worker's repository manifest places by ALIAS to its declared",
+  "                  remote branch and print one line of JSON, prepared with the",
+  "                  checkout and its base, or refused with why.",
   "  agents --json   As factory: print the worker's agents in fffactory's states as",
   "                  the activity document; exits 1 when they cannot be read, the",
   "                  reason on standard error. Reads only; changes nothing.",
@@ -205,9 +213,47 @@ async function dispatchRun(args: readonly string[], context: CliContext): Promis
   return tick.report.adoption === "passed" ? 0 : 2;
 }
 
+/**
+ * One placed checkout prepared on request as `factory`, which the foreman runs: its document,
+ * prepared or refused, on one line of standard output, exit 0; a failure's reason on one line on
+ * standard error, nothing on standard output, exit 1. An argument that is no repository alias is
+ * never echoed.
+ */
+async function dispatchPrepare(args: readonly string[], context: CliContext): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: [...args],
+    options: { json: { type: "boolean", default: false } },
+    strict: true,
+    allowPositionals: true,
+  });
+  const [alias, ...extra] = positionals;
+  if (alias === undefined || extra.length > 0 || !isRepositoryKey(alias)) {
+    context.err("fffactory host dispatch prepare: name one repository alias");
+    return 1;
+  }
+  if (!values.json) {
+    context.err("fffactory host dispatch prepare: the host protocol is JSON; pass --json");
+    return 1;
+  }
+  if (context.worker.isRoot()) {
+    context.err(
+      "fffactory host dispatch prepare: run it as factory, never root; the foreman runs it",
+    );
+    return 1;
+  }
+  const preparation = await context.worker.prepareDispatch(alias);
+  if (preparation.kind === "failed") {
+    context.err(`fffactory host dispatch prepare: ${preparation.reason}`);
+    return 1;
+  }
+  context.out(preparationJson(preparation));
+  return 0;
+}
+
 async function dispatch(args: readonly string[], context: CliContext): Promise<number> {
   const [action, ...rest] = args;
   if (action === "run") return dispatchRun(rest, context);
+  if (action === "prepare") return dispatchPrepare(rest, context);
   parseArgs({ args: rest, options: {}, strict: true, allowPositionals: false });
   if (!context.worker.isRoot()) throw new Error("host dispatch runs only through the activator");
   return action === "adoption" ? adoption(context) : dispatchStateAction(action, context);

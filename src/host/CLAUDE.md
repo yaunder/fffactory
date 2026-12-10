@@ -2,7 +2,7 @@
 
 What `fffactory host <subcommand>` does on a worker, where the operator's fffactory runs it
 over SSH as `fffactory-admin`, all but those run as `factory`: `host dispatch run`, which the
-dispatch skill runs, `host agents`, which a release's Python dispatcher before #142 runs, and
+dispatch skill runs, `host dispatch prepare`, which the foreman runs, `host agents`, which a release's Python dispatcher before #142 runs, and
 `host collect --once`, which the log archive's timer runs (`docs/specs/host-protocol.md`).
 Rules:
 
@@ -79,6 +79,16 @@ Rules:
   backend's command, flag, label or environment. `rootAdoption` is the same adoption check, in
   process for the activator's `dispatch adoption`, as root, each check dropped to `factory`. It
   takes the backend selection as a parameter only so its tests can give a fake.
+- `host dispatch prepare ALIAS --json` is the dispatcher's preparation of one placed checkout on
+  request (`docs/specs/host-protocol.md` §dispatch prepare), run as `factory` by the foreman,
+  never through the activator; it refuses root, in the command and here. `prepareCheckout` is the
+  one definition, the tick's and this command's: the repository program's `--plan` then
+  `--apply`, the clean primary clone, the fetch, HEAD at `origin/BRANCH`, each command as the
+  tick's, in its caller's environment within `COMMAND_TIMEOUT_MS`. It reads only the host's own
+  manifest, for the alias asked (an alias not placed refused, running nothing), and needs no
+  dispatch projection or host configuration; it takes no lock, neither the install lock nor
+  `DISPATCH_LOCK`, which the foreman's tick holds while it asks. It answers
+  `domain/dispatch-preparation.ts`'s document; anything else fails it.
 - The dispatcher's only GitHub write is the pickup comment (`docs/specs/dispatch.md` §The pickup
   comment), posted on the work's issue once `startRun` answered `started`, never before, its body
   on `gh`'s standard input (`RunOptions.stdin`), never an argument, naming the factory ID and host
