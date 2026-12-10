@@ -77,12 +77,17 @@ const CASES: readonly DestroyCase[] = [
   { title: "a state with only root outputs", label: "outputs-only", hosts: [], outputsOnly: true },
 ];
 
-/** The fixture's factory.json, the removal check's several hosts but only `hosts`. */
+/**
+ * The fixture's factory.json, the removal check's several hosts but only `hosts`, and the
+ * foreman only while its host is kept: factory.json may not place it on an undeclared host.
+ */
 function fixtureInstance(context: RemovalCheckContext, hosts: readonly HostKey[]): FactoryInstance {
-  const document = fixtureDocument(context, "several");
+  const { foreman, ...document } = fixtureDocument(context, "several");
+  const placed = isJson(foreman) && hosts.includes(foreman.host as HostKey);
   return parsed({
     ...document,
     hosts: (document.hosts as Json[]).filter((host) => hosts.includes(host.key as HostKey)),
+    ...(placed ? { foreman } : {}),
   });
 }
 

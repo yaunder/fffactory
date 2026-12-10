@@ -337,7 +337,7 @@ describe("breaking the factory lock", () => {
 
 describe("where the lock lives", () => {
   const instance = (document: Partial<FactoryInstance>): FactoryInstance => ({
-    schema_version: 1,
+    schema_version: 2,
     ...document,
   });
 

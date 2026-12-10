@@ -68,7 +68,7 @@ describe("doctor", () => {
   });
 
   test("is read-only: it never writes the instance store", async () => {
-    const store = new MemoryInstanceStore({ [NEAREST]: '{"schema_version": 1}' });
+    const store = new MemoryInstanceStore({ [NEAREST]: '{"schema_version": 2}' });
     await inspect({ store });
     expect(store.writes).toEqual([]);
   });
@@ -150,7 +150,7 @@ describe("doctor configuration check", () => {
   test("an invalid instance is not ready and lists every issue by field path", async () => {
     const store = new MemoryInstanceStore({
       [NEAREST]:
-        '{"schema_version": 1, "factory_id": "X", "tailscale": {"auth_key_secret": "tskey-x"}}',
+        '{"schema_version": 2, "factory_id": "X", "tailscale": {"auth_key_secret": "tskey-x"}}',
     });
     const result = check(await inspect({ store }), "instance");
     expect(result.status).toBe("not_ready");
@@ -164,7 +164,7 @@ describe("doctor configuration check", () => {
   });
 
   test("an incomplete instance is not ready and lists the missing fields in order", async () => {
-    const store = new MemoryInstanceStore({ [NEAREST]: '{"schema_version": 1}' });
+    const store = new MemoryInstanceStore({ [NEAREST]: '{"schema_version": 2}' });
     const result = check(await inspect({ store }), "instance");
     expect(result.status).toBe("not_ready");
     expect(result.summary).toBe(
@@ -186,10 +186,14 @@ describe("doctor configuration check", () => {
   test("an instance that cannot be read is an error", async () => {
     const store: InstanceStore = {
       isFile: async () => true,
+      entryKind: async () => "file",
       read: async () => {
         throw new Error("EACCES: permission denied");
       },
       write: async () => {
+        throw new Error("doctor must not write");
+      },
+      create: async () => {
         throw new Error("doctor must not write");
       },
     };
@@ -298,6 +302,7 @@ function elsewhere(aws: Record<string, string>) {
     example.aws = aws;
     delete example.tailscale;
     delete example.hosts;
+    delete example.foreman;
   });
 }
 
@@ -341,16 +346,20 @@ describe("doctor AWS account check", () => {
   });
 
   test("an invalid or unreadable instance cannot be compared either", async () => {
-    const invalid = new MemoryInstanceStore({ [NEAREST]: '{"schema_version": 2}' });
+    const invalid = new MemoryInstanceStore({ [NEAREST]: '{"schema_version": 3}' });
     expect(check(await inspect({ store: invalid }), "aws_account").summary).toContain(
       "no valid factory.json",
     );
     const unreadable: InstanceStore = {
       isFile: async () => true,
+      entryKind: async () => "file",
       read: async () => {
         throw new Error("EACCES: permission denied");
       },
       write: async () => {
+        throw new Error("doctor must not write");
+      },
+      create: async () => {
         throw new Error("doctor must not write");
       },
     };

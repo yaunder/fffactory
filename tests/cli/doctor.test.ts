@@ -25,7 +25,7 @@ function complete() {
 /** Logged-out Tailscale, a partial instance and no cache yet: the fixture's scenario. */
 function notReadyScenario() {
   return harness(
-    new MemoryInstanceStore({ [NEAREST]: '{"schema_version": 1}' }),
+    new MemoryInstanceStore({ [NEAREST]: '{"schema_version": 2}' }),
     {},
     { tools: fakeToolProbe({ tailscale: { kind: "backend", backendState: "NeedsLogin" } }) },
   );
@@ -163,7 +163,7 @@ describe("fffactory doctor human output", () => {
 
   test("never prints configuration values, even a pasted secret", async () => {
     const document = JSON.stringify({
-      schema_version: 1,
+      schema_version: 2,
       name: "tskey-auth-in-name",
       tailscale: { auth_key_secret: "tskey-auth-pasted" },
     });

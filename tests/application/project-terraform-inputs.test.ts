@@ -22,8 +22,10 @@ function instance(document: unknown = example): FactoryInstance {
   return parsed.instance;
 }
 
+/** The example declaring `hosts` instead, without its foreman, which names one of its own. */
 function withHosts(hosts: unknown[]): FactoryInstance {
-  return instance({ ...example, hosts });
+  const { foreman: _foreman, ...document } = example;
+  return instance({ ...document, hosts });
 }
 
 describe("factory.json projected into the factory root module's variables", () => {
@@ -150,7 +152,7 @@ describe("factory.json projected into the factory root module's variables", () =
 
   test("an incomplete instance is refused with every missing field", () => {
     expect(
-      projectFactoryVariables(instance({ schema_version: 1, factory_id: "example" }), []),
+      projectFactoryVariables(instance({ schema_version: 2, factory_id: "example" }), []),
     ).toEqual({
       ok: false,
       issues: [
@@ -212,7 +214,7 @@ describe("factory.json projected into the backend root module's variables", () =
   });
 
   test("an instance without its account, Region or bucket is refused", () => {
-    expect(projectBackendVariables(instance({ schema_version: 1, factory_id: "example" }))).toEqual(
+    expect(projectBackendVariables(instance({ schema_version: 2, factory_id: "example" }))).toEqual(
       {
         ok: false,
         issues: ["aws.account_id", "aws.region", "state_backend.bucket"].map((path) => ({
@@ -224,7 +226,7 @@ describe("factory.json projected into the backend root module's variables", () =
   });
 
   test("a factory ID is required", () => {
-    expect(projectBackendVariables(instance({ schema_version: 1 }))).toEqual({
+    expect(projectBackendVariables(instance({ schema_version: 2 }))).toEqual({
       ok: false,
       issues: ["factory_id", "aws.account_id", "aws.region", "state_backend.bucket"].map(
         (path) => ({ path, message: "is required to plan" }),
@@ -275,7 +277,7 @@ describe("factory.json projected into the archive root module's variables", () =
 
   test("an instance without its factory ID, account or Region is refused", () => {
     expect(
-      projectArchiveVariables(instance({ schema_version: 1, log_archive: { enabled: true } })),
+      projectArchiveVariables(instance({ schema_version: 2, log_archive: { enabled: true } })),
     ).toEqual({
       ok: false,
       issues: ["factory_id", "aws.account_id", "aws.region"].map((path) => ({

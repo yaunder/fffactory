@@ -1,6 +1,6 @@
 {
   "$schema": "../schemas/factory.schema.json",
-  "schema_version": 1,
+  "schema_version": 2,
   "release": "0.1.0",
   "factory_id": "example",
   "name": "Example factory",
@@ -37,16 +37,19 @@
       "instance_type": "m7i.xlarge",
       "root_volume_gib": 200,
       "paseo_password_secret": "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/builder-1/paseo-password-AbCdEf",
-      "repositories": ["factory"],
-      "dispatch": {
-        "enabled": false,
-        "cron": "*/15 * * * *",
-        "timezone": "UTC",
-        "provider": "claude",
-        "model": "claude-sonnet-5",
-        "mode": "default",
-        "cwd": "/home/factory"
-      }
+      "repositories": ["factory"]
     }
-  ]
+  ],
+  "foreman": {
+    "host": "builder-1",
+    "dispatch": {
+      "enabled": false,
+      "cron": "*/15 * * * *",
+      "timezone": "UTC",
+      "provider": "claude",
+      "model": "claude-sonnet-5",
+      "mode": "default",
+      "cwd": "/home/factory"
+    }
+  }
 }

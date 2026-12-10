@@ -22,7 +22,7 @@ beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), "fffactory-store-"));
   await mkdir(join(root, "repo", ".fffactory"), { recursive: true });
   await mkdir(join(root, "repo", "nested", ".fffactory", "factory.json"), { recursive: true });
-  await writeFile(join(root, "repo", ".fffactory", "factory.json"), '{"schema_version": 1}');
+  await writeFile(join(root, "repo", ".fffactory", "factory.json"), '{"schema_version": 2}');
 });
 
 afterAll(async () => {
@@ -55,7 +55,7 @@ describe("filesystemInstanceStore", () => {
 
   test("reads UTF-8 contents", async () => {
     expect(await store.read(join(root, "repo", ".fffactory", "factory.json"))).toBe(
-      '{"schema_version": 1}',
+      '{"schema_version": 2}',
     );
   });
 
@@ -73,8 +73,8 @@ describe("filesystemInstanceStore", () => {
 
   test("write creates the document and any missing parent directories", async () => {
     const path = join(root, "fresh", ".fffactory", "factory.json");
-    await store.write(path, '{"schema_version": 1}\n');
-    expect(await readFile(path, "utf8")).toBe('{"schema_version": 1}\n');
+    await store.write(path, '{"schema_version": 2}\n');
+    expect(await readFile(path, "utf8")).toBe('{"schema_version": 2}\n');
   });
 
   test("write replaces an existing document and leaves no temporary file behind", async () => {
@@ -186,4 +186,73 @@ describe("filesystemInstanceStore", () => {
       }
     },
   );
+
+  test("create writes a new document, complete, and leaves no temporary file behind", async () => {
+    const directory = join(root, "create-new");
+    await mkdir(directory);
+    const path = join(directory, "factory.json.schema-1.bak");
+    expect(await store.create(path, "schema 1")).toBe("created");
+    expect(await readFile(path, "utf8")).toBe("schema 1");
+    expect(await readdir(directory)).toEqual(["factory.json.schema-1.bak"]);
+  });
+
+  test("create never replaces what is there: an existing document is left as it is", async () => {
+    const directory = join(root, "create-existing");
+    await mkdir(directory);
+    const path = join(directory, "factory.json.schema-1.bak");
+    await writeFile(path, "earlier");
+    expect(await store.create(path, "schema 1")).toBe("exists");
+    expect(await readFile(path, "utf8")).toBe("earlier");
+    expect(await readdir(directory)).toEqual(["factory.json.schema-1.bak"]);
+  });
+
+  test("create never follows a symbolic link, dangling or not", async () => {
+    const directory = join(root, "create-link");
+    await mkdir(directory);
+    const path = join(directory, "factory.json.schema-1.bak");
+    await symlink(join(directory, "elsewhere"), path);
+    expect(await store.create(path, "schema 1")).toBe("exists");
+    expect((await lstat(path)).isSymbolicLink()).toBe(true);
+    expect(await readdir(directory)).toEqual(["factory.json.schema-1.bak"]);
+  });
+
+  test("entryKind names a regular file `file`, and nothing there, even below a file, `absent`", async () => {
+    expect(await store.entryKind(join(root, "repo", ".fffactory", "factory.json"))).toBe("file");
+    expect(await store.entryKind(join(root, "missing.json"))).toBe("absent");
+    expect(await store.entryKind(join(root, "repo", ".fffactory", "factory.json", "x"))).toBe(
+      "absent",
+    );
+  });
+
+  test("entryKind never follows a link: a dangling one, a directory, and a link to a file holding the same text are each `other`", async () => {
+    const directory = join(root, "entry-kind");
+    await mkdir(join(directory, "occupied.bak"), { recursive: true });
+    await writeFile(join(directory, "same.json"), "schema 1");
+    await symlink(join(directory, "same.json"), join(directory, "linked.bak"));
+    await symlink(join(directory, "nowhere"), join(directory, "dangling.bak"));
+    expect(await store.entryKind(join(directory, "dangling.bak"))).toBe("other");
+    expect(await store.entryKind(join(directory, "occupied.bak"))).toBe("other");
+    expect(await store.entryKind(join(directory, "linked.bak"))).toBe("other");
+    // isFile, which instance discovery asks, follows the link to the file.
+    expect(await store.isFile(join(directory, "linked.bak"))).toBe(true);
+  });
+
+  test.skipIf(process.getuid?.() === 0)(
+    "entryKind surfaces errors other than absence",
+    async () => {
+      const locked = join(root, "locked-entry");
+      await mkdir(locked, { mode: 0o000 });
+      try {
+        await expect(store.entryKind(join(locked, "factory.json"))).rejects.toThrow("EACCES");
+      } finally {
+        await chmod(locked, 0o700);
+      }
+    },
+  );
+
+  test("create surfaces any other failure, leaving nothing behind", async () => {
+    const path = join(root, "create-missing-directory", "factory.json.schema-1.bak");
+    await expect(store.create(path, "schema 1")).rejects.toThrow("ENOENT");
+    expect(await store.isFile(path)).toBe(false);
+  });
 });

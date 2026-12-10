@@ -181,10 +181,7 @@ const NO_WORKERS =
 
 /** factory.json placing one repository, `product`, on builder-1, its dispatch not requested. */
 const PLACING = `${JSON.stringify(
-  {
-    ...requestingDispatch(),
-    hosts: (requestingDispatch().hosts ?? []).map(({ dispatch: _, ...host }) => host),
-  },
+  (({ foreman: _, ...placing }) => placing)(requestingDispatch()),
   null,
   2,
 )}\n`;

@@ -8,7 +8,12 @@ import type { MachineControl } from "../../src/application/machine-control";
 import { ProvisioningFailed } from "../../src/application/provisioner";
 import { run, waitsOnInterrupt } from "../../src/cli/run";
 import { newLockRecord } from "../../src/domain/factory-lock";
-import type { FactoryInstance, Release, SecretReference } from "../../src/domain/instance";
+import {
+  type FactoryInstance,
+  parseFactoryInstance,
+  type Release,
+  type SecretReference,
+} from "../../src/domain/instance";
 import type { Machine } from "../../src/domain/status";
 import type { PeerView } from "../../src/domain/tailnet";
 import type { AwsSession } from "../../src/infrastructure/aws-session";
@@ -40,6 +45,7 @@ import {
   FACTORY,
   paseoPasswordArn,
   RELEASE,
+  requestingDispatch,
   WORKER_TAG,
 } from "../support/factory-world";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
@@ -504,7 +510,7 @@ describe("fffactory worker arguments", () => {
 
   test("an invalid factory.json is refused", async () => {
     const cli = harness(
-      new MemoryInstanceStore({ [PATH]: '{"schema_version": 1, "factory_id": "X"}' }),
+      new MemoryInstanceStore({ [PATH]: '{"schema_version": 2, "factory_id": "X"}' }),
     );
     expect(await run(["worker", "stop", KEY, "--yes"], cli.context)).toBe(1);
     expect(cli.err[0]).toBe("Invalid factory.json:");
@@ -928,6 +934,32 @@ describe("fffactory worker terminate (worker-lifecycle §Terminate (remove))", (
     expect(cli.control.mutations()).toEqual([]);
     expect(all(cli)).not.toContain(ADMIN_SECRET);
     expect(cli.lockStore.locks.size).toBe(0);
+  });
+
+  test("on the foreman's host, the review says the foreman goes, and factory.json is written valid without it", async () => {
+    const instance: FactoryInstance = { ...withAdmin(), foreman: requestingDispatch(KEY).foreman };
+    const cli = setup({ instance });
+    expect(await run(REMOVE(), cli.context)).toBe(0);
+    expect(cli.err).toEqual([]);
+    const review = cli.out.indexOf(`factory.json: remove host ${KEY}.`);
+    expect(cli.out.slice(review, review + 3)).toEqual([
+      `factory.json: remove host ${KEY}.`,
+      `factory.json: remove the foreman with its host ${KEY}; the factory has no foreman until ` +
+        "you place one.",
+      `Tailnet: delete the devices named ${HOSTNAME} that carry the factory's tag.`,
+    ]);
+    const parsed = parseFactoryInstance(JSON.parse(cli.store.files[PATH] as string));
+    expect(parsed).toMatchObject({ valid: true });
+    expect(parsed.valid && Object.keys(parsed.instance)).not.toContain("foreman");
+  });
+
+  test("on another host, the review says nothing of the foreman, which stays", async () => {
+    const foreman = requestingDispatch("builder-2").foreman;
+    const cli = setup({ instance: { ...withAdmin(), foreman } });
+    expect(await run(REMOVE(), cli.context)).toBe(0);
+    expect(cli.out.join("\n")).not.toContain("foreman");
+    const written = JSON.parse(cli.store.files[PATH] as string) as FactoryInstance;
+    expect(written.foreman).toEqual(foreman as NonNullable<FactoryInstance["foreman"]>);
   });
 
   test("a plan with any other change is refused before the question, applying nothing", async () => {

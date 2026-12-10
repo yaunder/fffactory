@@ -14,6 +14,7 @@ import {
   type UnreadyBucket,
 } from "../../domain/backend-bootstrap";
 import type { HostKey } from "../../domain/instance";
+import { type SchemaMigration, schemaBackupPath } from "../../domain/instance-migration";
 import {
   type BootstrapPlanReview,
   changeKind,
@@ -91,11 +92,15 @@ function describeInfrastructure(changes: readonly ResourceChange[]): string[] {
   ];
 }
 
-/** The removal plan, as the operator approves it with the host key. */
+/**
+ * The removal plan, as the operator approves it with the host key; on the foreman's host it says
+ * the foreman goes from factory.json with it.
+ */
 export function describeRemovalPlan(plan: {
   readonly target: PlanTarget;
   readonly changes: readonly ResourceChange[];
   readonly worker: WorkerIdentity;
+  readonly foreman: boolean;
 }): string[] {
   const { worker } = plan;
   return [
@@ -103,6 +108,12 @@ export function describeRemovalPlan(plan: {
     ...describeTarget(plan.target),
     ...describeInfrastructure(plan.changes),
     `factory.json: remove host ${worker.key}.`,
+    ...(plan.foreman
+      ? [
+          `factory.json: remove the foreman with its host ${worker.key}; the factory has no ` +
+            "foreman until you place one.",
+        ]
+      : []),
     `Tailnet: delete the devices named ${worker.hostname} that carry the factory's tag.`,
   ];
 }
@@ -296,10 +307,74 @@ function pinRow(move: PinMove): Row {
   };
 }
 
+/** Keys, which passed their format checks, shown verbatim and separated by commas. */
+const listed = (keys: readonly string[]): Span[] =>
+  keys.flatMap((key, index) => (index === 0 ? [verbatim(key)] : [", ", verbatim(key)]));
+
+/** Where a schema-1 factory.json's foreman is placed, and whose dispatch settings are dropped. */
+function foremanValue({ foreman, dropped }: SchemaMigration): Inline {
+  if (foreman === undefined) return "none: no host declares hosts[].dispatch";
+  return [
+    "placed on ",
+    verbatim(foreman),
+    ", from its hosts[].dispatch",
+    ...(dropped.length === 0
+      ? []
+      : ["; dispatch settings dropped, none enabled, from ", ...listed(dropped)]),
+  ];
+}
+
+/**
+ * An upgrade's migration of a schema-1 factory.json, approved with the pin move: the schema
+ * version and where its text is kept, the foreman, and any repeated placement placed once.
+ */
+function migrationRows(migration: SchemaMigration, instancePath: string): Row[] {
+  const { deduplicated } = migration;
+  return [
+    {
+      label: "Schema",
+      value: [
+        "factory.json moves from schema version 1 to 2 with the pin, its schema-1 text kept first as ",
+        verbatim(schemaBackupPath(instancePath)),
+      ],
+    },
+    { label: "Foreman", value: foremanValue(migration) },
+    ...(deduplicated.length === 0
+      ? []
+      : [
+          {
+            label: "Placement",
+            value: [
+              ...deduplicated.flatMap(({ host, repositories }, index) => [
+                ...(index === 0 ? [] : ["; "]),
+                verbatim(host),
+                " places ",
+                ...listed(repositories),
+                " once",
+              ]),
+              ": schema version 2 refuses a repeated placement",
+            ],
+          },
+        ]),
+  ];
+}
+
+/** An upgrade's rows after the target's: its pin move, then any migration. */
+function upgradeRows(review: FactoryPlanReview): Row[] {
+  if (review.pinMove === undefined) return [];
+  return [
+    pinRow(review.pinMove),
+    ...(review.migration === undefined
+      ? []
+      : migrationRows(review.migration, review.target.instancePath)),
+  ];
+}
+
 /**
  * The whole factory plan an operator approves, as the `Plan` section: its target (and an
- * upgrade's pin move), the log archive when factory.json enables it, its infrastructure
- * changes, then each worker's install and later stages, those of the stopped workers skipped.
+ * upgrade's pin move and migration), the log archive when factory.json enables it, its
+ * infrastructure changes, then each worker's install and later stages, those of the stopped
+ * workers skipped.
  */
 export function planSection(review: FactoryPlanReview, selection: Selection): Block {
   const { stopped } = review;
@@ -307,7 +382,7 @@ export function planSection(review: FactoryPlanReview, selection: Selection): Bl
     kind: "section",
     title: "Plan",
     blocks: [
-      targetRows(review.target, review.pinMove === undefined ? [] : [pinRow(review.pinMove)]),
+      targetRows(review.target, upgradeRows(review)),
       {
         kind: "rows",
         rows: [

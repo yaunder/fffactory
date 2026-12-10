@@ -1,11 +1,12 @@
 /**
  * Release compatibility: what a release declares about the factories it can operate, and
- * which pin `fffactory upgrade` may move to the running release. Until schema and base
- * migrations land in milestone M3, an upgrade that changes factory.json's schema version, or
- * whose release needs a newer base generation than the pinned release's workers have, is
- * refused, naming the missing capability (D11). Downgrade is not supported.
+ * which pin `fffactory upgrade` may move to the running release. The upgrade migrates a
+ * schema-1 factory.json to schema version 2 (`instance-migration.ts`). Until schema and base
+ * migrations land in milestone M3, an upgrade that changes factory.json's schema version any
+ * other way, or whose release needs a newer base generation than the pinned release's workers
+ * have, is refused, naming the missing capability (D11). Downgrade is not supported.
  */
-import { parseRelease, type Release, SCHEMA_VERSION } from "./instance";
+import { MIGRATED_SCHEMA_VERSION, parseRelease, type Release, SCHEMA_VERSION } from "./instance";
 import type { D11Refusal } from "./plan";
 import { isRecord } from "./validation";
 
@@ -109,15 +110,25 @@ export type UpgradeAssessment =
   | { readonly kind: "upgrade"; readonly from: Release };
 
 /**
+ * How factory.json's schema version changes in an upgrade, other than not at all: schema version
+ * 1 is migrated to this release's version 2 (`migration`), any other earlier one needs schema
+ * migration (D11), and a later one is a downgrade.
+ */
+export type SchemaVersionChange =
+  | Extract<UpgradeAssessment, { readonly kind: "d11" | "downgrade" }>
+  | { readonly kind: "migration" };
+
+/**
  * Before factory.json is validated, which a release of another schema version could not do:
- * whether its schema version is the running release's. An earlier one needs schema migration
- * (D11); a later one was written by a later release, so moving to this one is a downgrade.
- * Anything that is not a schema version is left to validation.
+ * whether its schema version is the running release's. Schema version 1 is migrated when the
+ * running release reads version 2, which this release's code does; any other earlier one needs
+ * schema migration (D11); a later one was written by a later release, so moving to this one is
+ * a downgrade. Anything that is not a schema version is left to validation.
  */
 export function schemaVersionChange(
   text: string,
   running: ReleaseCompatibility,
-): Extract<UpgradeAssessment, { readonly kind: "d11" | "downgrade" }> | undefined {
+): SchemaVersionChange | undefined {
   let document: unknown;
   try {
     document = JSON.parse(text);
@@ -127,6 +138,8 @@ export function schemaVersionChange(
   const version = isRecord(document) ? document.schema_version : undefined;
   if (!Number.isSafeInteger(version) || version === running.schema_version) return undefined;
   if ((version as number) > running.schema_version) return { kind: "downgrade" };
+  if (version === MIGRATED_SCHEMA_VERSION && running.schema_version === SCHEMA_VERSION)
+    return { kind: "migration" };
   return {
     kind: "d11",
     refusal: {

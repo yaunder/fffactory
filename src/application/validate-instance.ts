@@ -18,11 +18,19 @@ export type InstanceValidation =
     }
   | { readonly valid: false; readonly issues: readonly Issue[] };
 
-function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
+/**
+ * factory.json's text as a JSON document, or the issue that says it is not one. The parser's
+ * message may quote file contents, which could include a pasted secret, so it is never kept.
+ */
+export function documentOf(
+  text: string,
+):
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly issues: Issue[] } {
   try {
     return { ok: true, value: JSON.parse(text) };
   } catch {
-    return { ok: false };
+    return { ok: false, issues: [{ path: DOCUMENT_ROOT, message: "is not valid JSON" }] };
   }
 }
 
@@ -32,10 +40,8 @@ export async function validateInstance(
   path: string,
 ): Promise<InstanceValidation> {
   const text = await store.read(path);
-  const json = parseJson(text);
-  // The parser's message may quote file contents, which could include a pasted secret.
-  if (!json.ok)
-    return { valid: false, issues: [{ path: DOCUMENT_ROOT, message: "is not valid JSON" }] };
+  const json = documentOf(text);
+  if (!json.ok) return { valid: false, issues: json.issues };
   const parsed = parseFactoryInstance(json.value);
   if (!parsed.valid) return parsed;
   return {

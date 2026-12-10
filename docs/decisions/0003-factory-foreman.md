@@ -41,7 +41,7 @@ factory.json moves to schema version 2: a top-level `foreman`, holding its
 placement host and the settings `hosts[].dispatch` held, replaces
 `hosts[].dispatch`, and each host gains its lane slots. A change to what an
 existing document means needs a new version
-([instance configuration](../specs/instance-configuration.md#document-schema-version-1)).
+([instance configuration](../specs/instance-configuration.md#document-schema-version-2)).
 `fffactory upgrade` gains the v1→v2 migration, delivering part of M3's schema
 migration ([v2 design §Milestones](../designs/fffactory-v2.md#milestones)).
 

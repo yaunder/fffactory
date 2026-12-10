@@ -30,7 +30,7 @@ describe("VPC quota constants", () => {
 
 describe("vpcQuotaTarget", () => {
   const instance = (aws?: FactoryInstance["aws"], factoryId?: string): FactoryInstance =>
-    ({ schema_version: 1, aws, factory_id: factoryId }) as FactoryInstance;
+    ({ schema_version: 2, aws, factory_id: factoryId }) as FactoryInstance;
 
   test("is the factory Region and ID when both are set", () => {
     expect(vpcQuotaTarget(instance({ region: "eu-west-2" }, "fff-example"))).toEqual({

@@ -155,8 +155,9 @@ export type DispatchState =
   | { readonly kind: "active"; readonly gates: readonly DispatchGateResult[] };
 
 /**
- * One worker's dispatch state: `requested` is factory.json's `hosts[].dispatch.enabled`; the
- * gates decide active versus pending.
+ * One worker's dispatch state: `requested` is factory.json's `foreman.dispatch.enabled` on the
+ * foreman's host (`dispatchSettingsOf`), and false on every other; the gates decide active
+ * versus pending.
  */
 export function dispatchState(
   requested: boolean,

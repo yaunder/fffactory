@@ -25,7 +25,7 @@ import { MemoryPlanStore } from "../support/memory-plan-store";
 
 const BUCKET = "fff-abcd1234-state";
 const INSTANCE: FactoryInstance = {
-  schema_version: 1,
+  schema_version: 2,
   release: "0.3.0",
   factory_id: "fff-abcd1234" as FactoryId,
   name: "Test factory",
@@ -193,7 +193,7 @@ describe("backend bootstrap", () => {
   test("an instance without its backend fields is refused before reaching AWS", async () => {
     const { deps, terraform, store } = world();
     const instance: FactoryInstance = {
-      schema_version: 1,
+      schema_version: 2,
       factory_id: "fff-abcd1234" as FactoryId,
     };
     const result = await bootstrapBackend(deps, request({ instance }));

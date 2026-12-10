@@ -641,7 +641,7 @@ describe("the host projection with the log archive, both sides (host protocol §
   // The CLI projects this for builder-1 of an archiving fff-aaaa1111 on 0.3.0; `host apply`
   // keeps it, the credentials step reads its `log_archive`, and `host inspect` reports it.
   const archiving: FactoryInstance = {
-    schema_version: 1,
+    schema_version: 2,
     factory_id: "fff-aaaa1111" as FactoryId,
     aws: { account_id: "123456789012", region: "eu-west-2" },
     log_archive: { enabled: true },

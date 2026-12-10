@@ -40,7 +40,7 @@ describe("fffactory init", () => {
     expect(await run(["init"], harness(store).context)).toBe(0);
     const { context, out } = harness(store);
     expect(await run(["validate"], context)).toBe(0);
-    expect(out).toContain("Valid factory.json (schema version 1).");
+    expect(out).toContain("Valid factory.json (schema version 2).");
   });
 
   test("PATH names the document file and resolves against the current directory", async () => {
@@ -53,7 +53,7 @@ describe("fffactory init", () => {
 
   test("a rerun fills only the gaps and reports what it filled", async () => {
     const store = new MemoryInstanceStore({
-      [DEFAULT_PATH]: '{"schema_version": 1, "factory_id": "yaunder-v2", "name": "Yaunder"}',
+      [DEFAULT_PATH]: '{"schema_version": 2, "factory_id": "yaunder-v2", "name": "Yaunder"}',
     });
     const { context, out } = harness(store);
     expect(await run(["init"], context)).toBe(0);
@@ -62,7 +62,7 @@ describe("fffactory init", () => {
   });
 
   test("a rerun with nothing to fill says so and writes nothing", async () => {
-    const existing = '{"schema_version": 1, "release": "0.1.0", "factory_id": "yaunder-v2"}';
+    const existing = '{"schema_version": 2, "release": "0.1.0", "factory_id": "yaunder-v2"}';
     const store = new MemoryInstanceStore({ [DEFAULT_PATH]: existing });
     const { context, out } = harness(store);
     expect(await run(["init"], context)).toBe(0);
@@ -71,7 +71,7 @@ describe("fffactory init", () => {
   });
 
   test("refuses an invalid existing document with field paths", async () => {
-    const existing = '{"schema_version": 1, "factory_id": "X"}';
+    const existing = '{"schema_version": 2, "factory_id": "X"}';
     const store = new MemoryInstanceStore({ [DEFAULT_PATH]: existing });
     const { context, out, err } = harness(store);
     expect(await run(["init"], context)).toBe(1);

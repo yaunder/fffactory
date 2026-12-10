@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   failedAfterRemoval,
+  foremanGoesWith,
   HOST_SECRETS_POLICY,
   type HostRemoval,
   recordedKeysUnreadable,
@@ -90,14 +91,14 @@ function policyUpdate(before: string, after: string, extra: Record<string, unkno
 describe("removing one host from factory.json (worker-lifecycle §Terminate (remove))", () => {
   test("drops exactly that host, by own entries, leaving the document and the rest as they were", () => {
     const instance: FactoryInstance = {
-      schema_version: 1,
+      schema_version: 2,
       release: "0.3.0",
       factory_id: "fff-abcd1234" as FactoryId,
       hosts: [{ key: KEY }, { key: "builder-2" as HostKey }],
     };
     const removed = withoutHost(instance, KEY);
     expect(removed as unknown).toEqual({
-      schema_version: 1,
+      schema_version: 2,
       release: "0.3.0",
       factory_id: "fff-abcd1234",
       hosts: [{ key: "builder-2" }],
@@ -108,7 +109,7 @@ describe("removing one host from factory.json (worker-lifecycle §Terminate (rem
 
   test("the last host leaves an empty factory: valid, complete, its repositories still declared", () => {
     const instance = {
-      schema_version: 1,
+      schema_version: 2,
       release: "0.3.0",
       factory_id: "fff-abcd1234",
       name: "Test factory",
@@ -130,17 +131,94 @@ describe("removing one host from factory.json (worker-lifecycle §Terminate (rem
           root_volume_gib: 64,
           paseo_password_secret: PASEO_1,
           repositories: ["product"],
-          dispatch: { enabled: false },
         },
       ],
     } as unknown as FactoryInstance;
     const removed = withoutHost(instance, KEY);
-    // The host's placements and dispatch settings are its own entry's: they go with it.
+    // The host's placements are its own entry's: they go with it.
     expect(removed.hosts).toEqual([]);
     expect(removed.repositories).toEqual(instance.repositories);
     const parsed = parseFactoryInstance(JSON.parse(serializeInstance(removed)));
     expect(parsed.valid).toBe(true);
     expect(assessCompleteness(removed)).toEqual({ complete: true, missing: [], commands: {} });
+  });
+});
+
+describe("removing the foreman's host (worker-lifecycle §Terminate (remove), foreman §Placement)", () => {
+  const DISPATCH = {
+    enabled: true,
+    cron: "*/15 * * * *",
+    timezone: "UTC",
+    provider: "claude",
+    model: "claude-sonnet-5",
+    mode: "default",
+    cwd: "/home/factory",
+  };
+
+  /** A complete factory whose hosts are `keys`, the foreman placed on `foremanHost`. */
+  function placing(foremanHost: string, ...keys: string[]): FactoryInstance {
+    return {
+      schema_version: 2,
+      release: "0.3.0",
+      factory_id: "fff-abcd1234",
+      name: "Test factory",
+      aws: { account_id: "123456789012", region: "eu-west-2" },
+      state_backend: { bucket: "fff-abcd1234-state" },
+      network: {
+        vpc_cidr: "10.42.0.0/16",
+        public_subnet_cidr: "10.42.1.0/24",
+        availability_zone: "eu-west-2a",
+      },
+      tailscale: { tag: "tag:factory", auth_key_secret: AUTH },
+      hosts: keys.map((key) => ({
+        key,
+        instance_type: "t3.large",
+        root_volume_gib: 64,
+        paseo_password_secret: key === KEY ? PASEO_1 : PASEO_2,
+      })),
+      foreman: { host: foremanHost, dispatch: DISPATCH },
+    } as unknown as FactoryInstance;
+  }
+
+  /** The document as written: valid schema version 2, and complete. */
+  function expectValidV2(removed: FactoryInstance) {
+    const parsed = parseFactoryInstance(JSON.parse(serializeInstance(removed)));
+    expect(parsed).toMatchObject({ valid: true });
+    expect(assessCompleteness(removed)).toEqual({ complete: true, missing: [], commands: {} });
+  }
+
+  test("the foreman goes with its host: the document has no foreman, and validates as v2", () => {
+    const instance = placing(KEY, KEY, "builder-2");
+    expect(foremanGoesWith(instance, KEY)).toBe(true);
+    const removed = withoutHost(instance, KEY);
+    expect(removed.foreman).toBeUndefined();
+    expect(Object.keys(removed)).not.toContain("foreman");
+    expect(removed.hosts?.map(({ key }): string => key)).toEqual(["builder-2"]);
+    expectValidV2(removed);
+    // The instance read is left as it was.
+    expect(instance.foreman?.host).toBe(KEY);
+  });
+
+  test("removing any other host keeps the foreman unchanged", () => {
+    const instance = placing("builder-2", KEY, "builder-2");
+    expect(foremanGoesWith(instance, KEY)).toBe(false);
+    const removed = withoutHost(instance, KEY);
+    expect(removed.foreman).toEqual(instance.foreman as NonNullable<FactoryInstance["foreman"]>);
+    expect(Object.keys(removed)).toEqual(Object.keys(instance));
+    expectValidV2(removed);
+  });
+
+  test("the last host, the foreman's, leaves an empty factory with no foreman", () => {
+    const removed = withoutHost(placing(KEY, KEY), KEY);
+    expect(removed.hosts).toEqual([]);
+    expect(removed.foreman).toBeUndefined();
+    expectValidV2(removed);
+  });
+
+  test("a factory with no foreman has none to lose", () => {
+    const instance: FactoryInstance = { schema_version: 2, hosts: [{ key: KEY }] };
+    expect(foremanGoesWith(instance, KEY)).toBe(false);
+    expect(withoutHost(instance, KEY) as unknown).toEqual({ schema_version: 2, hosts: [] });
   });
 });
 
@@ -428,7 +506,7 @@ describe("the removal's failures (worker-lifecycle §Terminate (remove))", () =>
   });
 
   test("writing factory.json: says exactly what to remove, and what apply would do until then", () => {
-    expect(removalUnwritten(WORKER, "/work/.fffactory/factory.json", "EACCES")).toEqual({
+    expect(removalUnwritten(WORKER, "/work/.fffactory/factory.json", "EACCES", false)).toEqual({
       summary:
         "Terraform destroyed host builder-1's machine and no longer records it, but factory.json could not be written (EACCES): it still declares the host",
       details: [
@@ -438,6 +516,22 @@ describe("the removal's failures (worker-lifecycle §Terminate (remove))", () =>
         "Remove the host builder-1 from hosts in /work/.fffactory/factory.json yourself and " +
         "delete the Tailscale devices named fff-abcd1234-builder-1 at " +
         "https://login.tailscale.com/admin/machines, or rerun " +
+        "`fffactory worker terminate builder-1` once factory.json can be written: it finds the " +
+        "machine gone and finishes the removal.",
+    });
+  });
+
+  test("writing factory.json on the foreman's host: says to remove the foreman too", () => {
+    expect(removalUnwritten(WORKER, "/work/.fffactory/factory.json", "EACCES", true)).toEqual({
+      summary:
+        "Terraform destroyed host builder-1's machine and no longer records it, but factory.json could not be written (EACCES): it still declares the host",
+      details: [
+        "Until the host is removed from factory.json, `fffactory apply` would create it afresh.",
+      ],
+      nextAction:
+        "Remove the host builder-1 from hosts, and foreman (placed on it), in " +
+        "/work/.fffactory/factory.json yourself and delete the Tailscale devices named " +
+        "fff-abcd1234-builder-1 at https://login.tailscale.com/admin/machines, or rerun " +
         "`fffactory worker terminate builder-1` once factory.json can be written: it finds the " +
         "machine gone and finishes the removal.",
     });

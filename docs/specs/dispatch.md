@@ -25,8 +25,10 @@ Paseo health (the control-plane stage).
 
 ## Requested versus active
 
-factory.json requests dispatch on a host with `hosts[].dispatch.enabled`. A
-request is not activation: apply activates dispatch only when every gate below
+factory.json requests dispatch on the [foreman](foreman.md#placement)'s host
+alone, with `foreman.dispatch.enabled`; every other host is sent the
+not-requested projection, which removes any schedule it had. A request is not
+activation: apply activates dispatch only when every gate below
 passes, and keeps it inactive otherwise. Because activation is automatic once
 the gates pass, no second command is needed — a later `fffactory apply`
 reconciles it. Keeping dispatch inactive never fails an apply; the worker is

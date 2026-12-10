@@ -3,7 +3,12 @@ import { applyFactory, type FactoryApplyRequest } from "../../src/application/ap
 import type { Approval } from "../../src/application/approval";
 import { breakFactoryLock } from "../../src/application/factory-lock";
 import { type UpgradeRequest, upgradeFactory } from "../../src/application/upgrade";
-import type { FactoryInstance, HostKey, Release } from "../../src/domain/instance";
+import type {
+  DispatchSettings,
+  FactoryInstance,
+  HostKey,
+  Release,
+} from "../../src/domain/instance";
 import type { OperationRecord } from "../../src/domain/operation";
 import type { PlanReview } from "../../src/domain/plan";
 import type { ReleaseCompatibility } from "../../src/domain/release-compatibility";
@@ -21,9 +26,10 @@ import { type MemoryLockStore, READY_ARCHIVE } from "../support/memory-lock-stor
 import type { MemoryPlanStore } from "../support/memory-plan-store";
 
 const PATH = "/work/.fffactory/factory.json";
+const BACKUP = "/work/.fffactory/factory.json.schema-1.bak";
 const RUNNING = "0.3.0" as Release;
 const COMPATIBLE: ReleaseCompatibility = {
-  schema_version: 1,
+  schema_version: 2,
   base_generation: 1,
   base_generation_since: "0.0.0" as Release,
 };
@@ -64,6 +70,13 @@ function upgrading(
   store.write = async (path, contents) => {
     events.push(`write factory.json (locked: ${world.lockStore.locks.size > 0})`);
     await write(path, contents);
+  };
+  const create = store.create.bind(store);
+  store.create = async (path, contents) => {
+    const created = await create(path, contents);
+    const name = path === BACKUP ? "the schema-1 backup" : path;
+    events.push(`create ${name}: ${created} (locked: ${world.lockStore.locks.size > 0})`);
+    return created;
   };
   const applyPlan = world.terraform.provisioner.applyPlan;
   world.terraform.provisioner.applyPlan = async (request) => {
@@ -119,7 +132,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     const instance: FactoryInstance = { ...pinnedTo("0.2.0"), hosts: [] };
     const text = textOf(instance);
     store.files[PATH] = text;
-    const result = await upgradeFactory(deps, { ...request, instance, text });
+    const result = await upgradeFactory(deps, { ...request, text });
     expect(result).toMatchObject({
       kind: "upgrade",
       pinned: true,
@@ -209,7 +222,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     const instance: FactoryInstance = { ...pinnedTo("0.2.0"), log_archive: { enabled: true } };
     const text = textOf(instance);
     store.files[PATH] = text;
-    const result = await upgradeFactory(deps, { ...request, instance, text });
+    const result = await upgradeFactory(deps, { ...request, text });
     expect(result).toMatchObject({
       kind: "upgrade",
       pinned: true,
@@ -232,7 +245,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     setBeforeAnswer(() => {
       lockStore.buckets.add(ARCHIVE);
     });
-    const result = await upgradeFactory(deps, { ...request, instance, text });
+    const result = await upgradeFactory(deps, { ...request, text });
     expect(result).toMatchObject({
       kind: "upgrade",
       pinned: false,
@@ -270,7 +283,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     setBeforeAnswer(() => {
       change(lockStore);
     });
-    const result = await upgradeFactory(deps, { ...request, instance, text });
+    const result = await upgradeFactory(deps, { ...request, text });
     expect(result).toMatchObject({ kind: "upgrade", pinned: false, apply });
     expect(store.files[PATH]).toBe(text);
     expect(store.writes).toEqual([]);
@@ -293,7 +306,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
         return bucketExists(bucket);
       };
     });
-    const result = await upgradeFactory(deps, { ...request, instance, text });
+    const result = await upgradeFactory(deps, { ...request, text });
     expect(result).toMatchObject({
       kind: "upgrade",
       pinned: false,
@@ -495,7 +508,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       [
         "a release changing the schema version (D11)",
         "0.2.0",
-        { ...COMPATIBLE, schema_version: 2 },
+        { ...COMPATIBLE, schema_version: 3 },
         { kind: "d11", refusal: { capability: "schema migration" } },
       ],
     ] as const)("%s", async (_, pin, compatibility, expected) => {
@@ -507,6 +520,22 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       expect(terraform.calls).toEqual([]);
       expect(shown).toEqual([]);
     });
+  });
+
+  test.each([
+    ["not JSON", "{", [{ path: "(root)", message: "is not valid JSON" }]],
+    [
+      "an invalid schema-2 document",
+      textOf({ ...pinnedTo("0.2.0"), name: "" }),
+      [{ path: "name", message: "must not be empty" }],
+    ],
+  ])("%s is refused by its issues before anything reaches AWS", async (_, text, issues) => {
+    const { deps, request, store, lockStore, shown } = upgrading();
+    store.files[PATH] = text;
+    expect(await upgradeFactory(deps, { ...request, text })).toEqual({ kind: "invalid", issues });
+    expect(store.writes).toEqual([]);
+    expect(lockStore.calls).toEqual([]);
+    expect(shown).toEqual([]);
   });
 
   test("a lock an interrupted upgrade left is broken like any other, then the upgrade finishes with apply", async () => {
@@ -536,5 +565,322 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     const { text: _, compatibility: __, ...base } = request;
     const rerun = await applyFactory(deps, { ...base, instance: pinnedTo("0.3.0") });
     expect(rerun).toMatchObject({ kind: "applied", infrastructure: "applied" });
+  });
+
+  describe("from schema version 1 (plan-apply §Upgrade)", () => {
+    const DISPATCH: DispatchSettings = {
+      enabled: true,
+      cron: "*/15 * * * *",
+      timezone: "UTC",
+      provider: "claude",
+      model: "configured-model",
+      mode: "default",
+      cwd: "/home/factory",
+    };
+    const DISABLED: DispatchSettings = { enabled: false };
+
+    /** `instance` as schema version 1 wrote it: no foreman, `dispatch` on the hosts given. */
+    function schemaOne(
+      instance: FactoryInstance,
+      dispatch: Readonly<Record<string, DispatchSettings>> = {},
+    ): string {
+      const { foreman: _, ...rest } = instance;
+      const hosts = (rest.hosts ?? []).map((host) => {
+        const settings = dispatch[host.key];
+        return settings === undefined ? host : { ...host, dispatch: settings };
+      });
+      return textOf({ ...rest, schema_version: 1, hosts } as never);
+    }
+
+    /** A schema-1 factory.json pinning 0.2.0, declaring `hosts`, in an upgrading world. */
+    function fromSchemaOne(
+      hosts: string[],
+      dispatch: Readonly<Record<string, DispatchSettings>>,
+      options: { answers?: boolean[]; instance?: FactoryInstance } = {},
+    ) {
+      const world = upgrading({ hosts, ...options });
+      const instance = options.instance ?? { ...declaring(...hosts), release: "0.2.0" };
+      const text = schemaOne(instance, dispatch);
+      world.store.files[PATH] = text;
+      return { ...world, instance, text, request: { ...world.request, text } };
+    }
+
+    test("one dispatch-enabled host becomes the foreman: the review shows the migration beside the pin move, and once approved the schema-1 text is kept, then the schema-2 document written, under the lock", async () => {
+      const { deps, request, store, events, shown, lockStore, instance, text } = fromSchemaOne(
+        ["builder-1", "builder-2"],
+        { "builder-1": DISPATCH, "builder-2": DISABLED },
+      );
+      const result = await upgradeFactory(deps, request);
+      expect(result).toMatchObject({ kind: "upgrade", pinned: true });
+      // One review, one approval: the pin move and the migration together.
+      expect(shown).toHaveLength(1);
+      expect(shown[0]).toMatchObject({
+        kind: "factory",
+        pinMove: { from: "0.2.0", to: RUNNING },
+        migration: { foreman: "builder-1", dropped: ["builder-2"], deduplicated: [] },
+        // The plan is made from the migrated document: dispatch on the foreman's host alone.
+        dispatch: [
+          { key: "builder-1", requested: true },
+          { key: "builder-2", requested: false },
+        ],
+      });
+      expect(events.slice(0, 2)).toEqual([
+        "create the schema-1 backup: created (locked: true)",
+        "write factory.json (locked: true)",
+      ]);
+      expect(store.files[BACKUP]).toBe(text);
+      expect(store.files[PATH]).toBe(
+        textOf({
+          ...instance,
+          release: "0.3.0",
+          foreman: { host: "builder-1" as HostKey, dispatch: DISPATCH },
+        }),
+      );
+      expect(stages(lockStore.operationWrites.at(-1))).toStartWith("pin:written");
+    });
+
+    test("a repository a host placed twice is placed once, and the review says so", async () => {
+      const base = declaring("builder-1");
+      const instance: FactoryInstance = {
+        ...base,
+        release: "0.2.0",
+        repositories: [
+          {
+            key: "product",
+            remote: "https://github.com/yaunder/product",
+            path: "product",
+            branch: "main",
+          },
+        ],
+        hosts: (base.hosts ?? []).map((host) => ({
+          ...host,
+          repositories: ["product", "product"],
+        })),
+      };
+      const { deps, request, store, shown } = fromSchemaOne(["builder-1"], {}, { instance });
+      expect(await upgradeFactory(deps, request)).toMatchObject({ kind: "upgrade", pinned: true });
+      expect(shown[0]).toMatchObject({
+        migration: {
+          dropped: [],
+          deduplicated: [{ host: "builder-1", repositories: ["product"] }],
+        },
+        repositories: [{ key: "builder-1", placed: ["product"] }],
+      });
+      expect(shown[0]?.kind === "factory" && "foreman" in (shown[0].migration ?? {})).toBe(false);
+      const written = JSON.parse(store.files[PATH] ?? "");
+      expect(written.hosts[0].repositories).toEqual(["product"]);
+      expect(written.schema_version).toBe(2);
+      expect("foreman" in written).toBe(false);
+    });
+
+    test.each([
+      ["several hosts enabled", { "builder-1": DISPATCH, "builder-2": DISPATCH }],
+      ["several declared, none enabled", { "builder-1": DISABLED, "builder-2": DISABLED }],
+    ])(
+      "ambiguous dispatch (%s) is refused before anything reaches AWS, naming the hosts",
+      async (_, dispatch) => {
+        const { deps, request, store, lockStore, terraform, shown, text } = fromSchemaOne(
+          ["builder-1", "builder-2"],
+          dispatch,
+        );
+        expect(await upgradeFactory(deps, request)).toEqual({
+          kind: "ambiguous_dispatch",
+          hosts: ["builder-1", "builder-2"] as HostKey[],
+        });
+        expect(store.writes).toEqual([]);
+        expect(store.files[PATH]).toBe(text);
+        expect(lockStore.calls).toEqual([]);
+        expect(terraform.calls).toEqual([]);
+        expect(shown).toEqual([]);
+      },
+    );
+
+    test("an invalid schema-1 document is refused by its schema-1 field paths, before anything reaches AWS", async () => {
+      const { deps, request, store, lockStore, shown } = fromSchemaOne(["builder-1"], {
+        "builder-1": { ...DISPATCH, cwd: "relative" },
+      });
+      expect(await upgradeFactory(deps, request)).toEqual({
+        kind: "invalid",
+        issues: [{ path: "hosts[0].dispatch.cwd", message: "must be an absolute path" }],
+      });
+      expect(store.writes).toEqual([]);
+      expect(lockStore.calls).toEqual([]);
+      expect(shown).toEqual([]);
+    });
+
+    test("an existing backup with other text refuses the upgrade before the plan: nothing is locked, planned, asked or written", async () => {
+      const { deps, request, store, lockStore, terraform, shown, text } = fromSchemaOne(
+        ["builder-1"],
+        { "builder-1": DISPATCH },
+      );
+      store.files[BACKUP] = "an earlier schema-1 text\n";
+      expect(await upgradeFactory(deps, request)).toEqual({
+        kind: "backup_differs",
+        backup: BACKUP,
+      });
+      expect(store.files[BACKUP]).toBe("an earlier schema-1 text\n");
+      expect(store.files[PATH]).toBe(text);
+      expect(store.writes).toEqual([]);
+      expect(lockStore.calls).toEqual([]);
+      expect(terraform.calls).toEqual([]);
+      expect(shown).toEqual([]);
+    });
+
+    // What `others` models at the backup's path: a dangling link holds no text, a directory
+    // cannot be read, and a link to a file holding factory.json's text reads as that text.
+    const NOT_REGULAR: ReadonlyArray<[string, (store: MemoryInstanceStore, text: string) => void]> =
+      [
+        ["a dangling symbolic link", (store) => store.others.add(BACKUP)],
+        ["a directory", (store) => store.others.add(BACKUP)],
+        [
+          "a symbolic link to a file holding factory.json's text",
+          (store, text) => {
+            store.others.add(BACKUP);
+            store.files[BACKUP] = text;
+          },
+        ],
+      ];
+
+    test.each(NOT_REGULAR)(
+      "%s at the backup's path refuses the upgrade before the plan, as other text: nothing is locked, planned, asked or written",
+      async (_, occupy) => {
+        const { deps, request, store, lockStore, terraform, shown, text } = fromSchemaOne(
+          ["builder-1"],
+          { "builder-1": DISPATCH },
+        );
+        occupy(store, text);
+        expect(await upgradeFactory(deps, request)).toEqual({
+          kind: "backup_differs",
+          backup: BACKUP,
+        });
+        expect(store.files[PATH]).toBe(text);
+        expect(store.writes).toEqual([]);
+        expect(lockStore.calls).toEqual([]);
+        expect(terraform.calls).toEqual([]);
+        expect(shown).toEqual([]);
+      },
+    );
+
+    test.each(NOT_REGULAR)(
+      "%s that appears at the backup's path while the plan is shown fails moving the pin as other text, never a filesystem error",
+      async (_, occupy) => {
+        const { deps, request, store, events, text, setBeforeAnswer } = fromSchemaOne(
+          ["builder-1"],
+          { "builder-1": DISPATCH },
+        );
+        setBeforeAnswer(() => occupy(store, text));
+        const result = await upgradeFactory(deps, request);
+        expect(result).toMatchObject({
+          kind: "upgrade",
+          pinned: false,
+          apply: { kind: "failed", step: "pinning" },
+        });
+        if (result.kind !== "upgrade" || result.apply.kind !== "failed") return;
+        expect(result.apply.reason).toBe(
+          `${BACKUP} holds other text than factory.json's, and the schema-1 backup is never replaced`,
+        );
+        expect(store.files[PATH]).toBe(text);
+        expect(events).toEqual(["create the schema-1 backup: exists (locked: true)"]);
+      },
+    );
+
+    test("an existing backup with the same text is kept as it is", async () => {
+      const { deps, request, store, events, text } = fromSchemaOne(["builder-1"], {
+        "builder-1": DISPATCH,
+      });
+      store.files[BACKUP] = text;
+      expect(await upgradeFactory(deps, request)).toMatchObject({ kind: "upgrade", pinned: true });
+      expect(store.files[BACKUP]).toBe(text);
+      expect(events.slice(0, 2)).toEqual([
+        "create the schema-1 backup: exists (locked: true)",
+        "write factory.json (locked: true)",
+      ]);
+      expect(JSON.parse(store.files[PATH] ?? "").schema_version).toBe(2);
+    });
+
+    test("factory.json changed after the plan was made: neither the backup nor the schema-2 document is written", async () => {
+      const { deps, request, store, events, setBeforeAnswer } = fromSchemaOne(["builder-1"], {
+        "builder-1": DISPATCH,
+      });
+      const edited = `${store.files[PATH]} `;
+      setBeforeAnswer(() => {
+        store.files[PATH] = edited;
+      });
+      expect(await upgradeFactory(deps, request)).toMatchObject({
+        kind: "upgrade",
+        pinned: false,
+        apply: { kind: "configuration_changed" },
+      });
+      expect(store.files[PATH]).toBe(edited);
+      expect(BACKUP in store.files).toBe(false);
+      expect(events).toEqual([]);
+    });
+
+    test("a backup with other text that appears while the plan is shown fails moving the pin: nothing is written or applied", async () => {
+      const { deps, request, store, events, lockStore, text, setBeforeAnswer } = fromSchemaOne(
+        ["builder-1"],
+        { "builder-1": DISPATCH },
+      );
+      setBeforeAnswer(() => {
+        store.files[BACKUP] = "another text\n";
+      });
+      const result = await upgradeFactory(deps, request);
+      expect(result).toMatchObject({
+        kind: "upgrade",
+        pinned: false,
+        apply: { kind: "failed", step: "pinning" },
+      });
+      if (result.kind !== "upgrade" || result.apply.kind !== "failed") return;
+      expect(result.apply.reason).toBe(
+        `${BACKUP} holds other text than factory.json's, and the schema-1 backup is never replaced`,
+      );
+      expect(store.files[BACKUP]).toBe("another text\n");
+      expect(store.files[PATH]).toBe(text);
+      expect(events).toEqual(["create the schema-1 backup: exists (locked: true)"]);
+      expect(stages(lockStore.operationWrites.at(-1))).toBe(
+        "pin:failed infrastructure:awaiting_approval",
+      );
+    });
+
+    test("stopped once the backup was kept, before factory.json was written: a rerun keeps it and finishes", async () => {
+      const { deps, request, store, text, events } = fromSchemaOne(
+        ["builder-1"],
+        {
+          "builder-1": DISPATCH,
+        },
+        { answers: [true, true] },
+      );
+      const write = store.write;
+      store.write = async () => {
+        throw new Error("EACCES: permission denied");
+      };
+      expect(await upgradeFactory(deps, request)).toMatchObject({
+        kind: "upgrade",
+        pinned: false,
+        apply: { kind: "failed", step: "pinning" },
+      });
+      expect(store.files[BACKUP]).toBe(text);
+      expect(store.files[PATH]).toBe(text);
+      store.write = write;
+      events.length = 0;
+      expect(await upgradeFactory(deps, request)).toMatchObject({ kind: "upgrade", pinned: true });
+      expect(store.files[BACKUP]).toBe(text);
+      expect(events.slice(0, 2)).toEqual([
+        "create the schema-1 backup: exists (locked: true)",
+        "write factory.json (locked: true)",
+      ]);
+      expect(JSON.parse(store.files[PATH] ?? "")).toMatchObject({
+        schema_version: 2,
+        release: "0.3.0",
+        foreman: { host: "builder-1" },
+      });
+    });
+
+    test("a factory.json of schema version 2 keeps no backup", async () => {
+      const { deps, request, store, events } = upgrading();
+      expect(await upgradeFactory(deps, request)).toMatchObject({ kind: "upgrade", pinned: true });
+      expect(BACKUP in store.files).toBe(false);
+      expect(events).toEqual(["write factory.json (locked: true)"]);
+    });
   });
 });

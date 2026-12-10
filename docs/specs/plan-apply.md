@@ -1628,7 +1628,9 @@ fffactory upgrade [--instance PATH] [--profile NAME]
 The minimal upgrade until milestone M3: run by a later fffactory than the
 release factory.json pins, it moves the pin to the running release and applies
 the factory's complete plan for it, as apply does, under one approval and the
-one factory-wide lock (`upgradeFactory`, `src/application/upgrade.ts`). The
+one factory-wide lock (`upgradeFactory`, `src/application/upgrade.ts`). A
+schema-1 factory.json is migrated to schema version 2 under the same approval
+([From schema version 1](#from-schema-version-1)). The
 running release's own embedded bundle is what the workers stage installs, so
 the upgrade installs the running release on every declared worker that is not
 stopped. A stopped worker is sent nothing, as apply sends it nothing
@@ -1645,8 +1647,12 @@ terminal.` There is no saved upgrade plan.
    `Instance  PATH (SOURCE)`) and read, and its
    `schema_version` is compared with the running release's before it is
    validated, since a release of another schema version could not validate it
-   ([below](#compatibility-refusals-d11)).
-2. factory.json is validated.
+   ([below](#compatibility-refusals-d11)). Schema version 1 is read to be
+   migrated ([From schema version 1](#from-schema-version-1)).
+2. factory.json is validated by its schema version's rule (`upgradeSource`,
+   `src/application/upgrade.ts`): an invalid one is refused as `Invalid
+   factory.json:` and each issue by field path, exit 1; a schema-1 one is
+   then migrated, and refused when its foreman's host is ambiguous.
 3. The pin is judged (`assessUpgrade`, `src/domain/release-compatibility.ts`),
    in [semantic versioning precedence](https://semver.org/#spec-item-11):
    - the running release: `factory.json already pins this release, 0.3.0:
@@ -1686,8 +1692,9 @@ factory.json's pin was not moved: it still pins the release it pinned.
 ```
 
 1. Under the lock, the infrastructure stage is planned afresh from
-   factory.json as it will be once the pin moves: the document read, with only
-   `release` changed to the running release. Every refusal of plan and apply
+   factory.json as it will be once the pin moves: the document read (migrated,
+   when it was schema version 1), with only `release` changed to the running
+   release. Every refusal of plan and apply
    applies, and the workers stage installs the running release. A missing log
    archive is planned and created there as apply creates it, after the pin is
    written. Right after approval and before the pin is written, the archive is
@@ -1725,10 +1732,13 @@ factory.json's pin was not moved: it still pins the release it pinned.
    The plan shows every stage it approves.
    The earlier pin is shown only when it is a plain `MAJOR.MINOR.PATCH`,
    which cannot hold anything else; otherwise `from the release it pins now`.
+   A schema-1 factory.json's migration is shown after the `Pin` row
+   ([From schema version 1](#from-schema-version-1)).
 3. Once approved, and only then, and once the log archive is checked to be
    still as the plan found it (item 1), the new pin is written, the `Applying`
    section's first row, before Terraform's: the document, serialized as `init`
-   and `secret set` write it, with only `release` changed. It is written only
+   and `secret set` write it, with only `release` changed (a schema-1 one
+   migrated, its text kept first as its backup). It is written only
    while factory.json is still the exact text the plan was made from; otherwise
    nothing is written or applied: `✖ Refusing to upgrade: factory.json changed
    after the plan was made`, `Nothing was applied.`, the pin notice (below),
@@ -1797,6 +1807,88 @@ installed and verified, or stopped, 2 when anything is pending, deferred or
 skipped (a worker skipped, maintenance deferred, a repository gap, dispatch
 pending or verification not ready), 1 when anything failed or was refused.
 
+### From schema version 1
+
+This release reads and writes factory.json schema version 2
+([instance configuration](instance-configuration.md#document-schema-version-2)).
+It reads a schema-1 document only here, to migrate it, by schema version 1's
+rule (`parseSchemaV1`, `src/domain/instance-migration.ts`): version 2's, with
+each host's `hosts[].dispatch` (the dispatch settings' rule) in place of
+`foreman`, and with a repository a host places more than once allowed. An
+invalid one is refused before anything reaches AWS, each issue by its schema-1
+field path (`hosts[0].dispatch.cwd: must be an absolute path`).
+
+`migrateToV2` (pure) places the [foreman](foreman.md#placement):
+
+| Schema version 1 | Schema version 2 |
+| --- | --- |
+| No host declares `dispatch` | No `foreman` |
+| Exactly one host's `dispatch.enabled` is true | `foreman: { host, dispatch }` from that host; every other host's settings, none enabled, dropped |
+| None enabled, exactly one host declares `dispatch` | `foreman` from that host, `enabled` as declared |
+| Several enabled, or several declared and none enabled | Refused |
+
+The refusal names the enabled hosts, or, none enabled, every host declaring
+dispatch, on standard error, exit 1, before anything reaches AWS, writing
+nothing (`ambiguousDispatch`):
+
+```text
+Refusing to upgrade: several hosts declare dispatch (builder-1, builder-2); schema version 2 has one foreman: keep dispatch on one host, with the release factory.json pins, then upgrade
+```
+
+Every other field is copied by own entries, in its place: `schema_version`
+becomes 2, each host loses `dispatch`, and `foreman` comes last. A repository a
+host places more than once, valid in schema version 1 and refused by version 2,
+is placed once, its first occurrences kept in their order: placing it again
+meant nothing more than placing it once.
+
+The upgrade then goes on from the migrated document as from any schema-2 one:
+its pin is judged, and its plan is made from it with the pin moved, so dispatch
+is planned on the foreman's host alone. The review shows the migration after
+the pin move, approved with it by the one question:
+
+```text
+  Pin         factory.json's release pin moves from 0.2.0 to 0.3.0, written once you approve this plan, before anything is applied
+  Schema      factory.json moves from schema version 1 to 2 with the pin, its schema-1 text kept first as /work/repo/.fffactory/factory.json.schema-1.bak
+  Foreman     placed on builder-1, from its hosts[].dispatch; dispatch settings dropped, none enabled, from builder-2
+  Placement   builder-1 places product once: schema version 2 refuses a repeated placement
+```
+
+With no host declaring dispatch the `Foreman` row says `none: no host declares
+hosts[].dispatch`; the `Placement` row is shown only for a repeated placement.
+The rows name host and repository keys, which passed their format checks, and
+no dispatch setting: the `Dispatch` row shows the foreman's schedule as it
+shows any.
+
+The schema-1 text is kept as `<factory.json>.schema-1.bak`, beside it, where
+instance discovery, which matches only `factory.json`, never selects it. It is
+written create-only (`InstanceStore.create`), never replacing or following
+anything at that path, and appears complete or not at all. What is already at
+that path is judged without following a symbolic link
+(`InstanceStore.entryKind`): only a regular file holding factory.json's text is
+the backup; anything else there, a directory or a symbolic link, dangling or to a
+file holding that very text, holds other text, before the plan and under the lock
+alike:
+
+- Before the plan, once the account check allowed the caller: a backup that
+  already holds other text refuses the upgrade, on standard error, exit 1,
+  with nothing locked, planned, asked or written: `Refusing to upgrade: the
+  schema-1 backup, PATH, already holds other text than factory.json, and an
+  upgrade never replaces it: move it aside, then upgrade again.`
+- Once approved, under the lock, and only while factory.json is still the exact
+  text read (otherwise neither is written, [above](#the-pin-move-and-the-plan)):
+  the backup is created, or one already holding the same text is kept as it
+  is; then the schema-2 document with the new pin is written. A backup that
+  appeared meanwhile with other text fails moving the pin, never with a
+  filesystem error (`✖ Moving
+  factory.json's pin failed: PATH holds other text than factory.json's, and the
+  schema-1 backup is never replaced`), and nothing is written or applied.
+
+An upgrade that stopped once the backup was kept, before factory.json was
+written (writing it failed), leaves factory.json at schema version 1 and the
+backup holding its text: a rerun keeps the backup and finishes. Once written,
+factory.json is schema version 2 and pins the running release, as any upgrade
+leaves it.
+
 ### Compatibility refusals (D11)
 
 Each release declares, in its executable (`RELEASE_COMPATIBILITY`,
@@ -1817,12 +1909,15 @@ reruns it, so every worker of a factory pinned to a release earlier than
 `base_generation_since` has an older base: no upgrade could have moved that
 factory past the release that raised the generation. The CLI therefore judges
 the base from the pin alone, without contacting a worker, as `plan` never
-does. Until schema and base migrations land in M3, an upgrade is refused,
-naming the capability, and nothing is written or applied:
+does. A schema-1 factory.json under a release of schema version 2 is migrated
+([From schema version 1](#from-schema-version-1)). Until schema and base
+migrations land in M3, any other upgrade changing the schema version, or
+needing a newer base generation, is refused, naming the capability, and nothing
+is written or applied:
 
 | Upgrade | Capability named | Reason |
 | --- | --- | --- |
-| factory.json's `schema_version` is earlier than the running release's | `schema migration` | `factory.json has schema version 1, and this release reads and writes schema version 2` |
+| factory.json's `schema_version` is earlier than the running release's, and not schema version 1 under a release of schema version 2 | `schema migration` | `factory.json has schema version 2, and this release reads and writes schema version 3` |
 | The pin is earlier than `base_generation_since` | `base migration` | `release 0.3.1 needs base generation 2, which arrived in release 0.3.0: workers set up by the release factory.json pins have an older base` |
 
 ```text
@@ -1839,7 +1934,7 @@ A factory.json whose `schema_version` is later than the running release's was
 written by a later release: it is refused as a downgrade. A `schema_version`
 that is not an integer is left to validation.
 
-This release declares schema version 1 and base generation 2 since release
+This release declares schema version 2 and base generation 2 since release
 0.0.1, the first release with a worker bootstrap. Generation 2 adds the fixed
 dispatch operations to the root activator; the release's worker endpoint
 depends on that narrow authority. No released fffactory ever set up a
@@ -1876,7 +1971,8 @@ unchanged by where the plan was made.
 | --- | --- | --- |
 | Domain | `src/domain/plan.ts` | Plan IDs, the CLI/pin match guard, reading a JSON plan's resource changes and comparing them with a record's (`sameChanges`), `ChangeKind` and `changeTally`, `PlanReview` (`factoryPlanReview`, each worker's dispatch with the repositories it registers, `ReviewedDispatch`), `UnexpectedPlan`, the D11 refusals, the refusal to resize a stopped or stopping worker, or any while the EC2 inventory cannot be read (`resizeRefusal`), the saved plan record and its two kinds (`SavedFactoryPlan`, `SavedBootstrapPlan`), its freshness rule as `StaleReason`s (`planStaleness`, `stateStaleness`, `stoppedStaleness`, `archiveStaleness`, and `bootstrapStaleness`), `PlannedArchive` and the record's `creates_archive`, `FACTORY_STATE_KEY`, `PLAN_TTL_MS`. Pure; no text layout. |
 | Domain | `src/domain/backend-bootstrap.ts` | The create-only rule a bootstrap or log archive plan is read back by (`createOnlyRefusal`), and the log archive's readiness (`ArchiveReadiness`, `missingArchiveHardening`, `unreadyArchive`). Pure. |
-| Domain | `src/domain/release-compatibility.ts` | `RELEASE_COMPATIBILITY`, release precedence, upgrade's assessment of the pin, the schema version check, the base generation and schema D11 refusals, the `PinMove` an upgrade shows (`pinMove`: a pin that is not a plain release is never carried). Pure. |
+| Domain | `src/domain/release-compatibility.ts` | `RELEASE_COMPATIBILITY`, release precedence, upgrade's assessment of the pin, the schema version check (`schemaVersionChange`: schema version 1 migrated), the base generation and schema D11 refusals, the `PinMove` an upgrade shows (`pinMove`: a pin that is not a plain release is never carried). Pure. |
+| Domain | `src/domain/instance-migration.ts` | Schema version 1's rule (`parseSchemaV1`, over `documentIssues` and `SchemaRule` in `src/domain/instance.ts`), `migrateToV2` and the `SchemaMigration` the review shows, the ambiguity's words (`ambiguousDispatch`), and the backup's path (`schemaBackupPath`). Pure. |
 | Domain | `src/domain/operation.ts` | The operation record, its key, stage transitions (upgrade's `pin` stage too), workers, repositories and control-plane outcomes. Pure. |
 | Domain | `src/domain/repository-placement.ts` | The per-worker repository manifest, fixed worker protocol commands, and completed-result parser. Pure. |
 | Domain | `src/domain/stable-host-keys.ts` | `recordedHostKeys`, reading the factory root's `host_keys` output. |
@@ -1887,7 +1983,9 @@ unchanged by where the plan was made.
 | Application | `src/application/plan-control-plane.ts` | Derives Paseo changes and saved live observations from worker inspections. |
 | Application | `src/application/apply-workers.ts` | `applyWorkers`: the workers stage ([host protocol §apply](host-protocol.md#apply)). |
 | Application | `src/application/apply-repositories.ts` | `applyRepositories`: projects each approved worker manifest through the fixed repository host protocol and records synchronized, unresolved, and unmanaged results. |
-| Application | `src/application/upgrade.ts` | `upgradeFactory`: the refusals, then apply's operation with the pin move shown in the review and written under the lock once approved. |
+| Application | `src/application/upgrade.ts` | `upgradeSource`: factory.json's text read by its schema version's rule, a schema-1 one migrated; `upgradeFactory`: the refusals, the schema-1 backup's check, then apply's operation with the pin move (and any migration) shown in the review, and written under the lock once approved, a migrated document's backup kept first. |
+| Application | `src/application/instance-store.ts` | The `InstanceStore` port's create-only write (`create`) and what is at a path, links not followed (`entryKind`), the schema-1 backup's. |
+| Infrastructure | `src/infrastructure/filesystem-instance-store.ts` | `create`: a sibling temporary file hard-linked at the path, which fails while anything is there; `entryKind`: `lstat`'s answer. |
 | Application | `src/application/set-secret.ts` | The CLI/pin match guard on `secret set`. |
 | Domain | `src/domain/rollout.ts` | A worker's outcome (`stoppedOutcome` too), the rollout rule, and the first boot wait's rules: its deadline, poll and report intervals, which tailnet states are still joining, a bootstrap refusal to wait for, and the timed-out failure. Pure. |
 | Application | `src/application/plan-store.ts` | The `PlanStore` port, which binds a record to the Terraform plan files it names (`archive.tfplan` too for a factory plan creating the log archive), with `digest` for the check under the lock, `spend` (its record durably removed, its Terraform plan kept), `removeAll` (every plan of a factory, [teardown](teardown.md)'s), and `planStoreDirectory`. |
@@ -1895,7 +1993,7 @@ unchanged by where the plan was made.
 | Application | `src/application/lock-store.ts` | `writeOperation` and `stateRevision` on the state bucket port; `readOperations`, teardown's alone; `bucketExists` of either `FactoryBucket`, and `archiveReadiness` of the `ArchiveBucket` (D7: no port of its own). |
 | Infrastructure | `src/infrastructure/plan-store.ts` | `filesystemPlanStore`: private plan directories, the bound plan files' digest (`factory.tfplan`, with `archive.tfplan` when it creates the log archive, or `backend.tfplan`), spending a plan (unlinking `plan.json`, then fsyncing its directory), pruning either kind and spent leftovers, and removing a factory's directory whole. |
 | Infrastructure | `src/infrastructure/aws-s3-lock-store.ts` | PutObject of operation records, and their ListObjectsV2 and GetObject for teardown; HeadObject of the state object; the log archive's HeadBucket and readiness reads. |
-| CLI adapter | `src/cli/presentation/plan.ts` | Every plan review and refusal in blocks: `planSection` (the target rows and an upgrade's pin move, the log archive's row, the infrastructure tally and changes with Terraform's symbols, then each stage's row with each worker's change), `bootstrapSection`, `reviewBlocks`, `savedPlanReport` and `savedBootstrapPlanReport` (`plan`'s saved plan and Next block), `planRefusalReport` (each `PlanRefusal`), `d11Report`, `staleReport` (a saved plan's) and `staleRunReport` (a plan made in the run, its ID never shown), `unknownPlanReport` and `damagedPlanReport`, with `describeStaleReason` and `describeUnexpectedPlan`, and the unready state bucket's and log archive's AWS CLI commands; `describeRemovalPlan`, still unstyled. |
+| CLI adapter | `src/cli/presentation/plan.ts` | Every plan review and refusal in blocks: `planSection` (the target rows and an upgrade's pin move and schema-1 migration, the log archive's row, the infrastructure tally and changes with Terraform's symbols, then each stage's row with each worker's change), `bootstrapSection`, `reviewBlocks`, `savedPlanReport` and `savedBootstrapPlanReport` (`plan`'s saved plan and Next block), `planRefusalReport` (each `PlanRefusal`), `d11Report`, `staleReport` (a saved plan's) and `staleRunReport` (a plan made in the run, its ID never shown), `unknownPlanReport` and `damagedPlanReport`, with `describeStaleReason` and `describeUnexpectedPlan`, and the unready state bucket's and log archive's AWS CLI commands; `describeRemovalPlan`, still unstyled. |
 | CLI adapter | `src/cli/presentation/command-line.ts` | `fffactoryCommand`: a command a Next block names, with the `--instance` and `--profile` given, quoted for a POSIX shell (`shellWord`). |
 | CLI adapter | `src/cli/presentation/instance-source.ts` | `instanceHeader`: the command, its release, and the instance (`displayPath`, `describeSource`'s words). |
 | CLI adapter | `src/cli/presentation/apply.ts` | Apply's and upgrade's run: the `Applying` rows (`applyingSection`, `applyingRow`, `applyingLabelWidth`, `infrastructureApplyingRow`, `pinnedRow`, `progressRow`), the `Result` and the one Next block laid out from the complete `FactoryApply`, each line on its stream (`appliedLines`, `bootstrappedLines`, `failedLines`, `interruptedLines`), the runs that applied nothing (`refusedRunReport`), and an upgrade's pin notice (`pinNotice`). |
@@ -2127,9 +2225,21 @@ and plain again under `NO_COLOR`, `TERM=dumb` or `FORCE_COLOR=0`), and
 Upgrade: `tests/domain/release-compatibility.test.ts` (release precedence, the
 pin assessment: an upgrade, nothing to upgrade, a downgrade, no pin, the base
 generation refusal and a pin at the generation's release; the schema version
-check before validation; the pin move never carrying a prerelease pin),
+check before validation, schema version 1 migrated and any other earlier one
+refused; the pin move never carrying a prerelease pin),
+`tests/domain/instance-migration.test.ts` (schema version 1's rule: `hosts[].dispatch`
+by the dispatch settings' rule at its schema-1 path, `foreman` refused, a
+repeated placement allowed; `migrateToV2`'s every row, the refusal's hosts and
+words, a repeated placement placed once, every other field copied by own
+entries in its place, the migrated document valid under schema version 2; the
+backup's path), `tests/infrastructure/filesystem-instance-store.test.ts`
+(`create` writing a new document, never replacing one, never following a link,
+surfacing any other failure; `entryKind` naming a regular file and nothing there,
+never following a link, a dangling one, a directory and a link to a file holding
+the same text each `other`, and surfacing any other failure),
 `tests/cli/presentation/plan.test.ts` (the pin move's preview naming both
-releases and never echoing a prerelease pin),
+releases and never echoing a prerelease pin; a migration's rows, with and
+without a foreman),
 `tests/domain/plan.test.ts` (the guard's wording for an earlier and a later pin),
 `tests/application/upgrade.test.ts` (the pin move shown with the plan for the
 running release, written under the lock once approved and before Terraform
@@ -2144,7 +2254,18 @@ same infrastructure stage after the pin, and one appearing during approval
 refusing the plan stale, one found present disappearing during approval refusing
 it stale and one found ready losing a setting during approval refusing it
 unready, each with the pin not moved and nothing applied; every refusal
-before AWS: nothing to upgrade, a downgrade, no pin, base and schema D11),
+before AWS: nothing to upgrade, a downgrade, no pin, base and schema D11, a
+document that is not JSON or not a valid schema-2 one; from
+schema version 1: the migration shown beside the pin move in one review, the
+plan made from the migrated document, the backup kept then the schema-2
+document written under the lock, a repeated placement placed once, ambiguous
+dispatch and an invalid schema-1 document refused before AWS, a backup with
+other text refused before the plan, as a dangling link, a directory or a link to
+a file holding the same text are, one with the same text kept, neither
+written once factory.json changed, a backup appearing during approval failing
+the pin's write, as any of those three appearing does, never with a filesystem
+error, and a rerun after a failed write keeping the backup and
+finishing; a schema-2 document keeping no backup),
 `tests/cli/upgrade.test.ts` (the output and question, the pin row before the
 install, every stage apply runs in its Result: the control plane applied, Paseo
 `install` called, dispatch reconciled and the end-to-end verification; a
@@ -2155,7 +2276,11 @@ bucket, factory.json changed, the log archive created while the plan was shown
 naming no plan ID and rerunning `fffactory upgrade`, no terminal, a held lock
 refusing it, each with
 the pin notice before the Next block, nothing to upgrade and the other refusals
-without reaching AWS, usage),
+without reaching AWS; a schema-1 factory.json's migration rows, backup and
+schema-2 document, its ambiguous dispatch and invalid document refused before
+AWS, and a backup holding other text refused; usage),
+`tests/cli/schema-version.test.ts` (`upgrade` alone reading a schema-1
+document, by its own rule),
 `tests/application/set-secret.test.ts` and `tests/cli/secret.test.ts` (the guard
 on `secret set` before AWS), `tests/cli/lock.test.ts` (`lock break` whatever
 the pin), `tests/cli/plan-apply.test.ts` (the guard on plan and apply) and
@@ -2164,4 +2289,5 @@ base generation).
 
 Introduced by v2 epic E2 ([phase 2](../roadmap/fffactory-v2-roadmap/phases/phase-2.md)), upgrade
 included; stopped workers by
-[#7](https://github.com/yaunder/fffactory/issues/7).
+[#7](https://github.com/yaunder/fffactory/issues/7); the schema version 1 to 2
+migration by [#182](https://github.com/yaunder/fffactory/issues/182).

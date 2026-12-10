@@ -14,6 +14,7 @@ import { hostProjection, hostProjectionJson } from "../../src/domain/host-projec
 import type { HostInspection } from "../../src/domain/host-protocol";
 import type { FactoryInstance, HostKey, SecretReference } from "../../src/domain/instance";
 import type { PlanReview } from "../../src/domain/plan";
+import type { DispatchProjection } from "../../src/domain/dispatch-projection";
 import { OUTDATED_AGENTS } from "../../src/domain/control-plane";
 import { replaceOutdatedWorker } from "../../src/domain/worker-lifecycle";
 import { sha256Text } from "../../src/infrastructure/release-tarball";
@@ -552,6 +553,65 @@ describe("apply's full pipeline (dispatch §Requested versus active, §End-to-en
       "Dispatch left as is: Offline in the tailnet",
     );
     expect(lockStore.operationWrites.at(-1)).toMatchObject({ status: "partial", failure: null });
+  });
+
+  test("dispatch is requested on the foreman's host alone; every other host's schedule is removed (foreman §Placement)", async () => {
+    const { controlPlane } = fakeControlPlane("healthy", agentsIn());
+    const { queue } = fakeQueue({ changed: true });
+    const projections: DispatchProjection[] = [];
+    const recording: WorkflowQueue = {
+      ...queue,
+      reconcileDispatch: async (worker, projection) => {
+        projections.push(projection);
+        return queue.reconcileDispatch(worker, projection);
+      },
+    };
+    const B2 = `${FACTORY}-builder-2`;
+    const enrolled = (name: string, key: string) =>
+      installableWorker(
+        appliedRecord(name, "0.3.0", { verification: verification(name, "enrolled") }),
+        {
+          inspection: currentWorker(key),
+        },
+      );
+    const fleet = workerFleet(["builder-1", "builder-2"], {
+      [B1]: enrolled(B1, "builder-1"),
+      [B2]: enrolled(B2, "builder-2"),
+    });
+    const world = factory({ hosts: ["builder-1", "builder-2"], workers: fleet });
+    const base = requestingDispatch("builder-2");
+    const instance: FactoryInstance = {
+      ...base,
+      hosts: [
+        ...(declaring("builder-1").hosts ?? []),
+        ...(base.hosts ?? []).map((host) => ({ ...host })),
+      ],
+    };
+    const { now: _now, ...request } = planRequest();
+    const result = await applyFactory(
+      {
+        ...world.deps,
+        approval: approval(true),
+        interrupted: () => false,
+        controlPlane,
+        workflowQueue: recording,
+      },
+      {
+        ...request,
+        instance,
+        host: "operator-laptop",
+        clock: () => new Date(NOW.getTime() + 1000),
+      },
+    );
+    if (result.kind !== "applied") throw new Error(`expected applied, got ${result.kind}`);
+    expect(result.dispatch?.map((d): string[] => [d.key, d.kind])).toEqual([
+      ["builder-1", "not_requested"],
+      ["builder-2", "active"],
+    ]);
+    expect(projections.map((p) => [p.hostname, p.requested, p.active, p.schedule?.cwd])).toEqual([
+      [B1, false, false, undefined],
+      [B2, true, true, "/home/factory"],
+    ]);
   });
 
   test("a stopped worker is sent nothing by any stage, and the factory is ready without it (plan-apply §Stopped workers)", async () => {

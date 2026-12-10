@@ -40,6 +40,6 @@ export function matching(inspection: TriggerInspection): boolean {
 export type TriggerSelection = (system: ApplySystem, timeoutMs: number) => DispatchTrigger;
 
 /** The worker's dispatch trigger: the one place it is chosen. */
-// TODO(re-evaluate when a second dispatch trigger adapter is built): select the trigger from factory.json's hosts[].dispatch
+// TODO(re-evaluate when a second dispatch trigger adapter is built): select the trigger from factory.json's foreman.dispatch
 export const dispatchTrigger: TriggerSelection = (system, timeoutMs) =>
   paseoTrigger(system, timeoutMs);

@@ -355,7 +355,7 @@ describe("guardrails over the shipped Terraform modules (provisioning §Guardrai
   });
 
   test("an empty factory's projection passes the hosts variable: no validation requires a host", async () => {
-    const parsed = parseFactoryInstance({ ...example, hosts: [] });
+    const parsed = parseFactoryInstance({ ...example, hosts: [], foreman: undefined });
     if (!parsed.valid) throw new Error("the empty example instance is invalid");
     const projection = projectFactoryVariables(parsed.instance, []);
     expect(projection.ok && projection.variables.hosts).toEqual({});

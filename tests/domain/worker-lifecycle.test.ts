@@ -82,7 +82,7 @@ function machine(state: Machine["state"], hostKey = "builder-1", instanceId = ID
 
 function declaring(...keys: string[]): FactoryInstance {
   return {
-    schema_version: 1,
+    schema_version: 2,
     hosts: keys.map((key) => ({ key: key as HostKey })),
   };
 }

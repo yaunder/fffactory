@@ -71,6 +71,7 @@ import {
   NOW,
   paseoPasswordArn,
   RELEASE,
+  requestingDispatch,
   WORKER_TAG,
   workerFleet,
 } from "../support/factory-world";
@@ -922,6 +923,18 @@ const SHUTTING_DOWN_QUESTION =
   `worker ${KEY} (${HOSTNAME})? Type the host key to confirm: `;
 
 describe("fffactory worker terminate --keep (worker-lifecycle §Terminate (keep))", () => {
+  test("on the foreman's host, factory.json is untouched: the host and the foreman stay", async () => {
+    const instance: FactoryInstance = { ...withAdmin(), foreman: requestingDispatch(KEY).foreman };
+    const w = world({ ...TERMINATING, configuration: serializeInstance(instance) });
+    expect(await terminateWorker(w.deps, terminating(w, { instance }))).toMatchObject({
+      kind: "done",
+      changed: true,
+    });
+    expect(w.store.writes).toEqual([]);
+    expect(calls(w)).toEqual([]);
+    expect(w.progress).not.toContainEqual(expect.objectContaining({ kind: "removal_plan" }));
+  });
+
   test("terminates a worker whose only agents are finished, its work pushed, without --force (#92)", async () => {
     // Finished dispatch and epic agents stay listed; by the busy rule they never refuse.
     const w = world({ ...TERMINATING, agents: agentsIn("finished", "finished", "failed") });
@@ -2102,7 +2115,6 @@ function onlyHost(): FactoryInstance {
         ...host,
         paseo_password_secret: PASEO_ONLY,
         repositories: ["widget"],
-        dispatch: { enabled: false },
       },
     ],
   };
@@ -2228,6 +2240,7 @@ describe("fffactory worker terminate (worker-lifecycle §Terminate (remove))", (
           },
         ],
         worker: { key: KEY, hostname: HOSTNAME },
+        foreman: false,
       },
       { kind: "applying_removal" },
       { kind: "configuration_written", key: KEY, path: PATH },
@@ -2696,6 +2709,65 @@ describe("fffactory worker terminate (worker-lifecycle §Terminate (remove))", (
     expect(w.terraform.world.secretArns).toEqual([AUTH, PASEO_2]);
     expect([...w.terraform.world.hosts]).toEqual(["builder-2"]);
     expect(w.store.files[PATH]).toBe(serializeInstance(withoutHost(instance, KEY as HostKey)));
+  });
+
+  test("the foreman's host: the plan says the foreman goes, and factory.json is written valid v2 without it (foreman §Placement)", async () => {
+    const instance: FactoryInstance = { ...withAdmin(), foreman: requestingDispatch(KEY).foreman };
+    const text = serializeInstance(instance);
+    const w = world({ worker: CLEAN, configuration: text });
+    const result = await terminateWorker(w.deps, removing(w, { instance }));
+    expect(result).toMatchObject({ kind: "done", removed: true, instanceId: ID });
+    const shown = (w.progress as PowerProgress[]).find(({ kind }) => kind === "removal_plan");
+    expect(shown).toMatchObject({ kind: "removal_plan", foreman: true });
+    const written = w.store.files[PATH] as string;
+    expect(written).toBe(serializeInstance(withoutHost(instance, KEY as HostKey)));
+    const parsed = parseFactoryInstance(JSON.parse(written));
+    expect(parsed).toMatchObject({ valid: true });
+    expect(parsed.valid && parsed.instance.foreman).toBeUndefined();
+    expect(parsed.valid && parsed.instance.hosts?.map(({ key }): string => key)).toEqual([
+      "builder-2",
+    ]);
+  });
+
+  test("the foreman's host, factory.json that cannot be written: says to remove the foreman too", async () => {
+    const instance: FactoryInstance = { ...withAdmin(), foreman: requestingDispatch(KEY).foreman };
+    const w = world({ worker: CLEAN, configuration: serializeInstance(instance) });
+    w.store.write = async () => {
+      throw new Error("EACCES: permission denied");
+    };
+    expect(await terminateWorker(w.deps, removing(w, { instance }))).toMatchObject({
+      kind: "failed",
+      refusal: {
+        nextAction: expect.stringContaining(
+          `Remove the host ${KEY} from hosts, and foreman (placed on it), in ${PATH} yourself`,
+        ),
+      },
+    });
+  });
+
+  test("another host's removal keeps the foreman, and the plan does not say it goes", async () => {
+    const instance: FactoryInstance = {
+      ...withAdmin(),
+      foreman: requestingDispatch("builder-2").foreman,
+    };
+    const w = world({ worker: CLEAN, configuration: serializeInstance(instance) });
+    const result = await terminateWorker(w.deps, removing(w, { instance }));
+    expect(result).toMatchObject({ kind: "done", removed: true });
+    const shown = (w.progress as PowerProgress[]).find(({ kind }) => kind === "removal_plan");
+    expect(shown).toMatchObject({ kind: "removal_plan", foreman: false });
+    const written = JSON.parse(w.store.files[PATH] as string) as FactoryInstance;
+    expect(written.foreman).toEqual(instance.foreman as NonNullable<FactoryInstance["foreman"]>);
+  });
+
+  test("the foreman's host, factory.json changed after it was read: nothing is applied, the foreman kept", async () => {
+    const instance: FactoryInstance = { ...withAdmin(), foreman: requestingDispatch(KEY).foreman };
+    const w = world({ worker: CLEAN, configuration: `${serializeInstance(instance)} ` });
+    expect(await terminateWorker(w.deps, removing(w, { instance }))).toMatchObject({
+      kind: "refused",
+      refusal: { summary: "factory.json changed after fffactory read it: nothing was applied" },
+    });
+    expect(calls(w)).not.toContain("applyPlan");
+    expect(w.store.writes).toEqual([]);
   });
 
   test("factory-wide credential references stay readable: removing a host never changes them (D2)", async () => {

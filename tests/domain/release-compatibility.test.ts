@@ -11,9 +11,9 @@ import {
 
 const release = (value: string) => value as Release;
 
-/** A running release that reads schema 1 and needs the base generation every release has. */
+/** A running release that reads schema 2 and needs the base generation every release has. */
 const COMPATIBLE: ReleaseCompatibility = {
-  schema_version: 1,
+  schema_version: 2,
   base_generation: 1,
   base_generation_since: release("0.0.0"),
 };
@@ -128,21 +128,32 @@ describe("the schema version check before factory.json is validated (plan-apply 
     JSON.stringify({ schema_version: schema, release: "0.2.0" });
 
   test("the same schema version needs no migration", () => {
-    expect(schemaVersionChange(document(1), COMPATIBLE)).toBeUndefined();
+    expect(schemaVersionChange(document(2), COMPATIBLE)).toBeUndefined();
   });
 
-  test("an earlier schema version needs schema migration, refused until M3 (D11)", () => {
-    expect(schemaVersionChange(document(1), { ...COMPATIBLE, schema_version: 2 })).toEqual({
-      kind: "d11",
-      refusal: {
-        capability: "schema migration",
-        reasons: [
-          "factory.json has schema version 1, and this release reads and writes schema version 2",
-        ],
-        instead:
-          "factory.json still pins its release; keep using that release until schema migration arrives.",
-      },
-    });
+  test("schema version 1, under a release of schema version 2, migrates (D11 no more)", () => {
+    expect(schemaVersionChange(document(1), COMPATIBLE)).toEqual({ kind: "migration" });
+  });
+
+  test("any other earlier schema version needs schema migration, refused until M3 (D11)", () => {
+    for (const [version, running] of [
+      [1, 3],
+      [2, 3],
+      [0, 2],
+    ] as const)
+      expect(
+        schemaVersionChange(document(version), { ...COMPATIBLE, schema_version: running }),
+      ).toEqual({
+        kind: "d11",
+        refusal: {
+          capability: "schema migration",
+          reasons: [
+            `factory.json has schema version ${version}, and this release reads and writes schema version ${running}`,
+          ],
+          instead:
+            "factory.json still pins its release; keep using that release until schema migration arrives.",
+        },
+      });
   });
 
   test("a later schema version was written by a later release: a downgrade", () => {

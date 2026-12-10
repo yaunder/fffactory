@@ -185,9 +185,10 @@ its dispatcher is the release's own `fffactory host dispatch run`; apply's
 dispatch stage installs the skill into the `factory` user's environment once
 every readiness gate passes
 ([docs/specs/dispatch.md](docs/specs/dispatch.md)). The schedule is declared
-per host in factory.json's `hosts[].dispatch`, with its working directory,
-and is off unless `enabled` is true. The dispatcher rechecks FFFlow adoption
-with the release's checker before considering each repository.
+once in factory.json's `foreman.dispatch`, with its working directory, runs on
+the foreman's host (`foreman.host`) alone, and is off unless `enabled` is true.
+The dispatcher rechecks FFFlow adoption with the release's checker before
+considering each repository.
 
 ## Fleet conformance
 

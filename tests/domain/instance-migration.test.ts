@@ -1,0 +1,265 @@
+import { describe, expect, test } from "bun:test";
+import { type HostKey, parseFactoryInstance } from "../../src/domain/instance";
+import {
+  ambiguousDispatch,
+  type FactoryInstanceV1,
+  migrateToV2,
+  parseSchemaV1,
+  schemaBackupPath,
+} from "../../src/domain/instance-migration";
+
+const SECRET_ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:factory/tailscale-AbCdEf";
+
+const DISPATCH = {
+  enabled: true,
+  cron: "*/15 * * * *",
+  timezone: "UTC",
+  provider: "claude",
+  model: "claude-sonnet-5",
+  mode: "default",
+  cwd: "/home/factory",
+};
+const DISABLED = { enabled: false, cron: "0 * * * *" };
+
+const host = (key: string, more: object = {}) => ({
+  key,
+  instance_type: "m7i.xlarge",
+  root_volume_gib: 200,
+  paseo_password_secret: SECRET_ARN,
+  repositories: ["factory"],
+  ...more,
+});
+
+/** A complete schema-1 document whose hosts are `hosts`, each with `hosts[].dispatch` as given. */
+function v1Document(...hosts: object[]): Record<string, unknown> {
+  return {
+    $schema: "../schemas/factory.schema.json",
+    schema_version: 1,
+    release: "0.0.12",
+    factory_id: "yaunder-v2",
+    name: "Yaunder factory",
+    aws: { account_id: "123456789012", region: "us-east-1" },
+    state_backend: { bucket: "yaunder-v2-fffactory-state" },
+    network: {
+      vpc_cidr: "10.78.0.0/16",
+      public_subnet_cidr: "10.78.1.0/24",
+      availability_zone: "us-east-1a",
+    },
+    tailscale: { tag: "tag:software-factory", auth_key_secret: SECRET_ARN },
+    repositories: [
+      {
+        key: "factory",
+        remote: "https://github.com/yaunder/fffactory",
+        path: "factory",
+        branch: "main",
+      },
+      {
+        key: "product",
+        remote: "https://github.com/yaunder/product",
+        path: "product",
+        branch: "main",
+      },
+    ],
+    hosts,
+  };
+}
+
+function v1(document: unknown): FactoryInstanceV1 {
+  const parsed = parseSchemaV1(document);
+  if (!parsed.valid) throw new Error(`expected valid: ${JSON.stringify(parsed.issues)}`);
+  return parsed.instance;
+}
+
+function migrated(document: unknown) {
+  const result = migrateToV2(v1(document));
+  if (result.kind !== "migrated") throw new Error(`expected a migration: ${result.kind}`);
+  return result;
+}
+
+const keys = (...values: string[]) => values as HostKey[];
+
+describe("schema version 1, read only to migrate it (plan-apply §Upgrade)", () => {
+  test("accepts a schema-1 document with hosts[].dispatch, which schema version 2 refuses", () => {
+    const document = v1Document(host("builder-1", { dispatch: DISPATCH }));
+    expect(parseSchemaV1(document)).toEqual({ valid: true, instance: document as never });
+  });
+
+  test("validates each host's dispatch by the dispatch settings' rule, at its schema-1 path", () => {
+    const document = v1Document(
+      host("builder-1", { dispatch: { ...DISPATCH, cwd: "relative", extra: 1 } }),
+    );
+    expect(parseSchemaV1(document)).toEqual({
+      valid: false,
+      issues: [
+        { path: "hosts[0].dispatch.extra", message: "is not a recognized field" },
+        { path: "hosts[0].dispatch.cwd", message: "must be an absolute path" },
+      ],
+    });
+  });
+
+  test("refuses `foreman`, which schema version 1 never had, and anything else version 2 refuses", () => {
+    const document = {
+      ...v1Document(host("builder-1")),
+      foreman: { host: "builder-1" },
+      factory_id: "NOT AN ID",
+    };
+    const parsed = parseSchemaV1(document);
+    expect(parsed.valid).toBe(false);
+    if (parsed.valid) return;
+    expect(parsed.issues).toContainEqual({ path: "foreman", message: "is not a recognized field" });
+    expect(parsed.issues.map((issue) => issue.path)).toContain("factory_id");
+    expect(parsed.issues).toHaveLength(2);
+  });
+
+  test("allows a repository a host places twice, as schema version 1 did", () => {
+    const document = v1Document(host("builder-1", { repositories: ["factory", "factory"] }));
+    expect(parseSchemaV1(document).valid).toBe(true);
+  });
+
+  test("refuses any other schema version", () => {
+    const parsed = parseSchemaV1({ ...v1Document(), schema_version: 2 });
+    expect(parsed).toEqual({
+      valid: false,
+      issues: [{ path: "schema_version", message: "must be 1" }],
+    });
+  });
+});
+
+describe("migrateToV2 (plan-apply §Upgrade, foreman §Placement)", () => {
+  test("no host declares dispatch: no foreman", () => {
+    const document = v1Document(host("builder-1"), host("builder-2"));
+    const { instance, migration } = migrated(document);
+    expect(instance).toEqual({ ...document, schema_version: 2 } as never);
+    expect("foreman" in instance).toBe(false);
+    expect(migration).toEqual({ dropped: [], deduplicated: [] });
+  });
+
+  test("no hosts at all: no foreman", () => {
+    const { hosts: _, ...document } = v1Document();
+    const { instance, migration } = migrated(document);
+    expect(instance).toEqual({ ...document, schema_version: 2 } as never);
+    expect(migration).toEqual({ dropped: [], deduplicated: [] });
+  });
+
+  test("exactly one host enabled: it becomes the foreman, the others' disabled settings dropped", () => {
+    const document = v1Document(
+      host("builder-1", { dispatch: DISABLED }),
+      host("builder-2", { dispatch: DISPATCH }),
+      host("builder-3"),
+      host("builder-4", { dispatch: { enabled: false } }),
+    );
+    const { instance, migration } = migrated(document);
+    expect(instance).toEqual({
+      ...document,
+      schema_version: 2,
+      hosts: [host("builder-1"), host("builder-2"), host("builder-3"), host("builder-4")],
+      foreman: { host: "builder-2", dispatch: DISPATCH },
+    } as never);
+    expect(migration).toEqual({
+      foreman: "builder-2" as HostKey,
+      dropped: keys("builder-1", "builder-4"),
+      deduplicated: [],
+    });
+  });
+
+  test("none enabled, exactly one declared: it becomes the foreman, disabled as declared", () => {
+    const document = v1Document(host("builder-1"), host("builder-2", { dispatch: DISABLED }));
+    const { instance, migration } = migrated(document);
+    expect(instance.foreman).toEqual({ host: "builder-2" as HostKey, dispatch: DISABLED });
+    expect(instance.hosts).toEqual([host("builder-1"), host("builder-2")] as never);
+    expect(migration).toEqual({ foreman: "builder-2" as HostKey, dropped: [], deduplicated: [] });
+  });
+
+  test("several enabled: refused, naming the enabled hosts", () => {
+    const document = v1Document(
+      host("builder-1", { dispatch: DISPATCH }),
+      host("builder-2", { dispatch: DISABLED }),
+      host("builder-3", { dispatch: DISPATCH }),
+    );
+    expect(migrateToV2(v1(document))).toEqual({
+      kind: "ambiguous_dispatch",
+      hosts: keys("builder-1", "builder-3"),
+    });
+  });
+
+  test("several declared, none enabled: refused, naming every host that declares dispatch", () => {
+    const document = v1Document(
+      host("builder-1", { dispatch: DISABLED }),
+      host("builder-2"),
+      host("builder-3", { dispatch: {} }),
+    );
+    expect(migrateToV2(v1(document))).toEqual({
+      kind: "ambiguous_dispatch",
+      hosts: keys("builder-1", "builder-3"),
+    });
+  });
+
+  test("the refusal's words name the hosts and what to do", () => {
+    expect(ambiguousDispatch(keys("builder-1", "builder-3"))).toBe(
+      "several hosts declare dispatch (builder-1, builder-3); schema version 2 has one foreman: " +
+        "keep dispatch on one host, with the release factory.json pins, then upgrade",
+    );
+  });
+
+  test("a repository a host places twice is placed once, first occurrences kept in order, and the preview says so", () => {
+    const document = v1Document(
+      host("builder-1", { repositories: ["product", "factory", "product", "product", "factory"] }),
+      host("builder-2", { repositories: ["factory"] }),
+    );
+    const { instance, migration } = migrated(document);
+    expect(instance.hosts?.map((entry) => entry.repositories)).toEqual([
+      ["product", "factory"],
+      ["factory"],
+    ]);
+    expect(migration.deduplicated).toEqual([
+      { host: "builder-1" as HostKey, repositories: ["product", "factory"] },
+    ]);
+  });
+
+  test("every other field is copied as it is, by own entries, in its place", () => {
+    const document: Record<string, unknown> = {
+      ...v1Document(
+        host("builder-1", {
+          dispatch: DISPATCH,
+          interactive_logins: ["github"],
+        }),
+      ),
+      log_archive: { enabled: true },
+      credentials: { github_token_secret: SECRET_ARN },
+    };
+    const { instance } = migrated(document);
+    expect(Object.keys(instance)).toEqual([...Object.keys(document), "foreman"]);
+    expect(instance.hosts?.[0]).toEqual(
+      host("builder-1", { interactive_logins: ["github"] }) as never,
+    );
+    expect(Object.keys(instance.hosts?.[0] ?? {})).toEqual([
+      "key",
+      "instance_type",
+      "root_volume_gib",
+      "paseo_password_secret",
+      "repositories",
+      "interactive_logins",
+    ]);
+    // The schema-1 document is left as it was.
+    expect(document.schema_version).toBe(1);
+    expect((document.hosts as { dispatch?: unknown }[])[0]?.dispatch).toEqual(DISPATCH);
+  });
+
+  test("the migrated document is a valid schema-2 document", () => {
+    const documents = [
+      v1Document(host("builder-1")),
+      v1Document(host("builder-1", { dispatch: DISPATCH }), host("builder-2", { dispatch: {} })),
+      v1Document(host("builder-1", { dispatch: DISABLED, repositories: ["factory", "factory"] })),
+    ];
+    for (const document of documents)
+      expect(parseFactoryInstance(migrated(document).instance).valid).toBe(true);
+  });
+});
+
+describe("the schema-1 backup (plan-apply §The pin move and the plan)", () => {
+  test("is kept beside factory.json", () => {
+    expect(schemaBackupPath("/work/.fffactory/factory.json")).toBe(
+      "/work/.fffactory/factory.json.schema-1.bak",
+    );
+  });
+});

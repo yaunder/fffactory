@@ -68,17 +68,17 @@ describe("parseRelease", () => {
 });
 
 const DEFAULTS = {
-  schema_version: 1,
+  schema_version: 2,
   release: "0.2.0",
   factory_id: "fff-defaults",
 } as FactoryInstance;
 
 describe("fillMissing", () => {
   test("keeps every existing value and fills only absent fields", () => {
-    const existing = { schema_version: 1, factory_id: "yaunder-v2", name: "Yaunder" };
+    const existing = { schema_version: 2, factory_id: "yaunder-v2", name: "Yaunder" };
     const { instance, filled } = fillMissing(existing as FactoryInstance, DEFAULTS);
     expect(instance).toEqual({
-      schema_version: 1,
+      schema_version: 2,
       factory_id: "yaunder-v2",
       name: "Yaunder",
       release: "0.2.0",
@@ -87,7 +87,7 @@ describe("fillMissing", () => {
   });
 
   test("keeps existing field order and appends filled fields", () => {
-    const existing = { name: "Yaunder", schema_version: 1 } as FactoryInstance;
+    const existing = { name: "Yaunder", schema_version: 2 } as FactoryInstance;
     expect(Object.keys(fillMissing(existing, DEFAULTS).instance)).toEqual([
       "name",
       "schema_version",
@@ -97,17 +97,17 @@ describe("fillMissing", () => {
   });
 
   test("fills nested fields without replacing their siblings", () => {
-    const existing = { schema_version: 1, aws: { region: "us-east-1" } } as FactoryInstance;
-    const defaults = { schema_version: 1, aws: { account_id: "123456789012" } } as FactoryInstance;
+    const existing = { schema_version: 2, aws: { region: "us-east-1" } } as FactoryInstance;
+    const defaults = { schema_version: 2, aws: { account_id: "123456789012" } } as FactoryInstance;
     expect(fillMissing(existing, defaults)).toEqual({
-      instance: { schema_version: 1, aws: { region: "us-east-1", account_id: "123456789012" } },
+      instance: { schema_version: 2, aws: { region: "us-east-1", account_id: "123456789012" } },
       filled: ["aws.account_id"],
     } as never);
   });
 
   test("treats arrays and scalars as set, never merging into them", () => {
-    const existing = { schema_version: 1, hosts: [{ key: "a" }] } as unknown as FactoryInstance;
-    const defaults = { schema_version: 1, hosts: [{ key: "b" }] } as unknown as FactoryInstance;
+    const existing = { schema_version: 2, hosts: [{ key: "a" }] } as unknown as FactoryInstance;
+    const defaults = { schema_version: 2, hosts: [{ key: "b" }] } as unknown as FactoryInstance;
     expect(fillMissing(existing, defaults)).toEqual({ instance: existing, filled: [] });
   });
 
@@ -117,20 +117,20 @@ describe("fillMissing", () => {
   });
 
   test("does not mutate its inputs", () => {
-    const existing = { schema_version: 1, aws: { region: "us-east-1" } } as FactoryInstance;
-    const defaults = { schema_version: 1, aws: { account_id: "123456789012" } } as FactoryInstance;
+    const existing = { schema_version: 2, aws: { region: "us-east-1" } } as FactoryInstance;
+    const defaults = { schema_version: 2, aws: { account_id: "123456789012" } } as FactoryInstance;
     const before = structuredClone(existing);
     fillMissing(existing, defaults);
     expect(existing).toEqual(before);
   });
 
   test("the result of filling a valid document with valid defaults is valid", () => {
-    const existing = { schema_version: 1, name: "Yaunder" } as FactoryInstance;
+    const existing = { schema_version: 2, name: "Yaunder" } as FactoryInstance;
     expect(parseFactoryInstance(fillMissing(existing, DEFAULTS).instance).valid).toBe(true);
   });
 
   test("copies a parsed __proto__ key as data and never pollutes a prototype", () => {
-    const existing = JSON.parse('{"schema_version": 1, "__proto__": {"polluted": true}}');
+    const existing = JSON.parse('{"schema_version": 2, "__proto__": {"polluted": true}}');
     const defaults = JSON.parse(
       '{"__proto__": {"injected": true}, "aws": {"__proto__": {"x": 1}}}',
     );

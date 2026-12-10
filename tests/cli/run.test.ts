@@ -9,12 +9,12 @@ const NEAREST = "/work/repo/.fffactory/factory.json";
 describe("fffactory validate", () => {
   test("reports a valid partial instance, its source and what is still missing", async () => {
     const { context, out, err } = harness(
-      new MemoryInstanceStore({ [NEAREST]: '{"schema_version": 1}' }),
+      new MemoryInstanceStore({ [NEAREST]: '{"schema_version": 2}' }),
     );
     expect(await run(["validate"], context)).toBe(0);
     expect(err).toEqual([]);
     expect(out[0]).toBe(`Instance: ${NEAREST} (nearest .fffactory/factory.json)`);
-    expect(out).toContain("Valid factory.json (schema version 1).");
+    expect(out).toContain("Valid factory.json (schema version 2).");
     expect(out).toContain("Incomplete: 12 fields still needed:");
     expect(out).toContain("  tailscale.auth_key_secret");
   });
@@ -39,7 +39,7 @@ describe("fffactory validate", () => {
   });
 
   test("honours FFFACTORY_INSTANCE", async () => {
-    const store = new MemoryInstanceStore({ "/env/factory.json": '{"schema_version": 1}' });
+    const store = new MemoryInstanceStore({ "/env/factory.json": '{"schema_version": 2}' });
     const { context, out } = harness(store, { FFFACTORY_INSTANCE: "/env/factory.json" });
     expect(await run(["validate"], context)).toBe(0);
     expect(out[0]).toBe("Instance: /env/factory.json (FFFACTORY_INSTANCE)");
@@ -47,7 +47,7 @@ describe("fffactory validate", () => {
 
   test("fails with field paths for an invalid instance", async () => {
     const store = new MemoryInstanceStore({
-      [NEAREST]: '{"schema_version": 1, "factory_id": "X"}',
+      [NEAREST]: '{"schema_version": 2, "factory_id": "X"}',
     });
     const { context, err } = harness(store);
     expect(await run(["validate"], context)).toBe(1);
@@ -59,7 +59,7 @@ describe("fffactory validate", () => {
     "refuses log_archive.enabled in %s, naming the Region (instance-configuration §Log archive)",
     async (region) => {
       const document = JSON.stringify({
-        schema_version: 1,
+        schema_version: 2,
         factory_id: "fff-abcd1234",
         aws: { account_id: "123456789012", region },
         log_archive: { enabled: true },
@@ -83,10 +83,14 @@ describe("fffactory validate", () => {
   test("fails when the instance cannot be read", async () => {
     const store: InstanceStore = {
       isFile: async () => true,
+      entryKind: async () => "file",
       read: async () => {
         throw new Error("EACCES: permission denied");
       },
       write: async () => {
+        throw new Error("validate must not write");
+      },
+      create: async () => {
         throw new Error("validate must not write");
       },
     };

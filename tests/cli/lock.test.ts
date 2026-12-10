@@ -12,7 +12,7 @@ import { MemoryLockStore } from "../support/memory-lock-store";
 const PATH = "/work/repo/.fffactory/factory.json";
 const BUCKET = "fff-abcd1234-state";
 const DOCUMENT = {
-  schema_version: 1,
+  schema_version: 2,
   factory_id: "fff-abcd1234",
   aws: { account_id: "123456789012", region: "eu-west-2" },
   state_backend: { bucket: BUCKET },
@@ -170,7 +170,7 @@ describe("fffactory lock break", () => {
   });
 
   test("refuses a factory.json that cannot locate the lock", async () => {
-    const { context, err, identity } = setup({ document: { schema_version: 1 } });
+    const { context, err, identity } = setup({ document: { schema_version: 2 } });
     expect(await run(["lock", "break"], context)).toBe(1);
     expect(err).toEqual([
       "Refusing to break the lock: factory.json cannot locate it:",
@@ -183,7 +183,7 @@ describe("fffactory lock break", () => {
   });
 
   test("refuses an invalid factory.json", async () => {
-    const { context, err } = setup({ document: { schema_version: 2 } });
+    const { context, err } = setup({ document: { schema_version: 3 } });
     expect(await run(["lock", "break"], context)).toBe(1);
     expect(err[0]).toBe("Invalid factory.json:");
   });

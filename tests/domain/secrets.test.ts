@@ -25,7 +25,7 @@ const PASEO_ARN =
   "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-abcd1234/builder-2/paseo-password-AbCdEf" as SecretReference;
 
 function instance(document: Record<string, unknown>): FactoryInstance {
-  const parsed = parseFactoryInstance({ schema_version: 1, ...document });
+  const parsed = parseFactoryInstance({ schema_version: 2, ...document });
   if (!parsed.valid) throw new Error(JSON.stringify(parsed.issues));
   return parsed.instance;
 }

@@ -149,7 +149,8 @@ worker next action, never in an account's `summary`.
 ## Dispatch
 
 Once a worker is usable, readiness continues to dispatch, when factory.json
-requests it on the host (`hosts[].dispatch.enabled`). Requested dispatch and
+requests it on the host: the [foreman](foreman.md#placement)'s host, with
+`foreman.dispatch.enabled`. Requested dispatch and
 active dispatch are distinct: apply keeps dispatch inactive until every dispatch
 gate passes — the worker release is healthy, the GitHub credential is enrolled,
 every placed repository synchronized, FFFlow adoption passes, and Paseo is

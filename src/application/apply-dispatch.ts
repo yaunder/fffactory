@@ -77,7 +77,10 @@ export interface GatedDispatchWorker {
   readonly worker: WorkerIdentity;
   /** The worker's address, located by the hostname-match rule. */
   readonly address: WorkerAddress;
-  /** factory.json's complete `hosts[].dispatch` declaration for this host. */
+  /**
+   * factory.json's complete dispatch settings for this host (`dispatchSettingsOf`): the
+   * foreman's on the foreman's host, none on every other.
+   */
   readonly settings: DispatchSettings | undefined;
   /** The workers stage installed and verified the release on it. */
   readonly releaseHealthy: boolean;

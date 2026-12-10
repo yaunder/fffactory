@@ -188,7 +188,7 @@ Fill in the fields `init` listed, except the secret references, which
 | `tailscale.tag` | The tag workers advertise, such as `tag:software-factory`. Step 5 makes it assignable. |
 | `hosts[]` | One host: `key` (permanent, never renamed), `instance_type` and `root_volume_gib`, such as `builder-1`, `m7i.xlarge` and `200`. |
 
-Leave `repositories` and `hosts[].dispatch` out for now;
+Leave `repositories` and `foreman` out for now;
 [step 11](#11-place-repositories-and-request-dispatch) adds them once the
 worker is enrolled. Then:
 
@@ -196,7 +196,7 @@ worker is enrolled. Then:
 fffactory validate
 ```
 
-**Done when** it prints `Valid factory.json (schema version 1).` and
+**Done when** it prints `Valid factory.json (schema version 2).` and
 `Incomplete: 2 fields still needed:` naming only `tailscale.auth_key_secret` and
 `hosts[0].paseo_password_secret`, the second with the `fffactory secret set
 paseo-password --host KEY` that step 6 runs.
@@ -600,7 +600,9 @@ but never counts it.
 **Actor:** agent, once the operator has approved the plan. **Specs:**
 [repositories](docs/specs/repositories.md), [dispatch](docs/specs/dispatch.md).
 
-Declare each repository once and place it on the host. A repository must
+Declare each repository once and place it on the host, then place the
+factory's foreman on that host, which requests dispatch there
+([foreman §Placement](docs/specs/foreman.md#placement)). A repository must
 already have adopted FFFlow on its declared branch (`.ffflow/config.yaml`):
 synchronization leaves an unadopted one untouched, and dispatch stays pending
 until every placed repository passes the adoption check.
@@ -615,18 +617,21 @@ until every placed repository passes the adoption check.
     "instance_type": "m7i.xlarge",
     "root_volume_gib": 200,
     "paseo_password_secret": "arn:aws:secretsmanager:…",
-    "repositories": ["app"],
-    "dispatch": {
-      "enabled": true,
-      "cron": "*/15 * * * *",
-      "timezone": "UTC",
-      "provider": "claude",
-      "model": "claude-sonnet-5",
-      "mode": "default",
-      "cwd": "/home/factory"
-    }
+    "repositories": ["app"]
   }
-]
+],
+"foreman": {
+  "host": "builder-1",
+  "dispatch": {
+    "enabled": true,
+    "cron": "*/15 * * * *",
+    "timezone": "UTC",
+    "provider": "claude",
+    "model": "claude-sonnet-5",
+    "mode": "default",
+    "cwd": "/home/factory"
+  }
+}
 ```
 
 Every dispatch field is required when `enabled` is true; nothing is
@@ -769,7 +774,17 @@ upgrade` at a terminal. It shows the pin move with the factory's plan for the
 new release, and on `yes` writes the new pin and applies, exiting as apply
 does. Never edit `release` in factory.json yourself. Upgrades that need a
 schema or base migration are refused until milestone M3
-([plan and apply §Upgrade](docs/specs/plan-apply.md#upgrade)).
+([plan and apply §Upgrade](docs/specs/plan-apply.md#upgrade)), except the one
+from a factory.json of schema version 1, which `upgrade` migrates with the pin
+move ([plan and apply §From schema version 1](docs/specs/plan-apply.md#from-schema-version-1)):
+the review shows which host's `hosts[].dispatch` becomes the
+[foreman](docs/specs/foreman.md) and which settings are dropped, and once
+approved the schema-1 text is kept beside factory.json as
+`factory.json.schema-1.bak`. If several hosts declare `hosts[].dispatch`, the
+upgrade is refused naming them: with the pinned release, keep `dispatch` on the
+one host that should dispatch, then upgrade. If a
+`factory.json.schema-1.bak` holding other text is already there, move it aside
+first: the upgrade never replaces it.
 
 Installing the newer release replaced the pinned one in place. If `upgrade` is
 refused, reinstall the pinned release (install.sh with
@@ -845,6 +860,10 @@ Terraform plan that may only destroy that worker's instance, and once you type
 the host key applies it, writes factory.json without the host and deletes its
 Tailscale devices
 ([worker lifecycle §Terminate (remove)](docs/specs/worker-lifecycle.md#terminate-remove)).
+Removing the foreman's host removes `foreman` with it, which the plan says: the
+factory then has no foreman until you place one on another host and run
+`fffactory apply`
+([§The foreman's host](docs/specs/worker-lifecycle.md#the-foremans-host)).
 Apply any other pending change first: the removal plan refuses one. Until
 milestone M3, a plan that would destroy or replace a worker any other way is
 refused too: there is no guided replacement or snapshot. To replace or resize a

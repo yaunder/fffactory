@@ -120,7 +120,7 @@ the ID printed by `init`; keep that ID and the generated `release` unchanged.
 | `tailscale.tag` | `tag:software-factory` |
 | `hosts` | `[{ "key": "builder-1", "instance_type": "m7i.xlarge", "root_volume_gib": 200 }]` |
 
-Leave repositories and dispatch out until the worker is enrolled. The
+Leave repositories and the foreman out until the worker is enrolled. The
 [example configuration](examples/factory.json) shows the document's full
 shape; adapt its fields rather than replacing your generated ID and release.
 Back up your configuration: it is your factory's desired state.
@@ -238,19 +238,28 @@ Back in your factory directory, add this top-level field to
 ]
 ```
 
-Add these fields **inside the existing `builder-1` host object**, retaining
+Add this field **inside the existing `builder-1` host object**, retaining
 its instance settings and `paseo_password_secret`:
 
 ```json
-"repositories": ["app"],
-"dispatch": {
-  "enabled": true,
-  "cron": "*/15 * * * *",
-  "timezone": "UTC",
-  "provider": "claude",
-  "model": "YOUR_CLAUDE_MODEL_ID",
-  "mode": "default",
-  "cwd": "/home/factory"
+"repositories": ["app"]
+```
+
+Then place the factory's foreman on `builder-1` with this top-level field,
+which requests dispatch there:
+
+```json
+"foreman": {
+  "host": "builder-1",
+  "dispatch": {
+    "enabled": true,
+    "cron": "*/15 * * * *",
+    "timezone": "UTC",
+    "provider": "claude",
+    "model": "YOUR_CLAUDE_MODEL_ID",
+    "mode": "default",
+    "cwd": "/home/factory"
+  }
 }
 ```
 
@@ -307,8 +316,8 @@ standalone `ffflow-task` issue, under no epic, is dispatched the same way with
 | `fffactory status` | Read worker readiness, dispatch state and each worker's agents (working, needing input, finished, failed, stopped). |
 | `fffactory worker inspect [KEY]` | See, changing nothing, whether `fffactory worker terminate` would remove each worker without `--force`: its verdict, what terminate would refuse it for, and every agent a removal would end. `--json` prints a versioned document; exits 2 when any worker would be refused. |
 | `fffactory worker stop\|start KEY` | Stop an idle worker's instance to save compute, or start it again. |
-| `fffactory worker terminate KEY` | Remove a worker: a reviewed Terraform plan destroys its instance, factory.json no longer declares it, and its Tailscale devices are deleted. The last worker too: the factory keeps its network and state until `fffactory teardown`, and a replacement of another size is declared and created with `fffactory apply`. With `--keep`, destroy only the instance and devices, keeping the host so the next `fffactory apply` creates it afresh. Needs the Tailscale admin client (`fffactory secret set tailscale-admin-client`). |
-| `fffactory upgrade` | Use a newer release to review and apply a release-pin change. |
+| `fffactory worker terminate KEY` | Remove a worker: a reviewed Terraform plan destroys its instance, factory.json no longer declares it (nor the foreman, when placed on it: the review says so, and the factory has no foreman until you place one), and its Tailscale devices are deleted. The last worker too: the factory keeps its network and state until `fffactory teardown`, and a replacement of another size is declared and created with `fffactory apply`. With `--keep`, destroy only the instance and devices, keeping the host so the next `fffactory apply` creates it afresh. Needs the Tailscale admin client (`fffactory secret set tailscale-admin-client`). |
+| `fffactory upgrade` | Use a newer release to review and apply a release-pin change. A schema-1 factory.json is migrated to schema version 2 in the same review, its dispatching host becoming the foreman, and its schema-1 text kept as `factory.json.schema-1.bak`. |
 | `fffactory teardown` | Remove the whole factory: once you have reviewed what it removes and keeps and typed the factory ID (or passed `--confirm ID`), it stops dispatch, destroys every worker, the network and IAM, and deletes the factory's Tailscale devices, the secrets it owns and the state bucket. It refuses while an agent is working or needs input, or work is unpushed, and never breaks a held lock. factory.json, the log archive when enabled, and every credential source it only refers to are kept: revoke those sources yourself. Rerunning it finishes a teardown that stopped part way. Admin-tier; needs the Tailscale admin client. |
 
 Operate with the release factory.json pins; change that pin only through

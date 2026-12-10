@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  link,
   lstat,
   mkdir,
   open,
@@ -68,6 +69,15 @@ export const filesystemInstanceStore: InstanceStore = {
     }
   },
 
+  async entryKind(path) {
+    try {
+      return (await lstat(path)).isFile() ? "file" : "other";
+    } catch (error) {
+      if (isAbsent(error)) return "absent";
+      throw error;
+    }
+  },
+
   read(path) {
     return readFile(path, "utf8");
   },
@@ -84,6 +94,24 @@ export const filesystemInstanceStore: InstanceStore = {
     } catch (error) {
       await rm(temporary, { force: true });
       throw error;
+    }
+  },
+
+  /**
+   * Writes a sibling temporary file, then hard-links it at `path`, which fails while anything,
+   * even a dangling symbolic link, is there; the temporary file is always removed.
+   */
+  async create(path, contents) {
+    const temporary = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+    try {
+      await writeDurably(temporary, contents);
+      await link(temporary, path);
+      return "created";
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") return "exists";
+      throw error;
+    } finally {
+      await rm(temporary, { force: true });
     }
   },
 };

@@ -551,7 +551,7 @@ describe("install.sh install directory", () => {
   test("changes no instance and nothing in HOME but the executable", async () => {
     const server = serve();
     const home = await mkdtemp(join(scratch, "home-"));
-    const instance = '{"schema_version": 1}\n';
+    const instance = '{"schema_version": 2}\n';
     await mkdir(join(home, ".fffactory"));
     await writeFile(join(home, ".fffactory", "factory.json"), instance);
     const before = await tree(home);
