@@ -225,8 +225,9 @@ describe("fffactory status executable", () => {
           undefined,
           // The log archive `examples/factory.json` enables.
           { bucket: "example-logs-123456789012-us-east-1-an", region: "us-east-1" },
-          // The foreman `examples/factory.json` places on its one host.
+          // The foreman `examples/factory.json` places on its one host, and its dispatch settings.
           {
+            dispatch: JSON.parse(await readFile(EXAMPLE, "utf8")).foreman.dispatch,
             targets: [
               {
                 key: "builder-1" as HostKey,

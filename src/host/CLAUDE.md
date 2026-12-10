@@ -266,7 +266,7 @@ Rules:
   checks the key file while they name the helper (`namesKeyHelper`). Its log holds its own lines
   only, never a tool's output, and a failure names the account (or the log archive) and the AWS
   error name, exit status or deadline.
-- `collector-step.ts` implements the `collector` install step, last in `INSTALL_STEPS`
+- `collector-step.ts` implements the `collector` install step, after `credentials` in `INSTALL_STEPS`
   (`docs/specs/host-protocol.md` §The collector step), the only other code on the worker that
   reads `log_archive`: with it, `/etc/fffactory/collector.json` and the service and timer
   `domain/collector-installation.ts` defines, the service hiding the backend's private files,
@@ -279,6 +279,21 @@ Rules:
   the install's, so neither `verify.ts`, `WORKER_SERVICES` nor a dispatch gate names it. Its log
   holds systemctl's output and its own lines, never a configuration value. Change the unit's
   directives and the spec's unit text together.
+- `foreman-step.ts` implements the `foreman` install step, last in `INSTALL_STEPS`
+  (`docs/specs/host-protocol.md` §The foreman step), the only code on the host that reads the
+  projection's `foreman`: with it, `/etc/fffactory/foreman.json` (`foremanConfigurationOf`, only
+  as the foreman's own parser reads it back, else the step fails changing nothing) and the unit
+  `domain/foreman-installation.ts` defines, then `daemon-reload`, `enable` and `restart` on every
+  run, so a new release serves; it succeeds only once `curl` (`foremanHealthCommand`, retrying
+  within `FOREMAN_HEALTH_DEADLINE_MS` and the step's budget) gets `ok` from `/health` on the
+  tailnet address `tailscaled.ts` reports and the unit is active. Without it, the service
+  disabled and stopped while its unit is there, both files removed, nothing where neither is.
+  The server's health is the install's, unlike the collector's; it is still not `verify.ts`'s or
+  `WORKER_SERVICES`'. Its log holds systemctl's output and its own lines, never a configuration
+  value or the address. Change the unit's directives and the spec's unit text together.
+- `unit-step.ts` is what the `collector` and `foreman` steps share, never copied: `systemctl`
+  within the step's budget and each command's deadline, root's files written, removed and looked
+  at, and each failure a `Refused` in fffactory's words.
 - `collect.ts` is one collection run (`docs/specs/collector.md` §Run), run as `factory`, not
   through the activator: it takes `collect.lock` in its own state directory (`COLLECTOR_STATE`,
   the unit's `StateDirectory`, `domain/collector-installation.ts`) and ends `busy` when another

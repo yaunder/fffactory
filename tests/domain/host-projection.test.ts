@@ -317,8 +317,31 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       const [worker, foreman] = projectHosts(placed, factoryId, release);
       expect(worker !== undefined && "foreman" in worker).toBe(false);
       expect(foreman?.foreman).toEqual({
+        dispatch: {},
         targets: [target("builder-1", 1, 1), target("builder-2", 2, 0)],
       });
+    });
+
+    test("carries the foreman's dispatch settings as declared, in factory.json's order, never defaulted", () => {
+      const declared: FactoryInstance = {
+        ...placed,
+        foreman: {
+          host: "builder-2" as HostKey,
+          // Given out of factory.json's order, and without every field.
+          dispatch: { model: "claude-sonnet-5", enabled: false, cron: "*/15 * * * *" },
+        },
+      };
+      const [worker, foreman] = projectHosts(declared, factoryId, release);
+      expect(worker !== undefined && "foreman" in worker).toBe(false);
+      expect(foreman?.foreman?.dispatch).toEqual({
+        enabled: false,
+        cron: "*/15 * * * *",
+        model: "claude-sonnet-5",
+      });
+      expect(Object.keys(foreman?.foreman?.dispatch ?? {})).toEqual(["enabled", "cron", "model"]);
+      const document = JSON.parse(hostProjectionJson(foreman as HostProjection));
+      expect(Object.keys(document.foreman)).toEqual(["dispatch", "targets"]);
+      expect(Object.keys(document.foreman.dispatch)).toEqual(["enabled", "cron", "model"]);
     });
 
     test("no projection has it without a foreman placed", () => {
@@ -340,7 +363,10 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
             hostname: "fff-abcd1234-builder-2",
             release: "0.3.0",
             paseo_password_secret: arn("paseo-password-builder-2"),
-            foreman: { targets: [target("builder-1", 1, 1), target("builder-2", 2, 0)] },
+            foreman: {
+              dispatch: {},
+              targets: [target("builder-1", 1, 1), target("builder-2", 2, 0)],
+            },
           },
           null,
           2,
@@ -384,18 +410,67 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       );
     });
 
+    test("is never the control plane's: a dispatch-settings change alters the foreman's host's projection alone", () => {
+      const changed: FactoryInstance = {
+        ...placed,
+        foreman: {
+          host: "builder-2" as HostKey,
+          dispatch: { enabled: true, cron: "0 * * * *", provider: "claude" },
+        },
+      };
+      const [workerBefore, foremanBefore] = projectHosts(placed, factoryId, release);
+      const [workerAfter, foremanAfter] = projectHosts(changed, factoryId, release);
+      expect(digest(workerAfter)).toBe(digest(workerBefore));
+      expect(digest(foremanAfter)).not.toBe(digest(foremanBefore));
+      if (foremanBefore === undefined || foremanAfter === undefined)
+        throw new Error("expected the foreman's projections");
+      expect(foremanAfter.foreman?.targets).toEqual(foremanBefore.foreman?.targets ?? []);
+      expect(controlPlaneProjection(foremanAfter)).toEqual(controlPlaneProjection(foremanBefore));
+    });
+
+    test("refuses dispatch settings that are missing, malformed or not canonical", () => {
+      const [, foreman] = projectHosts(placed, factoryId, release);
+      const document = JSON.parse(hostProjectionJson(foreman as HostProjection));
+      const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+      const withDispatch = (dispatch: unknown) =>
+        json({ ...document, foreman: { dispatch, targets: document.foreman.targets } });
+      expect(parseHostProjection(withDispatch({ enabled: true, cron: "0 * * * *" })).ok).toBe(true);
+      const cases: [string, string][] = [
+        [
+          json({ ...document, foreman: { targets: document.foreman.targets } }),
+          "foreman.dispatch is missing or malformed",
+        ],
+        [withDispatch({ enabled: "yes" }), "foreman.dispatch is missing or malformed"],
+        [withDispatch({ capacity: 3 }), "foreman.dispatch is missing or malformed"],
+        [withDispatch({ cwd: "relative" }), "foreman.dispatch is missing or malformed"],
+        [
+          withDispatch({ cron: "0 * * * *", enabled: true }),
+          "the document is not in its canonical form",
+        ],
+        [
+          json({ ...document, foreman: { targets: document.foreman.targets, dispatch: {} } }),
+          "the document is not in its canonical form",
+        ],
+      ];
+      for (const [text, problem] of cases)
+        expect(parseHostProjection(text)).toEqual({ ok: false, kind: "invalid", problem });
+    });
+
     test("refuses targets that are not canonical validated references", () => {
       const [, foreman] = projectHosts(placed, factoryId, release);
       const document = JSON.parse(hostProjectionJson(foreman as HostProjection));
       const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
       const withTarget = (fields: Record<string, unknown>) =>
-        json({ ...document, foreman: { targets: [{ ...target("builder-1", 1, 1), ...fields }] } });
+        json({
+          ...document,
+          foreman: { dispatch: {}, targets: [{ ...target("builder-1", 1, 1), ...fields }] },
+        });
       expect(parseHostProjection(withTarget({})).ok).toBe(true);
       const cases: [string, string][] = [
         [json({ ...document, foreman: "builder-2" }), "foreman must be an object"],
-        [json({ ...document, foreman: {} }), "foreman.targets must be an array"],
+        [json({ ...document, foreman: { dispatch: {} } }), "foreman.targets must be an array"],
         [
-          json({ ...document, foreman: { targets: ["builder-1"] } }),
+          json({ ...document, foreman: { dispatch: {}, targets: ["builder-1"] } }),
           "foreman.targets[0] must be an object",
         ],
         [withTarget({ key: "-x" }), "foreman.targets[0].key is missing or malformed"],
@@ -414,7 +489,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
         [withTarget({ lanes: { issue: 1, epic: 1 } }), "the document is not in its canonical form"],
         [withTarget({ capacity: 3 }), "the document is not in its canonical form"],
         [
-          json({ ...document, foreman: { ...document.foreman, dispatch: {} } }),
+          json({ ...document, foreman: { ...document.foreman, host: "builder-2" } }),
           "the document is not in its canonical form",
         ],
       ];

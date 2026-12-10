@@ -1,0 +1,433 @@
+/**
+ * The `foreman` install step (host protocol §The foreman step) over a worker laid out in a
+ * temporary directory, `systemctl`, `tailscale` and `curl` answered by a scripted runner that may
+ * write to the step's log as the real `systemctl` does. Nothing reaches systemd, tailscaled or a
+ * tailnet; the health check's own `curl` command runs for real only against a loopback stand-in.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { writeSync } from "node:fs";
+import {
+  type FileHandle,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  FOREMAN_CONFIGURATION,
+  foremanConfigurationText,
+  parseForemanConfiguration,
+} from "../../src/domain/foreman";
+import {
+  FOREMAN_COMMAND_TIMEOUT_MS,
+  FOREMAN_HEALTH_DEADLINE_MS,
+  FOREMAN_SERVICE_UNIT,
+  foremanConfigurationOf,
+} from "../../src/domain/foreman-installation";
+import { type HostProjection, projectHosts } from "../../src/domain/host-projection";
+import type {
+  FactoryId,
+  FactoryInstance,
+  HostKey,
+  Release,
+  SecretReference,
+} from "../../src/domain/instance";
+import {
+  type ForemanInput,
+  foremanHealthCommand,
+  workerForemanStep,
+} from "../../src/host/foreman-step";
+import {
+  bunProcessRunner,
+  type ProcessOptions,
+  type ProcessOutcome,
+  type ProcessRunner,
+} from "../../src/infrastructure/local-tool-probe";
+import { system } from "./worker-scenarios";
+
+const UNIT = "/etc/systemd/system/fffactory-foreman.service";
+const SERVICE = "fffactory-foreman.service";
+const ADDRESS = "100.101.102.103";
+const HEALTH_URL = `http://${ADDRESS}:6768/health`;
+const BUDGET_MS = 3 * 60_000;
+const SYSTEMCTL_ENV = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C.UTF-8" };
+
+const password = (key: string) =>
+  `arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-${key}-AbCdEf` as SecretReference;
+const PLACED: FactoryInstance = {
+  schema_version: 2,
+  hosts: [
+    {
+      key: "builder-1" as HostKey,
+      lanes: { epic: 1, issue: 1 },
+      paseo_password_secret: password("builder-1"),
+    },
+    {
+      key: "builder-2" as HostKey,
+      lanes: { epic: 2, issue: 0 },
+      paseo_password_secret: password("builder-2"),
+    },
+  ],
+  foreman: {
+    host: "builder-1" as HostKey,
+    dispatch: { enabled: false, cron: "*/15 * * * *", timezone: "UTC", provider: "claude" },
+  },
+};
+const [FOREMAN_HOST, OTHER_HOST] = projectHosts(
+  PLACED,
+  "fff-aaaa1111" as FactoryId,
+  "0.3.0" as Release,
+) as [HostProjection, HostProjection];
+const PLACED_INPUT: ForemanInput = FOREMAN_HOST;
+const NOT_PLACED: ForemanInput = OTHER_HOST;
+
+let root: string;
+let log: FileHandle;
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "fffactory-foreman-step-"));
+  log = await open(join(root, "foreman.log"), "w");
+});
+afterEach(async () => {
+  await log.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+const at = (path: string) => join(root, path);
+const exited = (exitCode: number, stdout = ""): ProcessOutcome => ({
+  kind: "exited",
+  exitCode,
+  stdout,
+  stderr: "",
+});
+
+interface Call {
+  readonly argv: readonly string[];
+  readonly timeoutMs: number;
+  readonly options: ProcessOptions | undefined;
+}
+
+/**
+ * The host's tools: systemctl, answering exit 0 unless `answers` names the command (its arguments
+ * joined) and writing a line of its own to the output it is given, as the real one does; tailscale
+ * reporting the host's tailnet address; and curl, answering the health endpoint `ok`.
+ */
+function host(answers: Record<string, ProcessOutcome> = {}) {
+  const calls: Call[] = [];
+  const run: ProcessRunner = async (argv, timeoutMs, options) => {
+    calls.push({ argv, timeoutMs, options });
+    const [tool, ...args] = argv;
+    const command = args.join(" ");
+    if (tool === "/usr/bin/systemctl" && options?.output !== undefined)
+      writeSync(options.output, `systemctl said: ${command}\n`);
+    const answer = answers[`${tool?.split("/").at(-1)} ${command}`];
+    if (answer !== undefined) return answer;
+    if (tool === "/usr/bin/tailscale") return exited(0, `${ADDRESS}\n`);
+    if (tool === "/usr/bin/curl") return exited(0, "ok");
+    return exited(0);
+  };
+  const commands = () =>
+    calls.map(({ argv }) =>
+      argv[0] === "/usr/bin/curl" ? `/usr/bin/curl ${argv.at(-1)}` : argv.join(" "),
+    );
+  return { run, calls, commands };
+}
+
+const HEALTH_COMMAND = (seconds: number) =>
+  `curl ${foremanHealthCommand(HEALTH_URL, seconds * 1000)
+    .slice(1)
+    .join(" ")}`;
+
+async function step(
+  run: ProcessRunner,
+  input: ForemanInput = PLACED_INPUT,
+  budgetMs = BUDGET_MS,
+): Promise<string | undefined> {
+  return workerForemanStep(system(root, { run }), input, budgetMs, {
+    output: log.fd,
+    note: async (line) => {
+      await log.write(`${line}\n`);
+    },
+  });
+}
+
+const logged = () => readFile(at("foreman.log"), "utf8");
+const present = (path: string) =>
+  stat(at(path)).then(
+    () => true,
+    () => false,
+  );
+const mode = async (path: string) => (await stat(at(path))).mode & 0o777;
+
+/** The configuration the foreman's host is told, as the step writes it. */
+function expectedConfiguration(): string {
+  const configured = foremanConfigurationOf(FOREMAN_HOST);
+  if (configured.kind !== "configured") throw new Error("expected a configuration");
+  return foremanConfigurationText(configured.configuration);
+}
+
+const INSTALLED = [
+  "/usr/bin/systemctl daemon-reload",
+  `/usr/bin/systemctl enable ${SERVICE}`,
+  `/usr/bin/systemctl restart ${SERVICE}`,
+  "/usr/bin/tailscale ip -4",
+  `/usr/bin/curl ${HEALTH_URL}`,
+  `/usr/bin/systemctl is-active --quiet ${SERVICE}`,
+];
+
+describe("the foreman step on the foreman's host (host protocol §The foreman step)", () => {
+  test("writes the configuration and the unit, enables and restarts the service, and waits for it healthy", async () => {
+    const { run, calls, commands } = host();
+    expect(await step(run)).toBeUndefined();
+    const configuration = await readFile(at(FOREMAN_CONFIGURATION), "utf8");
+    expect(configuration).toBe(expectedConfiguration());
+    // What the step writes, the foreman reads: its placement, dispatch settings and targets.
+    const read = parseForemanConfiguration(configuration);
+    expect(read.ok && read.document.dispatch).toEqual({
+      enabled: false,
+      cron: "*/15 * * * *",
+      timezone: "UTC",
+      provider: "claude",
+    });
+    expect(read.ok && read.document.targets.map(({ key }) => key)).toEqual([
+      "builder-1" as HostKey,
+      "builder-2" as HostKey,
+    ]);
+    expect(await mode(FOREMAN_CONFIGURATION)).toBe(0o644);
+    expect(await mode("/etc/fffactory")).toBe(0o755);
+    expect(await readFile(at(UNIT), "utf8")).toBe(FOREMAN_SERVICE_UNIT);
+    expect(await mode(UNIT)).toBe(0o644);
+    expect(commands()).toEqual(INSTALLED);
+    for (const { argv, timeoutMs, options } of calls) {
+      if (argv[0] === "/usr/bin/systemctl") {
+        expect(options?.env).toEqual(SYSTEMCTL_ENV);
+        expect(options?.output).toBe(log.fd);
+        expect(timeoutMs).toBeLessThanOrEqual(FOREMAN_COMMAND_TIMEOUT_MS);
+        expect(timeoutMs).toBeGreaterThan(FOREMAN_COMMAND_TIMEOUT_MS - 5_000);
+      }
+    }
+    const health = calls.find(({ argv }) => argv[0] === "/usr/bin/curl");
+    expect(health?.argv.join(" ")).toBe(
+      `/usr/bin/${HEALTH_COMMAND(FOREMAN_HEALTH_DEADLINE_MS / 1000)}`,
+    );
+    // Its body is read, never written to the log, and nothing of root's environment reaches it.
+    expect(health?.options).toEqual({ env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" } });
+    expect(health?.timeoutMs).toBeLessThanOrEqual(FOREMAN_HEALTH_DEADLINE_MS);
+    expect(await logged()).toBe(
+      [
+        "foreman: foreman.json written",
+        `foreman: ${SERVICE} written`,
+        "systemctl said: daemon-reload",
+        `systemctl said: enable ${SERVICE}`,
+        `systemctl said: restart ${SERVICE}`,
+        `foreman: ${SERVICE} enabled and restarted`,
+        `systemctl said: is-active --quiet ${SERVICE}`,
+        `foreman: ${SERVICE} active, its health endpoint answering on the tailnet address`,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("its log holds no configuration value and no address", async () => {
+    expect(await step(host().run)).toBeUndefined();
+    const text = await logged();
+    for (const value of [password("builder-1"), "fff-aaaa1111", "*/15", ADDRESS])
+      expect(text).not.toContain(value);
+  });
+
+  test("a rerun writes the same files and restarts the service again, so a new release serves", async () => {
+    expect(await step(host().run)).toBeUndefined();
+    const { run, commands } = host();
+    expect(await step(run)).toBeUndefined();
+    expect(commands()).toEqual(INSTALLED);
+    expect(await readFile(at(FOREMAN_CONFIGURATION), "utf8")).toBe(expectedConfiguration());
+    expect(await readFile(at(UNIT), "utf8")).toBe(FOREMAN_SERVICE_UNIT);
+  });
+
+  test("waits for health only within what is left of the step's budget", async () => {
+    const { run, calls } = host();
+    expect(await step(run, PLACED_INPUT, 30_000)).toBeUndefined();
+    const health = calls.find(({ argv }) => argv[0] === "/usr/bin/curl");
+    expect(health?.timeoutMs).toBeLessThanOrEqual(30_000);
+    expect(health?.timeoutMs).toBeGreaterThan(25_000);
+    const [, ...seconds] = health?.argv.join(" ").match(/--retry-max-time (\d+)/) ?? [];
+    expect(Number(seconds[0])).toBeLessThan(30);
+  });
+});
+
+describe("the foreman step failing", () => {
+  test("a health endpoint that never answers ok fails the step, after the service was restarted", async () => {
+    for (const answer of [
+      exited(7),
+      exited(28),
+      exited(0, "not ok"),
+      { kind: "timed_out" } as const,
+    ]) {
+      const { run, commands } = host({ [HEALTH_COMMAND(60)]: answer });
+      expect(await step(run)).toBe(
+        "the foreman's health endpoint did not answer ok on the tailnet address within 60 s",
+      );
+      expect(commands()).toEqual(INSTALLED.slice(0, -1));
+    }
+  });
+
+  test("a service that is not active once healthy fails the step", async () => {
+    const { run } = host({ [`systemctl is-active --quiet ${SERVICE}`]: exited(3) });
+    expect(await step(run)).toBe(`${SERVICE} is not active`);
+  });
+
+  test("a host without a tailnet address fails the step, its health never asked", async () => {
+    const { run, commands } = host({ "tailscale ip -4": exited(1) });
+    expect(await step(run)).toBe(
+      "the foreman's health could not be checked: tailscaled did not report the host's tailnet address (exit status 1)",
+    );
+    expect(commands()).toEqual(INSTALLED.slice(0, 4));
+  });
+
+  test("a curl that cannot start fails the step by how it ended", async () => {
+    const { run } = host({ [HEALTH_COMMAND(60)]: { kind: "not_found" } });
+    expect(await step(run)).toBe("curl could not be started (ENOENT)");
+  });
+
+  test("a systemctl that fails fails the step there, its own output in the log", async () => {
+    const { run, commands } = host({ [`systemctl restart ${SERVICE}`]: exited(1) });
+    expect(await step(run)).toBe(`systemctl restart ${SERVICE} exited with status 1`);
+    expect(commands()).toEqual(INSTALLED.slice(0, 3));
+    expect(await logged()).toContain(`systemctl said: restart ${SERVICE}\n`);
+  });
+
+  test("a file it cannot write fails the step by its error code, before systemd is asked", async () => {
+    await mkdir(at("/etc"), { recursive: true });
+    await writeFile(at("/etc/systemd"), "not a directory");
+    const { run, commands } = host();
+    expect(await step(run)).toBe(`writing ${UNIT} failed (ENOTDIR)`);
+    expect(commands()).toEqual([]);
+  });
+
+  test("a projection the foreman could not read installs nothing and removes nothing", async () => {
+    expect(await step(host().run)).toBeUndefined();
+    const before = await readFile(at(FOREMAN_CONFIGURATION), "utf8");
+    const foreman = FOREMAN_HOST.foreman;
+    if (foreman === undefined) throw new Error("expected the foreman");
+    const unlaned: ForemanInput = {
+      ...FOREMAN_HOST,
+      foreman: { ...foreman, targets: foreman.targets.map(({ lanes: _, ...target }) => target) },
+    };
+    const { run, commands } = host();
+    expect(await step(run, unlaned)).toBe("the foreman's target builder-1 has no lanes");
+    expect(commands()).toEqual([]);
+    expect(await readFile(at(FOREMAN_CONFIGURATION), "utf8")).toBe(before);
+  });
+
+  test("an error that is not the step's own is not swallowed", async () => {
+    const run: ProcessRunner = async () => {
+      throw new Error("the runner broke");
+    };
+    await expect(step(run)).rejects.toThrow("the runner broke");
+  });
+
+  test("a step whose budget is spent before its health is asked fails without asking", async () => {
+    const { run: answer, commands } = host();
+    const slow: ProcessRunner = async (argv, timeoutMs, options) => {
+      // The restart outlasts what is left of the step's budget.
+      if (argv.includes("restart")) await Bun.sleep(1_100);
+      return answer(argv, timeoutMs, options);
+    };
+    expect(await step(slow, PLACED_INPUT, 1_000)).toBe(
+      "the foreman's health endpoint did not answer ok on the tailnet address within 0 s",
+    );
+    expect(commands()).toEqual(INSTALLED.slice(0, 4));
+  });
+
+  test("a step out of budget runs no command", async () => {
+    const { run, commands } = host();
+    expect(await step(run, PLACED_INPUT, 0)).toBe("systemctl daemon-reload timed out");
+    expect(commands()).toEqual([]);
+  });
+});
+
+describe("the foreman step on every other host", () => {
+  test("disables and stops the service, then removes the unit and the configuration", async () => {
+    expect(await step(host().run)).toBeUndefined();
+    await log.truncate(0);
+    const { run, commands } = host();
+    expect(await step(run, NOT_PLACED)).toBeUndefined();
+    expect(commands()).toEqual([
+      `/usr/bin/systemctl disable --now ${SERVICE}`,
+      "/usr/bin/systemctl daemon-reload",
+    ]);
+    expect(await present(FOREMAN_CONFIGURATION)).toBe(false);
+    expect(await present(UNIT)).toBe(false);
+    expect(await logged()).toContain("foreman: not placed on this host; its service removed\n");
+  });
+
+  test("on a host that never had it, does nothing at all", async () => {
+    const { run, commands } = host();
+    expect(await step(run, NOT_PLACED)).toBeUndefined();
+    expect(commands()).toEqual([]);
+    expect(await logged()).toBe("foreman: not placed on this host; no service to remove\n");
+  });
+
+  test("a configuration left without its unit is removed without asking systemd", async () => {
+    await mkdir(at("/etc/fffactory"), { recursive: true });
+    await writeFile(at(FOREMAN_CONFIGURATION), "{}\n");
+    const { run, commands } = host();
+    expect(await step(run, NOT_PLACED)).toBeUndefined();
+    expect(commands()).toEqual([]);
+    expect(await present(FOREMAN_CONFIGURATION)).toBe(false);
+  });
+
+  test("a service systemd cannot disable fails the step and removes nothing", async () => {
+    expect(await step(host().run)).toBeUndefined();
+    const { run } = host({ [`systemctl disable --now ${SERVICE}`]: exited(1) });
+    expect(await step(run, NOT_PLACED)).toBe(
+      `systemctl disable --now ${SERVICE} exited with status 1`,
+    );
+    expect(await present(FOREMAN_CONFIGURATION)).toBe(true);
+    expect(await present(UNIT)).toBe(true);
+  });
+});
+
+describe("the health check's curl, against a loopback stand-in for the foreman's server", () => {
+  // The real curl, never through a shell, exactly as the step runs it; only the address differs.
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  afterEach(() => {
+    server?.stop(true);
+    server = undefined;
+  });
+
+  test("waits for a server that answers ok only after failing, and reads its body", async () => {
+    let asked = 0;
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request) => {
+        asked += 1;
+        if (new URL(request.url).pathname !== "/health") return new Response("no", { status: 404 });
+        return asked < 3 ? new Response("starting", { status: 503 }) : new Response("ok");
+      },
+    });
+    const url = `http://127.0.0.1:${server.port}/health`;
+    const outcome = await bunProcessRunner(foremanHealthCommand(url, 20_000), 20_000, {
+      env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" },
+    });
+    expect(outcome).toMatchObject({ kind: "exited", exitCode: 0, stdout: "ok" });
+    expect(asked).toBe(3);
+  });
+
+  test("gives up within its wait when nothing listens", async () => {
+    const closed = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
+    const url = `http://127.0.0.1:${closed.port}/health`;
+    closed.stop(true);
+    const started = performance.now();
+    const outcome = await bunProcessRunner(foremanHealthCommand(url, 8_000), 20_000, {
+      env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" },
+    });
+    expect(outcome.kind === "exited" && outcome.exitCode).not.toBe(0);
+    expect(performance.now() - started).toBeLessThan(8_000);
+  });
+});

@@ -786,6 +786,7 @@ describe("a lane change on the foreman's host (dispatch §Capacity, foreman §Pl
     expect(resent).toEqual({
       ...held,
       foreman: {
+        dispatch: held.foreman.dispatch,
         targets: held.foreman.targets.map((target) => ({
           ...target,
           lanes: { epic: 2, issue: 1 },

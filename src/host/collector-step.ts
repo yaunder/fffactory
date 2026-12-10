@@ -8,8 +8,6 @@
  * configuration, keeping the collector's state directory; on a worker that never had the
  * collector it does nothing. Runs only inside locked `host apply`.
  */
-import { lstat, rm } from "node:fs/promises";
-import { join } from "node:path";
 import { COLLECTOR_CONFIGURATION } from "../domain/collector";
 import {
   COLLECTOR_COMMAND_TIMEOUT_MS,
@@ -21,73 +19,20 @@ import {
   collectorUnits,
 } from "../domain/collector-installation";
 import type { HostProjection } from "../domain/host-projection";
-import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
-import { ended, errorCode } from "./failures";
 import type { WorkerSystem } from "./inspect";
-import { writeRootFile } from "./root-files";
-
-const SYSTEMCTL = "/usr/bin/systemctl";
-/** systemctl's whole environment: no pager, no colors, nothing of root's. */
-const SYSTEMCTL_ENV = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C.UTF-8" } as const;
+import {
+  budget,
+  present,
+  refusals,
+  remove,
+  type StepLog,
+  type Systemctl,
+  systemctl,
+  write,
+} from "./unit-step";
 
 /** What of the host projection the step reads: the worker's identity and the log archive. */
 export type CollectorInput = Pick<HostProjection, "factory_id" | "host_key" | "log_archive">;
-
-/** The step's log: systemctl writes its own output there, and the step its own lines. */
-export interface StepLog {
-  readonly output: number;
-  readonly note: (line: string) => Promise<void>;
-}
-
-/** Why the step failed, in fffactory's own words. */
-class Refused extends Error {
-  constructor(readonly reason: string) {
-    super(reason);
-  }
-}
-
-/** Runs `systemctl` within the step's budget, each command also within its own deadline. */
-function systemctl(system: WorkerSystem, budgetMs: number, output: number) {
-  const end = performance.now() + budgetMs;
-  return async (...args: readonly string[]): Promise<void> => {
-    const what = `systemctl ${args.join(" ")}`;
-    const remaining = Math.min(COLLECTOR_COMMAND_TIMEOUT_MS, Math.floor(end - performance.now()));
-    const outcome: ProcessOutcome =
-      remaining <= 0
-        ? { kind: "timed_out" }
-        : await system.run([SYSTEMCTL, ...args], remaining, { env: SYSTEMCTL_ENV, output });
-    const failure = ended(what, outcome);
-    if (failure !== undefined) throw new Refused(failure);
-  };
-}
-
-type Systemctl = ReturnType<typeof systemctl>;
-
-async function write(root: string, path: string, text: string): Promise<void> {
-  try {
-    await writeRootFile(join(root, path), text);
-  } catch (error) {
-    throw new Refused(`writing ${path} failed (${errorCode(error)})`);
-  }
-}
-
-async function remove(root: string, path: string): Promise<void> {
-  try {
-    await rm(join(root, path), { force: true });
-  } catch (error) {
-    throw new Refused(`removing ${path} failed (${errorCode(error)})`);
-  }
-}
-
-async function present(root: string, path: string): Promise<boolean> {
-  try {
-    await lstat(join(root, path));
-    return true;
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") return false;
-    throw new Refused(`reading ${path} failed (${errorCode(error)})`);
-  }
-}
 
 /** Configuration first, so the first run finds it, then the units, then the timer enabled. */
 async function install(
@@ -146,15 +91,12 @@ export async function workerCollectorStep(
   budgetMs: number,
   log: StepLog,
 ): Promise<string | undefined> {
-  const run = systemctl(system, budgetMs, log.output);
+  const run = systemctl(system, budget(budgetMs), COLLECTOR_COMMAND_TIMEOUT_MS, log.output);
   const configuration = collectorConfigurationOf(input);
   const units = collectorUnits(privateFiles);
-  try {
-    if (configuration === undefined) await uninstall(system, run, units, log.note);
-    else await install(system, run, collectorConfigurationText(configuration), units, log.note);
-    return undefined;
-  } catch (error) {
-    if (error instanceof Refused) return error.reason;
-    throw error;
-  }
+  return refusals(() =>
+    configuration === undefined
+      ? uninstall(system, run, units, log.note)
+      : install(system, run, collectorConfigurationText(configuration), units, log.note),
+  );
 }

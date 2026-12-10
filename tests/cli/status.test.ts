@@ -42,6 +42,7 @@ const BUILDER_2 = {
 };
 /** What builder-1, the foreman's host in `examples/factory.json`, is told: both hosts. */
 const B1_FOREMAN = {
+  dispatch: EXAMPLE.foreman.dispatch,
   targets: [
     {
       key: "builder-1" as HostKey,

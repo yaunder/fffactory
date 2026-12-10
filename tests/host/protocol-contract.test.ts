@@ -722,7 +722,19 @@ describe("the foreman's host's projection with its targets, both sides (host pro
         paseo_password_secret: password("builder-2"),
       },
     ],
-    foreman: { host: "builder-1" as HostKey },
+    foreman: {
+      host: "builder-1" as HostKey,
+      // Declared out of factory.json's order: the projection carries them in it.
+      dispatch: {
+        cwd: "/home/factory",
+        enabled: true,
+        cron: "*/15 * * * *",
+        timezone: "UTC",
+        provider: "claude",
+        model: "claude-sonnet-5",
+        mode: "default",
+      },
+    },
   };
 
   test("the CLI produces projection-foreman.json byte for byte", async () => {
@@ -745,6 +757,15 @@ describe("the foreman's host's projection with its targets, both sides (host pro
     expect(parsed.document.foreman?.targets.map(({ key }) => key)).toEqual([
       "builder-1" as HostKey,
       "builder-2" as HostKey,
+    ]);
+    expect(Object.keys(parsed.document.foreman?.dispatch ?? {})).toEqual([
+      "enabled",
+      "cron",
+      "timezone",
+      "provider",
+      "model",
+      "mode",
+      "cwd",
     ]);
     await mkdir(join(root, "var/lib/fffactory"), { recursive: true });
     await writeFile(join(root, WORKER_PATHS.configuration), text);

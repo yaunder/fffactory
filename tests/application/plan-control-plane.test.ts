@@ -206,6 +206,22 @@ describe("control-plane planning", () => {
     expect((await planKeeping(keeping(after, true), INSTANCE))[0]?.changes).toEqual([]);
   });
 
+  test("a change to the foreman's dispatch settings plans no Paseo change on its host", async () => {
+    // The example factory's foreman has dispatch disabled.
+    const foreman = INSTANCE.foreman;
+    if (foreman === undefined) throw new Error("expected the example's foreman");
+    const enabled: FactoryInstance = {
+      ...INSTANCE,
+      foreman: { ...foreman, dispatch: { ...foreman.dispatch, enabled: true } },
+    };
+    const before = projectHost(INSTANCE, TARGET.factoryId, TARGET.release, HOST);
+    const after = projectHost(enabled, TARGET.factoryId, TARGET.release, HOST);
+    expect(before.foreman?.dispatch.enabled).toBe(false);
+    expect(after.foreman?.dispatch.enabled).toBe(true);
+    expect((await planKeeping(keeping(before, true), enabled))[0]?.changes).toEqual([]);
+    expect((await planKeeping(keeping(after, true), INSTANCE))[0]?.changes).toEqual([]);
+  });
+
   test("still plans the Paseo settings when the control plane's own part changed", async () => {
     const kept = projectHost(
       withCredentials({ github_token_secret: credentialArn("github-token") }),

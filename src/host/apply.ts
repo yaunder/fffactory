@@ -33,6 +33,7 @@ import { workerCollectorStep } from "./collector-step";
 import { executionBackend } from "./execution-backend";
 import { workerCredentials } from "./credentials";
 import { errorCode } from "./failures";
+import { workerForemanStep } from "./foreman-step";
 import { exists, markerRecords, operatingSystem, tokenOr, type WorkerSystem } from "./inspect";
 import type { ExclusiveLock } from "./install-lock";
 import { workerPlugins } from "./plugins";
@@ -59,7 +60,7 @@ export interface HostApplier {
 export interface InstallStep {
   readonly name: string;
   readonly timeoutMs: number;
-  readonly implementation?: "plugins" | "credentials" | "collector";
+  readonly implementation?: "plugins" | "credentials" | "collector" | "foreman";
 }
 
 /** A step's environment; the release's steps directory is always part of it. */
@@ -264,6 +265,8 @@ async function runImplementation(
         note,
       });
     }
+    case "foreman":
+      return workerForemanStep(system, projection, step.timeoutMs, { output: log.fd, note });
     case undefined: {
       const script = join(env.FFFACTORY_STEPS, `${step.name}.sh`);
       const outcome = await system.run(["/bin/bash", script], step.timeoutMs, {

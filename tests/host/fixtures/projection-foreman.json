@@ -6,6 +6,15 @@
   "release": "0.3.0",
   "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
   "foreman": {
+    "dispatch": {
+      "enabled": true,
+      "cron": "*/15 * * * *",
+      "timezone": "UTC",
+      "provider": "claude",
+      "model": "claude-sonnet-5",
+      "mode": "default",
+      "cwd": "/home/factory"
+    },
     "targets": [
       {
         "key": "builder-1",

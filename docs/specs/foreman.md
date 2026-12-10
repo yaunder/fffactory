@@ -101,11 +101,21 @@ none for every other. The plan (`plannedDispatch`), apply's dispatch stage and
 ## What the foreman is told
 
 The foreman's host's [host projection](host-protocol.md#the-host-projection)
-carries a `foreman` object whose `targets` are every host factory.json
-declares, in `hosts[]`'s order, the foreman's own host among them:
+carries a `foreman` object: its `dispatch` settings, and `targets`, every host
+factory.json declares, in `hosts[]`'s order, the foreman's own host among
+them:
 
 ```json
 "foreman": {
+  "dispatch": {
+    "enabled": true,
+    "cron": "*/15 * * * *",
+    "timezone": "UTC",
+    "provider": "claude",
+    "model": "claude-sonnet-5",
+    "mode": "default",
+    "cwd": "/home/factory"
+  },
   "targets": [
     {
       "key": "builder-1",
@@ -117,6 +127,10 @@ declares, in `hosts[]`'s order, the foreman's own host among them:
 }
 ```
 
+- `dispatch` is factory.json's `foreman.dispatch` as declared, its fields in
+  factory.json's order (`canonicalDispatchSettings`), `{}` when it declares
+  none, never defaulted: what the foreman's configuration carries
+  ([§Its configuration](#its-configuration)).
 - `key` is the host's key and `hostname` its tailnet name, `<factory ID>-<key>`.
 - `paseo_password_secret` is the ARN `hosts[].paseo_password_secret` holds,
   never the password: the projection carries no secret value.
@@ -129,18 +143,21 @@ factory.json places no foreman. Everything comes from `hosts[]` and
 `foreman.host`: no factory.json field is added for it.
 
 `foreman` is not part of the projection's control-plane part
-(`controlPlaneProjection`), so adding or removing a host plans no Paseo change.
+(`controlPlaneProjection`), so adding or removing a host, or changing the
+foreman's dispatch settings, plans no Paseo change.
 It changes only the foreman's host's projection, every other host's staying
 byte for byte the same: the plan's workers stage installs it as that host's
 configuration, and `status` reports the host's configuration not current until
 apply has delivered it. The host protocol keeps its version: `foreman` is an
-added optional field. Nothing on the host reads the projection's `foreman`
-yet; the foreman reads its configuration
+added optional field. On the host, `host apply`'s `foreman` step writes the
+foreman's configuration from it and installs the foreman's service
+([host protocol §The foreman step](host-protocol.md#the-foreman-step)); the
+foreman reads that configuration
 ([§Reading the factory](#reading-the-factory)).
 
 `foremanTargetsOf(instance, factoryId)` in `src/domain/host-projection.ts` is
-the one statement of the target rule, and `projectHost` places its result on
-the foreman's host alone.
+the one statement of the target rule, and `projectHost` places its result,
+with the foreman's dispatch settings, on the foreman's host alone.
 
 ## Reading the factory
 
@@ -196,8 +213,10 @@ A configuration that is missing, unreadable or invalid is an error, never a
 default: `/etc/fffactory/foreman.json is missing`, `… could not be read (CODE)`
 (the system's error code alone), or `… is invalid: PROBLEM`, which names the
 field and quotes no value. `foremanConfigurationText` writes it, one final
-newline, and `parseForemanConfiguration` reads it back exactly. Nothing
-writes it on a host yet.
+newline, and `parseForemanConfiguration` reads it back exactly. On the
+foreman's host, `host apply`'s `foreman` step writes it from the host
+projection's `foreman` and removes it from every other host
+([host protocol §The foreman step](host-protocol.md#the-foreman-step)).
 
 ### Reading every target
 
@@ -363,6 +382,8 @@ the first to run it on a host.
 | A target's adapter chosen in one place (`dispatchTarget`) | host | `src/host/dispatch-target.ts` |
 | The password read as `factory` with the instance role alone (`INSTANCE_ROLE_AWS_ENV`) | host | `src/host/secret-value.ts` |
 | `host foreman serve` | cli | `src/cli/commands/host.ts` |
+| The foreman's service and its configuration from the projection (`FOREMAN_SERVICE_UNIT`, `foremanConfigurationOf`) | domain (pure) | `src/domain/foreman-installation.ts` |
+| The `foreman` install step: configuration, unit, restart and health, or removal (`workerForemanStep`) | host | `src/host/foreman-step.ts` |
 
 Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
 `hosts[].dispatch` unknown, completeness, `dispatchSettingsOf`, and
@@ -385,12 +406,14 @@ it, and `--keep` writing nothing), `tests/cli/presentation/plan.test.ts` (the
 removal plan's foreman line), `tests/domain/host-projection.test.ts` (the
 targets, every declared host in order with its hostname, ARN and lanes;
 `foreman` on the foreman's host's projection alone, none without a foreman;
-its canonical text read back exactly; a host added changing the foreman's
-host's projection alone and never its control-plane part; malformed targets
-refused), `tests/host/protocol-contract.test.ts` and
+its dispatch settings as declared, in factory.json's order, `{}` when none;
+its canonical text read back exactly; a host added, or the dispatch settings
+changed, changing the foreman's host's projection alone and never its
+control-plane part; malformed targets and dispatch settings refused),
+`tests/host/protocol-contract.test.ts` and
 `tests/host/fixtures/projection-foreman.json` (the CLI and the worker agree on
-it), `tests/application/plan-control-plane.test.ts` (a host added or removed
-planning no Paseo change), `tests/application/status.test.ts` (status digesting
+it), `tests/application/plan-control-plane.test.ts` (a host added or removed,
+or the foreman's dispatch settings changed, planning no Paseo change), `tests/application/status.test.ts` (status digesting
 the foreman's host's projection with its targets) and
 `tests/application/apply-factory-pipeline.test.ts` (a lane change reaching the
 foreman's host's projection in its targets alone), `tests/domain/foreman.test.ts`
@@ -422,7 +445,10 @@ source, never an error's words), `tests/host/tailscaled.test.ts` (whois and
 node, a user, each unresolved reason, an address that is not IPv4 asking
 nothing), `tests/host/endpoint.test.ts` (`serveForeman` wired) and
 `tests/cli/host.test.ts` (`host foreman serve`'s line, exit statuses and
-refusals).
+refusals), `tests/domain/foreman-installation.test.ts` and
+`tests/host/foreman-step.test.ts` (its service and configuration installed on
+the foreman's host alone, restarted and healthy, or removed:
+[host protocol §The foreman step](host-protocol.md#the-foreman-step)).
 
 Introduced by [#181](https://github.com/yaunder/fffactory/issues/181), the
 migration's placement by [#182](https://github.com/yaunder/fffactory/issues/182),
@@ -434,5 +460,7 @@ the projection by [#189](https://github.com/yaunder/fffactory/issues/189)
 told by [#195](https://github.com/yaunder/fffactory/issues/195), reading the
 factory by [#197](https://github.com/yaunder/fffactory/issues/197), the MCP
 surface and its authorization by
-[#198](https://github.com/yaunder/fffactory/issues/198)
+[#198](https://github.com/yaunder/fffactory/issues/198), its dispatch settings
+in the projection and its install step by
+[#199](https://github.com/yaunder/fffactory/issues/199)
 ([phase 4](../roadmap/factory-foreman/phases/phase-4.md)).

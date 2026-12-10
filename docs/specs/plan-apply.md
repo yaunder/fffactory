@@ -390,7 +390,7 @@ skipped: no Terraform apply runs), `applyWorkers`
    installing: the worker fails with that said, and its next action is to wait
    for that install, then rerun.
 
-With the log archive enabled, the install's last step, `collector`, installs the
+With the log archive enabled, the install's `collector` step installs the
 collector and enables its timer
 ([host protocol §The collector step](host-protocol.md#the-collector-step));
 disabled, it removes them. A worker counts as installed once that step has
@@ -407,6 +407,14 @@ remove its files, or whose `systemctl` fails, fails the install like any step,
 with its step log, and the worker's `worker_release` dispatch gate
 ([dispatch §Gate matrix](dispatch.md#gate-matrix)) stays pending until a
 rerun installs it.
+
+The install's last step, `foreman`, installs the foreman's service on the host
+factory.json places the foreman on, and removes it from every other
+([host protocol §The foreman step](host-protocol.md#the-foreman-step)). Unlike
+the collector's, the foreman's health is the install's: the step restarts the
+service on every activation and succeeds only once it is active and its
+health endpoint answers on the host's tailnet address, so a foreman that does
+not serve fails its host's install like any step.
 
 Apply's Result then has a row per worker, in factory.json's order, by its key
 alone: its workers-stage outcome, then, under it, each later stage that ran for

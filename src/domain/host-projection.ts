@@ -13,9 +13,11 @@
  */
 import {
   AWS_REGION,
+  canonicalDispatchSettings,
   CREDENTIAL_SECRET_FIELDS,
   type CredentialSecretField,
   deliveredAccounts,
+  type DispatchSettings,
   type FactoryId,
   type FactoryInstance,
   type Host,
@@ -26,6 +28,7 @@ import {
   parseFactoryId,
   parseHostKey,
   parseRelease,
+  readDispatchSettings,
   type Release,
   S3_BUCKET_NAME,
   type SecretReference,
@@ -72,10 +75,13 @@ export interface ForemanTarget {
 }
 
 /**
- * What the foreman is told (`docs/specs/foreman.md` §What the foreman is told): every host
- * factory.json declares, as its targets. Only on the foreman's host.
+ * What the foreman is told (`docs/specs/foreman.md` §What the foreman is told): its dispatch
+ * settings as factory.json declares them, and every host factory.json declares, as its targets.
+ * Only on the foreman's host.
  */
 export interface HostForeman {
+  /** `foreman.dispatch` in factory.json's field order, `{}` when it declares none; never defaulted. */
+  readonly dispatch: DispatchSettings;
   readonly targets: readonly ForemanTarget[];
 }
 
@@ -134,8 +140,9 @@ export interface HostProjection {
    */
   readonly log_archive?: HostLogArchive;
   /**
-   * The foreman's targets, present only on the foreman's host's projection. Not the control
-   * plane's either: adding or removing a host changes this host's configuration, never Paseo.
+   * The foreman's dispatch settings and targets, present only on the foreman's host's projection.
+   * Not the control plane's either: adding or removing a host, or changing the foreman's dispatch
+   * settings, changes this host's configuration, never Paseo.
    */
   readonly foreman?: HostForeman;
 }
@@ -166,9 +173,15 @@ export function hostProjection(
   };
 }
 
-/** The foreman's targets, each with its fields in canonical order, and nothing else. */
-function canonicalForeman({ targets }: HostForeman): HostForeman {
-  return { targets: targets.map(canonicalForemanTarget) };
+/**
+ * The foreman's dispatch settings in factory.json's field order, then its targets, each with its
+ * fields in canonical order, and nothing else.
+ */
+function canonicalForeman({ dispatch, targets }: HostForeman): HostForeman {
+  return {
+    dispatch: canonicalDispatchSettings(dispatch),
+    targets: targets.map(canonicalForemanTarget),
+  };
 }
 
 /** The archive's fields in canonical order, and nothing else. */
@@ -196,8 +209,8 @@ function canonicalCredentials(credentials: HostCredentials): HostCredentials | u
  * The part of a projection the control plane installs Paseo from: all of it but `credentials`
  * (D3), `log_archive` and `foreman`. The control-plane plan digests only this part, so adding,
  * changing or removing a credential reference, turning the log archive on or off, or adding or
- * removing a host the foreman reads, plans no Paseo change; it is what a worker without any of
- * them keeps.
+ * removing a host the foreman reads, or changing the foreman's dispatch settings, plans no Paseo
+ * change; it is what a worker without any of them keeps.
  */
 export function controlPlaneProjection(projection: HostProjection): HostProjection {
   return hostProjection(
@@ -214,7 +227,8 @@ export function controlPlaneProjection(projection: HostProjection): HostProjecti
  * itself: any value with a `key` type-checks, and a narrower one, such as a planned worker,
  * silently drops the Paseo secret reference (#132). The credential references are those
  * `deliveredAccounts` delivers to the host, the log archive is the factory's while factory.json
- * enables it, and the foreman's targets are every declared host's, on the foreman's host alone.
+ * enables it, and what the foreman is told (its dispatch settings and every declared host as a
+ * target) is on the foreman's host alone.
  */
 export function projectHost(
   instance: FactoryInstance,
@@ -239,14 +253,20 @@ export function projectHost(
   );
 }
 
-/** What the foreman is told, on the host factory.json places it on; nothing on any other. */
+/**
+ * What the foreman is told, on the host factory.json places it on; nothing on any other. Its
+ * dispatch settings are `foreman.dispatch` as declared, `{}` when it declares none.
+ */
 function projectedForeman(
   instance: FactoryInstance,
   factoryId: FactoryId,
   key: HostKey,
 ): HostForeman | undefined {
   if (instance.foreman?.host !== key) return undefined;
-  return { targets: foremanTargetsOf(instance, factoryId) };
+  return {
+    dispatch: canonicalDispatchSettings(instance.foreman.dispatch ?? {}),
+    targets: foremanTargetsOf(instance, factoryId),
+  };
 }
 
 /** The log archive a host is given: the derived bucket in the factory Region, while enabled. */
@@ -363,12 +383,17 @@ function readArchive(value: unknown): HostLogArchive {
 }
 
 /**
- * The foreman's targets, each in the formats factory.json's validation gives it and named for
- * this factory; any other field fails the canonical check.
+ * The foreman's dispatch settings by factory.json's own rule (`readDispatchSettings`), and its
+ * targets, each in the formats factory.json's validation gives it and named for this factory; any
+ * other field fails the canonical check.
  */
 function readForeman(value: unknown, factoryId: FactoryId): HostForeman {
-  const targets = array(record(value, "foreman").targets, "foreman.targets");
+  const fields = record(value, "foreman");
+  const dispatch = readDispatchSettings(fields.dispatch);
+  if (dispatch === undefined) throw new Invalid("foreman.dispatch is missing or malformed");
+  const targets = array(fields.targets, "foreman.targets");
   return {
+    dispatch,
     targets: targets.map((target, index) =>
       readForemanTarget(target, factoryId, `foreman.targets[${index}]`),
     ),
