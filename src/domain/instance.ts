@@ -90,10 +90,21 @@ export interface DispatchSettings {
   readonly cwd?: string;
 }
 
+/**
+ * A host's dispatch slots per lane (`docs/specs/instance-configuration.md` §Document): how many
+ * epics and standalone issues may run on it at once, each 0-16. 0 keeps it off that kind of work.
+ */
+export interface Lanes {
+  readonly epic: number;
+  readonly issue: number;
+}
+
 export interface Host {
   readonly key: HostKey;
   readonly instance_type?: string;
   readonly root_volume_gib?: number;
+  /** Required for completeness on every host: there is no runtime default. */
+  readonly lanes?: Lanes;
   readonly paseo_password_secret?: SecretReference;
   readonly repositories?: readonly string[];
   /** Accounts kept on a human's login on this host: their references are not delivered to it. */
@@ -191,6 +202,23 @@ const repositoryKey = pattern(
   "must be letters, digits, dots, underscores and hyphens, starting with a letter or digit",
 );
 
+/** A lane's slots: 0 keeps the worker off that kind of work, and 16 only catches typos. */
+const LANE_SLOTS = integer(0, 16);
+const lanesRule = object({ epic: LANE_SLOTS, issue: LANE_SLOTS }, ["epic", "issue"]);
+
+/**
+ * `value` read as a host's lanes by factory.json's own rule, epic then issue; undefined unless it
+ * is exactly that, for the documents that carry them on (the dispatch projection, a saved plan).
+ */
+export function readLanes(value: unknown): Lanes | undefined {
+  const issues: Issue[] = [];
+  lanesRule(value, ROOT, issues);
+  if (issues.length > 0) return undefined;
+  const { epic, issue } = value as Lanes;
+  return { epic, issue };
+}
+
+/** The host fields every schema version has. */
 const HOST_FIELDS: Readonly<Record<string, Rule>> = {
   key: pattern(HOST_KEY, HOST_KEY_MESSAGE),
   instance_type: pattern(/^[a-z0-9-]+\.[a-z0-9]+$/, "must be an EC2 instance type"),
@@ -242,7 +270,9 @@ const repositoryRule = object(
  */
 export interface SchemaRule {
   readonly version: number;
-  /** The fields a host holds beyond version 2's: version 1's `dispatch`. */
+  /**
+   * The fields a host holds beyond those both versions share: version 1's `dispatch`, 2's `lanes`.
+   */
   readonly hostFields: Readonly<Record<string, Rule>>;
   /** Whether `foreman` is a field: version 2's alone. */
   readonly foreman: boolean;
@@ -252,7 +282,7 @@ export interface SchemaRule {
 
 const SCHEMA_VERSION_2: SchemaRule = {
   version: SCHEMA_VERSION,
-  hostFields: {},
+  hostFields: { lanes: lanesRule },
   foreman: true,
   placesOnce: true,
 };
@@ -610,10 +640,16 @@ const REQUIRED_FOR_COMPLETENESS: readonly (readonly [string, (i: FactoryInstance
 ];
 
 /**
- * A worker is ready only once its Paseo daemon runs, and the daemon never starts without a
+ * A host's machine, its dispatch lanes, never defaulted at run time, and its Paseo password: a
+ * worker is ready only once its Paseo daemon runs, and the daemon never starts without a
  * password, so every host needs one (`docs/specs/control-plane.md` §The daemon password).
  */
-const REQUIRED_HOST_FIELDS = ["instance_type", "root_volume_gib", "paseo_password_secret"] as const;
+const REQUIRED_HOST_FIELDS = [
+  "instance_type",
+  "root_volume_gib",
+  "lanes",
+  "paseo_password_secret",
+] as const;
 
 /** A missing field, and the command that fills it when one does. */
 interface MissingField {
@@ -623,7 +659,7 @@ interface MissingField {
 
 /**
  * The host fields still needed: `hosts` itself while it is absent, then each declared host's
- * machine fields and Paseo password. An empty list is complete: a factory may declare no
+ * machine fields, lanes and Paseo password. An empty list is complete: a factory may declare no
  * worker, as when `fffactory worker terminate` removed its last one.
  */
 function missingHostFields(hosts: readonly Host[] | undefined): MissingField[] {

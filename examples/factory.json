@@ -36,6 +36,7 @@
       "key": "builder-1",
       "instance_type": "m7i.xlarge",
       "root_volume_gib": 200,
+      "lanes": { "epic": 1, "issue": 1 },
       "paseo_password_secret": "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/builder-1/paseo-password-AbCdEf",
       "repositories": ["factory"]
     }

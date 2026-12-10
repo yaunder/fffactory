@@ -14,7 +14,11 @@ import {
   type UnreadyBucket,
 } from "../../domain/backend-bootstrap";
 import type { HostKey } from "../../domain/instance";
-import { type SchemaMigration, schemaBackupPath } from "../../domain/instance-migration";
+import {
+  MIGRATED_LANES,
+  type SchemaMigration,
+  schemaBackupPath,
+} from "../../domain/instance-migration";
 import {
   type BootstrapPlanReview,
   changeKind,
@@ -259,7 +263,12 @@ function registration(registers: number): string {
     : `register ${registers} placed repositories as Paseo projects; `;
 }
 
-function dispatchChange({ requested, schedule, registers }: ReviewedDispatch): Inline {
+/** The requested host's slots per lane, beside its schedule: validated integers, never data. */
+function lanesShown(lanes: ReviewedDispatch["lanes"]): string[] {
+  return lanes === null ? [] : [`, lanes epic ${lanes.epic} and issue ${lanes.issue}`];
+}
+
+function dispatchChange({ requested, schedule, lanes, registers }: ReviewedDispatch): Inline {
   const registering = registration(registers);
   if (!requested || schedule === null)
     return `${registering}remove the factory dispatch schedule if it exists`;
@@ -272,6 +281,7 @@ function dispatchChange({ requested, schedule, registers }: ReviewedDispatch): I
     verbatim(schedule.mode),
     ", cwd ",
     verbatim(schedule.cwd),
+    ...lanesShown(lanes),
   ];
 }
 
@@ -324,9 +334,26 @@ function foremanValue({ foreman, dropped }: SchemaMigration): Inline {
   ];
 }
 
+/** The hosts a schema-1 factory.json's migration gives one slot per lane, when it has any. */
+function lanesRows({ lanes }: SchemaMigration): Row[] {
+  if (lanes.length === 0) return [];
+  const { epic, issue } = MIGRATED_LANES;
+  return [
+    {
+      label: "Lanes",
+      value: [
+        `one slot per lane, epic ${epic} and issue ${issue}, written on `,
+        ...listed(lanes),
+        ": the slots dispatch had",
+      ],
+    },
+  ];
+}
+
 /**
  * An upgrade's migration of a schema-1 factory.json, approved with the pin move: the schema
- * version and where its text is kept, the foreman, and any repeated placement placed once.
+ * version and where its text is kept, the foreman, the lanes every host is given, and any
+ * repeated placement placed once.
  */
 function migrationRows(migration: SchemaMigration, instancePath: string): Row[] {
   const { deduplicated } = migration;
@@ -339,6 +366,7 @@ function migrationRows(migration: SchemaMigration, instancePath: string): Row[] 
       ],
     },
     { label: "Foreman", value: foremanValue(migration) },
+    ...lanesRows(migration),
     ...(deduplicated.length === 0
       ? []
       : [

@@ -12,6 +12,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   `dispatch-not-requested.json`, the projection that stops dispatch, goes the other way: the
   CLI side builds it byte for byte, the worker side parses it unchanged, and `dispatch.test.ts`
   and the reconciler's Python test (`assets/steps/dispatch/tests/`) remove the schedule for it.
+  `dispatch-active.json`, the foreman's host's requested projection with its lanes, goes the
+  same way, and `dispatch.test.ts` reconciles it in place of one differing only in its lanes.
   `projection-log-archive.json`, a host projection carrying the log archive, goes the same way:
   the CLI side projects it byte for byte, the worker side parses it unchanged, and `host
   inspect` reports its control-plane part's digest apart.
@@ -61,16 +63,18 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   root, a real bare Git remote that `GIT_CONFIG_GLOBAL`'s `insteadOf` puts in GitHub's place,
   the release's real FFFlow adoption check and repository program (the latter behind a wrapper
   recording each mode), a stand-in `gh` on the caller's `PATH` answering by `MOCK_READINESS`
-  (`no-epics` lists no epic), listing and viewing the test's standalone issues (`issues`, by
-  label and state as GitHub filters) and its open pull requests (`prs`) when given,
+  (`no-epics` lists no epic, `two-epics` and `three-epics` more beside epic 101), listing and
+  viewing the test's standalone issues (`issues`, by label and state as GitHub filters) and its
+  open pull requests (`prs`) when given,
   keeping each issue's comments (a posted one, its body read from standard input, added as
   dispatch's login's, `factory-bot`, or refused while `commentFails` is there), the host
   configuration `host apply` keeps, of factory `test`'s worker `host`,
   and the runs from `support/fake-execution-backend.ts`, read afresh from the test's world
   (each dispatched run with the work it was launched for and its lane, or none for one launched
-  before lanes), whose `startRun` records the request and takes its lane's slot. Where a case
-  goes through the real Paseo backend end to end (the real selection), a stand-in for the auth
-  wrapper answers a work's labelled list (by repository and epic or issue, by the label its
+  before lanes), whose `startRun` records the request and takes its lane's slot, its runs
+  `agent-1`, `agent-2` and on, and the persisted projection's lanes, one slot each unless a case
+  gives others. Where a case goes through the real Paseo backend end to end (the real
+  selection), a stand-in for the auth wrapper answers a work's labelled list (by repository and epic or issue, by the label its
   number carries) and the launch from the
   test's runs, records how it was run, and answers the adapter's own lists, a lane's among
   them, from rows the test writes. Stand-ins are Bun scripts behind a shell wrapper with their

@@ -41,6 +41,7 @@ const BUILDER_2 = {
   key: "builder-2",
   instance_type: "m7i.large",
   root_volume_gib: 100,
+  lanes: { epic: 1, issue: 1 },
   paseo_password_secret:
     "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/builder-2/paseo-password-AbCdEf",
 };

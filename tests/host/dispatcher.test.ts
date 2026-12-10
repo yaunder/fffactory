@@ -31,7 +31,7 @@ import {
 import { type Pickup, pickupComment } from "../../src/domain/dispatch-policy";
 import { hostProjection, hostProjectionJson } from "../../src/domain/host-projection";
 import { WORKER_PATHS } from "../../src/domain/host-protocol";
-import type { FactoryId, HostKey, Release } from "../../src/domain/instance";
+import type { FactoryId, HostKey, Lanes, Release } from "../../src/domain/instance";
 import {
   ADOPTION_CHECK,
   REPOSITORY_MANIFEST_PATH,
@@ -148,7 +148,8 @@ if (a[0] === "api" && a[1] === "user") {
   if (mode === "comments-fail") { console.error("HTTP 502: Bad Gateway"); process.exit(1); }
   value = { comments: comments[a[2]] ?? [] };
 } else if (a[0] === "issue" && a[1] === "list" && a.includes("ffflow-epic"))
-  value = mode === "no-epics" ? [] : [{ number: 101, title: "Epic: Test", state: "OPEN" }, ...(mode === "two-epics" ? [{ number: 103, title: "Epic: Other", state: "OPEN" }] : [])];
+  value = mode === "no-epics" ? [] : [101, ...({ "two-epics": [103], "three-epics": [103, 105] }[mode] ?? [])]
+    .map((number) => ({ number, title: number === 101 ? "Epic: Test" : "Epic: Other", state: "OPEN" }));
 else if (a[0] === "issue" && a[1] === "list" && a.includes("ready")) {
   const wanted = a.filter((_, i) => a[i - 1] === "--label");
   value = issues.filter((issue) => issue.state === "OPEN" && wanted.every((label) => issue.labels.includes(label)))
@@ -247,10 +248,12 @@ async function agents(...list: [string, AgentState, boolean, number?, string?, (
   await writeFile(files.agents, JSON.stringify({ agents: runs }));
 }
 
-async function writeProjection(active = true) {
+/** The persisted projection, active unless not, with the foreman's host's slots, one each unless given. */
+async function writeProjection(active = true, lanes: Lanes = { epic: 1, issue: 1 }) {
   const projection = dispatchProjection(
     HOST,
     { enabled: true, ...schedule },
+    lanes,
     active,
     active ? [] : ["ffflow_adoption"],
   );
@@ -350,24 +353,30 @@ function worker(isRoot = false): ApplySystem {
   };
 }
 
-/** The backend's runs as the test's world holds them; a start records its request and takes a slot. */
+/**
+ * The backend's runs as the test's world holds them; a start records its request and takes a slot,
+ * its run `agent-1`, then `agent-2` and on.
+ */
 function backend() {
   const world = async () => JSON.parse(await readFile(files.agents, "utf8")) as { agents: Run[] };
+  let starts = 0;
   return fakeExecutionBackend({
     runs: async () => ({ kind: "listed", runs: (await world()).agents }),
     startRun: async (request) => {
       await writeFile(files.run, JSON.stringify(request));
       const document = await world();
       const { kind, repository, workItem } = request.launch;
+      starts += 1;
+      const id = `agent-${starts}`;
       document.agents.push({
-        id: "agent-1",
+        id,
         state: "working",
         dispatched: true,
         work: { kind, repository, workItem },
         lane: laneOf(request.launch),
       });
       await writeFile(files.agents, JSON.stringify(document));
-      return { kind: "started", handle: { id: "agent-1" } };
+      return { kind: "started", handle: { id } };
     },
   });
 }
@@ -1056,7 +1065,7 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
       ]);
       expect(summary.started).toEqual([
         { repository: "product", epic: 101, agent_id: "agent-1" },
-        { repository: "product", issue: 7, agent_id: "agent-1" },
+        { repository: "product", issue: 7, agent_id: "agent-2" },
       ]);
       expect(summary.skipped).toEqual([
         { repository: "product", issue: 9, reason: "issue lane full" },
@@ -1088,15 +1097,15 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
         { method: "startRun", request: issue },
       ]);
       // Each gets its own pickup comment, on its own number.
-      const comment = (n: number, work: LaunchedWork) => ({
+      const comment = (n: number, work: LaunchedWork, agentId: string) => ({
         args: ["issue", "comment", `${n}`, "--repo", "acme/product", "--body-file", "-"],
         marker: "the caller's",
-        stdin: pickupComment(pickup({ work })),
+        stdin: pickupComment(pickup({ work, agentId })),
         launched: true,
       });
       expect(await posted()).toEqual([
-        comment(101, { kind: "epic", repository: "product", workItem: 101 }),
-        comment(7, ISSUE_7),
+        comment(101, { kind: "epic", repository: "product", workItem: 101 }, "agent-1"),
+        comment(7, ISSUE_7, "agent-2"),
       ]);
     },
     SLOW,
@@ -1352,6 +1361,66 @@ describe("capacity (dispatch §Capacity)", () => {
         started: summary.started.map(({ agent_id }) => agent_id),
         skipped: summary.skipped.map(({ reason }) => reason),
       }).toEqual({ started, skipped });
+    },
+    SLOW,
+  );
+
+  test(
+    "counts by the projection's slots: with epic 2, two ready epics launch in one tick and a third is skipped",
+    async () => {
+      await writeProjection(true, { epic: 2, issue: 1 });
+      const summary = await invoke("three-epics");
+      expect(summary).toEqual({
+        host: HOST,
+        cap: { epic: 2, issue: 1 },
+        running: { epic: 0, issue: 0 },
+        considered: [
+          { repository: "product", epic: 101 },
+          { repository: "product", epic: 103 },
+          { repository: "product", epic: 105 },
+        ],
+        skipped: [{ repository: "product", epic: 105, reason: "host cap reached" }],
+        started: [
+          { repository: "product", epic: 101, agent_id: "agent-1" },
+          { repository: "product", epic: 103, agent_id: "agent-2" },
+        ],
+        running_after: { epic: 2, issue: 0 },
+      });
+      // The next tick finds both slots taken.
+      await rm(files.comments);
+      const next = await invoke("three-epics");
+      expect(next.running).toEqual({ epic: 2, issue: 0 });
+      expect(next.started).toEqual([]);
+      expect(next.skipped.map(({ reason }) => reason)).toEqual(Array(3).fill("host cap reached"));
+    },
+    SLOW,
+  );
+
+  test.each([
+    [
+      "epic",
+      { epic: 0, issue: 1 },
+      "ready",
+      { repository: "product", epic: 101 },
+      "host cap reached",
+    ],
+    [
+      "issue",
+      { epic: 1, issue: 0 },
+      "no-epics",
+      { repository: "product", issue: 7 },
+      "issue lane full",
+    ],
+  ] as const)(
+    "a lane with 0 slots launches nothing: %s",
+    async (lane, lanes, mode, work, reason) => {
+      await writeProjection(true, lanes);
+      await issues({ number: 7 });
+      const summary = await invoke(mode);
+      expect(summary.cap).toEqual(lanes);
+      expect(summary.skipped).toContainEqual({ ...work, reason });
+      expect(summary.started).not.toContainEqual(expect.objectContaining(work));
+      expect(summary.running_after[lane]).toBe(0);
     },
     SLOW,
   );
@@ -1832,9 +1901,25 @@ describe("what fails the tick (exit 1, nothing on standard output)", () => {
     ],
     ["a pending projection", () => writeProjection(false), "dispatch is not active for this host"],
     [
+      // An earlier release's, until the dispatch stage persists the new one: never a default.
+      "a projection without lanes, as an earlier release persisted it",
+      async () => {
+        const path = join(root, DISPATCH_PROJECTION_PATH);
+        const { lanes: _lanes, ...earlier } = JSON.parse(await readFile(path, "utf8"));
+        await writeFile(path, `${JSON.stringify(earlier, null, 2)}\n`);
+      },
+      "invalid dispatch projection",
+    ],
+    [
       "a projection for another worker",
       async () => {
-        const other = dispatchProjection("other-host", { enabled: true, ...schedule }, true, []);
+        const other = dispatchProjection(
+          "other-host",
+          { enabled: true, ...schedule },
+          { epic: 1, issue: 1 },
+          true,
+          [],
+        );
         await writeFile(join(root, DISPATCH_PROJECTION_PATH), dispatchProjectionJson(other));
       },
       "dispatch is not active for this host",

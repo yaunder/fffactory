@@ -148,8 +148,9 @@ references, its control-plane part's SHA-256 apart), so a plan or `status` after
 the drift, or the clean rerun, a real worker would. `status`'s unit tests
 (`application/status.test.ts`) do not: they still digest with `FAKE_SHA256`, which gives
 every text the same constant, so they cannot see a projection that drifted. `declaring`
-gives every host a Paseo password reference, as completeness requires: its own
-(`paseoPasswordArn`, builder-1's `PASEO_PASSWORD_ARN`) unless given another,
+gives every host lanes, one slot each, and its own Paseo password reference, as completeness
+requires (`paseoPasswordArn`, builder-1's `PASEO_PASSWORD_ARN`), unless given another;
+`withoutLanes` takes a host's lanes away (a schema-1 host, or an incomplete one),
 `requestingDispatch` places a repository and requests dispatch on the host, and
 `currentWorker` is a worker already current for the plan, holding that reference unless
 given another, or `null` for none. The control-plane and dispatch stages run against

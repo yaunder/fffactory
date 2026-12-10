@@ -94,6 +94,7 @@
       "type": "string",
       "pattern": "^((25[0-5]|2[0-4]\\d|1\\d\\d|0?\\d?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|0?\\d?\\d)/(3[0-2]|[12]?\\d)$"
     },
+    "laneSlots": { "type": "integer", "minimum": 0, "maximum": 16 },
     "secretReference": {
       "description": "A Secrets Manager secret ARN. Secret values never belong in factory.json.",
       "type": "string",
@@ -129,6 +130,16 @@
         },
         "instance_type": { "type": "string", "pattern": "^[a-z0-9-]+\\.[a-z0-9]+$" },
         "root_volume_gib": { "type": "integer", "minimum": 8, "maximum": 16384 },
+        "lanes": {
+          "description": "Dispatch slots per lane: how many epics and standalone issues may run on this host at once. Required on every host for completeness; no runtime default. 0 keeps the host off that kind of work.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["epic", "issue"],
+          "properties": {
+            "epic": { "$ref": "#/$defs/laneSlots" },
+            "issue": { "$ref": "#/$defs/laneSlots" }
+          }
+        },
         "paseo_password_secret": { "$ref": "#/$defs/secretReference" },
         "repositories": {
           "type": "array",

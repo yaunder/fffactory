@@ -12,14 +12,10 @@ import { workerActivity } from "./control-plane";
 import { array, type Fields, Invalid, record } from "./protocol-fields";
 import { inLane, type Lane, type LaunchedWork, type Run, type WorkKind } from "./run";
 
-// TODO(re-evaluate when an operator needs another lane or more than one slot in one): declare lanes in factory.json
 /**
- * A worker's dispatch lanes, each with how many dispatched runs it holds at a time: one epic and
- * one issue, so neither kind of work waits on the other.
+ * A count for each lane, as the summary prints it: its slots (`cap`, the foreman's host's
+ * `hosts[].lanes` its dispatch projection carries), or the dispatched runs taking them.
  */
-export const LANES: Readonly<Record<Lane, number>> = { epic: 1, issue: 1 };
-
-/** A count for each lane, as the summary prints it. */
 export type PerLane = Readonly<Record<Lane, number>>;
 
 /** A tool's output, its surrounding whitespace stripped. */
@@ -236,8 +232,12 @@ export function busyDispatched(runs: readonly Run[], lane: Lane): number {
   return activity.kind === "busy" ? activity.working + activity.needsInput : 0;
 }
 
-/** Whether `running` dispatched runs leave `lane` no slot. */
-export const capacityReached = (lane: Lane, running: number) => running >= LANES[lane];
+/**
+ * Whether `running` dispatched runs leave `lane` no slot of its configured `slots`: a lane with 0
+ * slots is always full.
+ */
+export const capacityReached = (lane: Lane, running: number, slots: PerLane) =>
+  running >= slots[lane];
 
 /** Why an epic or an issue, or a repository's work, were not launched. */
 export const SKIPS = {

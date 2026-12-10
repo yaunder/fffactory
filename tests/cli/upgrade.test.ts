@@ -14,6 +14,7 @@ import {
   declaring,
   FACTORY,
   requestingDispatch,
+  withoutLanes,
   workerFleet,
 } from "../support/factory-world";
 import { fakeFactoryWorld } from "../support/fake-provisioner";
@@ -508,9 +509,11 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       const instance = declaring(...hosts);
       return text("0.2.0", {
         schema_version: 1,
-        hosts: (instance.hosts ?? []).map((host) =>
-          dispatch[host.key] === undefined ? host : { ...host, dispatch: dispatch[host.key] },
-        ),
+        hosts: (instance.hosts ?? [])
+          .map(withoutLanes)
+          .map((host) =>
+            dispatch[host.key] === undefined ? host : { ...host, dispatch: dispatch[host.key] },
+          ),
       });
     }
 
@@ -519,7 +522,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       const { context, out, err, store, prompt } = cli({ document });
       expect(await run(["upgrade"], context)).toBe(0);
       expect(err).toEqual([]);
-      expect(out.slice(0, 12)).toEqual([
+      expect(out.slice(0, 13)).toEqual([
         ...HEADER,
         "",
         rule("Plan"),
@@ -530,6 +533,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
           "this plan, before anything is applied",
         `  Schema    factory.json moves from schema version 1 to 2 with the pin, its schema-1 text kept first as ${BACKUP}`,
         "  Foreman   placed on builder-1, from its hosts[].dispatch",
+        "  Lanes     one slot per lane, epic 1 and issue 1, written on builder-1: the slots dispatch had",
         "",
         "  Infrastructure   no changes",
       ]);

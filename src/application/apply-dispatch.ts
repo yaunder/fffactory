@@ -35,7 +35,7 @@ import type { RepositoryReadiness } from "../domain/repository-placement";
 import type { WorkerIdentity } from "../domain/rollout";
 import type { WorkerAddress } from "../domain/tailnet";
 import { dispatchProjection } from "../domain/dispatch-projection";
-import type { DispatchSettings } from "../domain/instance";
+import type { DispatchSettings, Lanes } from "../domain/instance";
 import type { RepositoryRegistration } from "../domain/repository-registration";
 import type { WorkflowAdoption, WorkflowQueue } from "./workflow-queue";
 
@@ -82,6 +82,11 @@ export interface GatedDispatchWorker {
    * foreman's on the foreman's host, none on every other.
    */
   readonly settings: DispatchSettings | undefined;
+  /**
+   * The host's `hosts[].lanes`, which a requested projection carries (`docs/specs/dispatch.md`
+   * §Capacity); a projection not requested carries none, whatever the host's.
+   */
+  readonly lanes: Lanes | undefined;
   /** The workers stage installed and verified the release on it. */
   readonly releaseHealthy: boolean;
   /** The GitHub credential's state from the worker's verification. */
@@ -264,7 +269,13 @@ async function reconcile(
   );
   const active = state.kind === "active";
   const blockers = state.kind === "pending" ? state.blocking.map(({ gate }) => gate) : [];
-  const desired = dispatchProjection(worker.hostname, entry.settings, active, blockers);
+  const desired = dispatchProjection(
+    worker.hostname,
+    entry.settings,
+    entry.lanes,
+    active,
+    blockers,
+  );
   const result = await deps.workflowQueue.reconcileDispatch(entry.address, desired);
   return reconciledOutcome(worker, state, result);
 }

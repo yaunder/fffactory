@@ -4,5 +4,6 @@
   "requested": false,
   "active": false,
   "blockers": [],
-  "schedule": null
+  "schedule": null,
+  "lanes": null
 }

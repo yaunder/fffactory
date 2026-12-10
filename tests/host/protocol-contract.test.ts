@@ -525,6 +525,35 @@ describe("the not-requested dispatch projection, both sides", () => {
   });
 });
 
+describe("a requested dispatch projection with the foreman's host's lanes, both sides", () => {
+  // The CLI sends it to the foreman's host; the worker persists it, and the dispatcher reads it.
+  const settings = {
+    enabled: true,
+    cron: "*/17 * * * *",
+    timezone: "America/Chicago",
+    provider: "codex",
+    model: "configured-model",
+    mode: "default",
+    cwd: "/home/factory",
+  } as const;
+
+  test("the CLI produces dispatch-active.json byte for byte from the host's lanes", async () => {
+    expect(
+      dispatchProjectionJson(
+        dispatchProjection(WORKER_HOSTNAME, settings, { epic: 2, issue: 1 }, true, []),
+      ),
+    ).toBe(await fixture("dispatch-active.json"));
+  });
+
+  test("the worker's parser reads it back without loss, its lanes included", async () => {
+    const text = await fixture("dispatch-active.json");
+    const parsed = parseDispatchProjection(text);
+    if (!parsed.ok) throw new Error(`rejected: ${parsed.reason}`);
+    expect(parsed.projection.lanes).toEqual({ epic: 2, issue: 1 });
+    expect(dispatchProjectionJson(parsed.projection)).toBe(text);
+  });
+});
+
 describe("dispatch reconcile with its repository registration, both sides", () => {
   const settings = {
     enabled: true,
@@ -535,7 +564,7 @@ describe("dispatch reconcile with its repository registration, both sides", () =
     mode: "default",
     cwd: "/home/factory",
   } as const;
-  const projection = dispatchProjection(WORKER_HOSTNAME, settings, true, []);
+  const projection = dispatchProjection(WORKER_HOSTNAME, settings, { epic: 1, issue: 1 }, true, []);
 
   /**
    * A worker placing alpha, team/beta, gamma and delta, gamma not yet cloned, whose schedule

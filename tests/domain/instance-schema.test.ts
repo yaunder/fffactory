@@ -34,6 +34,8 @@ const valid: Record<string, unknown>[] = [
   { schema_version: 2, log_archive: { enabled: true } },
   { schema_version: 2, log_archive: { enabled: false } },
   { schema_version: 2, hosts: [{ key: "a", interactive_logins: [] }] },
+  { schema_version: 2, hosts: [{ key: "a", lanes: { epic: 2, issue: 0 } }] },
+  { schema_version: 2, hosts: [{ key: "a", lanes: { epic: 0, issue: 16 } }] },
   {
     schema_version: 2,
     hosts: [{ key: "a", interactive_logins: ["github", "anthropic", "openai"] }],
@@ -102,6 +104,16 @@ const invalid: Record<string, unknown>[] = [
   { schema_version: 2, hosts: [{ key: "a", root_volume_gib: 8.5 }] },
   { schema_version: 2, hosts: [{ key: "a", paseo_password_secret: "hunter2" }] },
   { schema_version: 2, hosts: [{ key: "a", dispatch: { enabled: false } }] },
+  { schema_version: 2, hosts: [{ key: "a", lanes: 1 }] },
+  { schema_version: 2, hosts: [{ key: "a", lanes: null }] },
+  { schema_version: 2, hosts: [{ key: "a", lanes: {} }] },
+  { schema_version: 2, hosts: [{ key: "a", lanes: { epic: 1 } }] },
+  { schema_version: 2, hosts: [{ key: "a", lanes: { issue: 1 } }] },
+  { schema_version: 2, hosts: [{ key: "a", lanes: { epic: 1, issue: 1, review: 1 } }] },
+  { schema_version: 2, hosts: [{ key: "a", lanes: { epic: 1.5, issue: 1 } }] },
+  { schema_version: 2, hosts: [{ key: "a", lanes: { epic: "1", issue: 1 } }] },
+  { schema_version: 2, hosts: [{ key: "a", lanes: { epic: 17, issue: 1 } }] },
+  { schema_version: 2, hosts: [{ key: "a", lanes: { epic: 1, issue: -1 } }] },
   {
     schema_version: 2,
     repositories: [repository],
@@ -149,6 +161,12 @@ describe("schemas/factory.schema.json", () => {
 });
 
 describe("examples/factory.json (instance-configuration §Document, schema version 2)", () => {
+  test("declares every host's lanes, one slot each", () => {
+    expect(example.hosts.every((host) => host.lanes.epic === 1 && host.lanes.issue === 1)).toBe(
+      true,
+    );
+  });
+
   test("places its foreman, and no host declares dispatch", () => {
     expect(example.schema_version).toBe(2);
     expect(example.foreman.host).toBe(example.hosts[0]?.key ?? "");

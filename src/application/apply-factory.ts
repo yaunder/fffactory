@@ -30,6 +30,7 @@
  */
 import {
   type DispatchSettings,
+  type Lanes,
   dispatchSettingsOf,
   type FactoryId,
   type FactoryInstance,
@@ -1247,6 +1248,7 @@ async function reconcileWorkerControlPlane(
 function dispatchInputFor(
   worker: WorkerOutcome,
   settings: DispatchSettings | undefined,
+  lanes: Lanes | undefined,
   repo: RepositoryOutcome | undefined,
   cp: WorkerControlPlane,
 ): DispatchWorker {
@@ -1265,6 +1267,7 @@ function dispatchInputFor(
     worker: identity,
     address: cp.location.worker,
     settings,
+    lanes,
     releaseHealthy: true,
     githubCredential: githubCredential(worker.verification),
     githubDelivered: worker.delivered.includes("github"),
@@ -1355,6 +1358,7 @@ async function postWorkersStages(
         dispatchInputFor(
           worker,
           dispatchSettingsOf(request.instance, host.key),
+          host.lanes,
           repoByKey.get(worker.key),
           cp,
         ),

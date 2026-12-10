@@ -3,7 +3,7 @@ import { run } from "../../src/cli/run";
 import { harness } from "../support/cli-harness";
 import { fakeCallerIdentity } from "../support/doctor-fakes";
 import { fakePrompt } from "../support/fake-secrets";
-import { declaring } from "../support/factory-world";
+import { declaring, withoutLanes } from "../support/factory-world";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
 
 const PATH = "/work/repo/.fffactory/factory.json";
@@ -19,7 +19,7 @@ function schemaOne(): string {
     ...instance,
     schema_version: 1,
     hosts: (instance.hosts ?? []).map((host) => ({
-      ...host,
+      ...withoutLanes(host),
       dispatch: { enabled: false, cron: "*/15 * * * *" },
     })),
   };
@@ -65,7 +65,7 @@ describe("a schema-1 factory.json (instance-configuration §Schema version 1)", 
       {
         ...instance,
         schema_version: 1,
-        hosts: (instance.hosts ?? []).map((host) => ({ ...host, dispatch: enabled })),
+        hosts: (instance.hosts ?? []).map((host) => ({ ...withoutLanes(host), dispatch: enabled })),
       },
       null,
       2,

@@ -99,7 +99,8 @@ class DispatchScheduleTest(unittest.TestCase):
     def write_projection(self):
         self.projection.write_text(json.dumps({"protocol_version": 1, "hostname": "test-host",
             "requested": self.requested, "active": self.active, "blockers": [],
-            "schedule": self.dispatch if self.requested else None}))
+            "schedule": self.dispatch if self.requested else None,
+            "lanes": {"epic": 1, "issue": 1} if self.requested else None}))
 
     def invoke(self, mode, duplicate=False):
         env = os.environ.copy()

@@ -11,7 +11,7 @@ import {
 } from "../../src/application/apply-dispatch";
 import type { WorkflowAdoption, WorkflowQueue } from "../../src/application/workflow-queue";
 import { DISPATCH_GATES, type DispatchGate } from "../../src/domain/dispatch-readiness";
-import type { DispatchInspection } from "../../src/domain/dispatch-projection";
+import type { DispatchInspection, DispatchProjection } from "../../src/domain/dispatch-projection";
 import type { HostKey } from "../../src/domain/instance";
 import { describeNextAction, enrollmentNextAction } from "../../src/domain/readiness";
 import {
@@ -46,6 +46,7 @@ function worker(overrides: Partial<GatedDispatchWorker> = {}): GatedDispatchWork
     worker: WORKER,
     address: address(),
     settings: SETTINGS,
+    lanes: { epic: 1, issue: 1 },
     releaseHealthy: true,
     githubCredential: "enrolled",
     githubDelivered: false,
@@ -96,6 +97,7 @@ function fakeQueue(
     adoption: 0,
     reconcile: [],
   };
+  const sent: DispatchProjection[] = [];
   const queue: WorkflowQueue = {
     adoption: async () => {
       calls.adoption += 1;
@@ -103,6 +105,7 @@ function fakeQueue(
     },
     reconcileDispatch: async (_worker, projection) => {
       calls.reconcile.push({ active: projection.active });
+      sent.push(projection);
       return options.reconcileFails && calls.reconcile.length === 1
         ? { kind: "failed", reason: "paseo schedule create failed" }
         : {
@@ -118,7 +121,7 @@ function fakeQueue(
     },
     inspectDispatch: async () => ({ protocol_version: 1, state: "none" }),
   };
-  return { queue, calls };
+  return { queue, calls, sent };
 }
 
 function run(workers: DispatchWorker[], queue: WorkflowQueue) {
@@ -309,6 +312,42 @@ const UNREGISTERED = repositoryRegistration("paseo", [
   { path: TOOLS, state: "present" },
   { path: DOCS, state: "failed", reason: "listing Paseo's projects exited with status 1" },
 ]);
+
+describe("the projection's lanes (dispatch §Activation, §Capacity)", () => {
+  test("the foreman's host is sent a projection with its lanes, every gate passing or not", async () => {
+    const { queue, sent } = fakeQueue();
+    await run(
+      [
+        worker({ lanes: { epic: 2, issue: 0 } }),
+        worker({
+          worker: { key: "builder-2" as HostKey, hostname: "fff-abcd1234-builder-2" },
+          lanes: { epic: 3, issue: 1 },
+          releaseHealthy: false,
+        }),
+      ],
+      queue,
+    );
+    expect(sent.map(({ active, lanes }) => [active, lanes])).toEqual([
+      [true, { epic: 2, issue: 0 }],
+      [false, { epic: 3, issue: 1 }],
+    ]);
+  });
+
+  test("a host dispatch is not requested on is sent the not-requested projection, without lanes", async () => {
+    const { queue, sent } = fakeQueue();
+    await run([worker({ settings: undefined, lanes: { epic: 2, issue: 1 } })], queue);
+    expect(sent.map(({ requested, lanes }) => [requested, lanes])).toEqual([[false, null]]);
+  });
+
+  test("a lane-only change reconciles dispatch alone: the projection differs only in its lanes", async () => {
+    const { queue, sent, calls } = fakeQueue();
+    await run([worker({ lanes: { epic: 1, issue: 1 } })], queue);
+    await run([worker({ lanes: { epic: 2, issue: 1 } })], queue);
+    const [before, after] = sent;
+    expect(after).toEqual({ ...before, lanes: { epic: 2, issue: 1 } } as DispatchProjection);
+    expect(calls.reconcile).toEqual([{ active: true }, { active: true }]);
+  });
+});
 
 describe("the dispatch stage's repository registration (dispatch §Repository registration)", () => {
   test.each([

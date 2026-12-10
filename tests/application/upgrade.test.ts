@@ -20,6 +20,7 @@ import {
   factory,
   NOW,
   planRequest,
+  withoutLanes,
 } from "../support/factory-world";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
 import { type MemoryLockStore, READY_ARCHIVE } from "../support/memory-lock-store";
@@ -180,7 +181,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
             changes: ["paseo-package", "service-definition", "listen-address", "password"],
           },
         ],
-        dispatch: [{ ...builder, requested: false, schedule: null, registers: 0 }],
+        dispatch: [{ ...builder, requested: false, schedule: null, lanes: null, registers: 0 }],
         stopped: [],
         pinMove: { from: "0.2.0" as Release, to: RUNNING },
       },
@@ -587,7 +588,8 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       const { foreman: _, ...rest } = instance;
       const hosts = (rest.hosts ?? []).map((host) => {
         const settings = dispatch[host.key];
-        return settings === undefined ? host : { ...host, dispatch: settings };
+        const v1 = withoutLanes(host);
+        return settings === undefined ? v1 : { ...v1, dispatch: settings };
       });
       return textOf({ ...rest, schema_version: 1, hosts } as never);
     }
@@ -605,6 +607,11 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       return { ...world, instance, text, request: { ...world.request, text } };
     }
 
+    /** A schema-1 factory.json whose one host, builder-1, dispatches. */
+    function dispatching(options: { answers?: boolean[] } = {}) {
+      return fromSchemaOne(["builder-1"], { "builder-1": DISPATCH }, options);
+    }
+
     test("one dispatch-enabled host becomes the foreman: the review shows the migration beside the pin move, and once approved the schema-1 text is kept, then the schema-2 document written, under the lock", async () => {
       const { deps, request, store, events, shown, lockStore, instance, text } = fromSchemaOne(
         ["builder-1", "builder-2"],
@@ -617,7 +624,12 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       expect(shown[0]).toMatchObject({
         kind: "factory",
         pinMove: { from: "0.2.0", to: RUNNING },
-        migration: { foreman: "builder-1", dropped: ["builder-2"], deduplicated: [] },
+        migration: {
+          foreman: "builder-1",
+          dropped: ["builder-2"],
+          lanes: ["builder-1", "builder-2"],
+          deduplicated: [],
+        },
         // The plan is made from the migrated document: dispatch on the foreman's host alone.
         dispatch: [
           { key: "builder-1", requested: true },
@@ -629,6 +641,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
         "write factory.json (locked: true)",
       ]);
       expect(store.files[BACKUP]).toBe(text);
+      // Every host written with one slot per lane, where schema 2's host has them: complete.
       expect(store.files[PATH]).toBe(
         textOf({
           ...instance,
@@ -636,6 +649,11 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
           foreman: { host: "builder-1" as HostKey, dispatch: DISPATCH },
         }),
       );
+      const written = JSON.parse(store.files[PATH] ?? "") as { hosts: { lanes: unknown }[] };
+      expect(written.hosts.map((host) => host.lanes)).toEqual([
+        { epic: 1, issue: 1 },
+        { epic: 1, issue: 1 },
+      ]);
       expect(stages(lockStore.operationWrites.at(-1))).toStartWith("pin:written");
     });
 
@@ -662,6 +680,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       expect(shown[0]).toMatchObject({
         migration: {
           dropped: [],
+          lanes: ["builder-1"],
           deduplicated: [{ host: "builder-1", repositories: ["product"] }],
         },
         repositories: [{ key: "builder-1", placed: ["product"] }],
@@ -669,6 +688,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       expect(shown[0]?.kind === "factory" && "foreman" in (shown[0].migration ?? {})).toBe(false);
       const written = JSON.parse(store.files[PATH] ?? "");
       expect(written.hosts[0].repositories).toEqual(["product"]);
+      expect(written.hosts[0].lanes).toEqual({ epic: 1, issue: 1 });
       expect(written.schema_version).toBe(2);
       expect("foreman" in written).toBe(false);
     });
@@ -764,10 +784,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     test.each(NOT_REGULAR)(
       "%s that appears at the backup's path while the plan is shown fails moving the pin as other text, never a filesystem error",
       async (_, occupy) => {
-        const { deps, request, store, events, text, setBeforeAnswer } = fromSchemaOne(
-          ["builder-1"],
-          { "builder-1": DISPATCH },
-        );
+        const { deps, request, store, events, text, setBeforeAnswer } = dispatching();
         setBeforeAnswer(() => occupy(store, text));
         const result = await upgradeFactory(deps, request);
         expect(result).toMatchObject({
@@ -785,9 +802,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     );
 
     test("an existing backup with the same text is kept as it is", async () => {
-      const { deps, request, store, events, text } = fromSchemaOne(["builder-1"], {
-        "builder-1": DISPATCH,
-      });
+      const { deps, request, store, events, text } = dispatching();
       store.files[BACKUP] = text;
       expect(await upgradeFactory(deps, request)).toMatchObject({ kind: "upgrade", pinned: true });
       expect(store.files[BACKUP]).toBe(text);
@@ -799,9 +814,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     });
 
     test("factory.json changed after the plan was made: neither the backup nor the schema-2 document is written", async () => {
-      const { deps, request, store, events, setBeforeAnswer } = fromSchemaOne(["builder-1"], {
-        "builder-1": DISPATCH,
-      });
+      const { deps, request, store, events, setBeforeAnswer } = dispatching();
       const edited = `${store.files[PATH]} `;
       setBeforeAnswer(() => {
         store.files[PATH] = edited;
@@ -817,10 +830,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     });
 
     test("a backup with other text that appears while the plan is shown fails moving the pin: nothing is written or applied", async () => {
-      const { deps, request, store, events, lockStore, text, setBeforeAnswer } = fromSchemaOne(
-        ["builder-1"],
-        { "builder-1": DISPATCH },
-      );
+      const { deps, request, store, events, lockStore, text, setBeforeAnswer } = dispatching();
       setBeforeAnswer(() => {
         store.files[BACKUP] = "another text\n";
       });
@@ -843,13 +853,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     });
 
     test("stopped once the backup was kept, before factory.json was written: a rerun keeps it and finishes", async () => {
-      const { deps, request, store, text, events } = fromSchemaOne(
-        ["builder-1"],
-        {
-          "builder-1": DISPATCH,
-        },
-        { answers: [true, true] },
-      );
+      const { deps, request, store, text, events } = dispatching({ answers: [true, true] });
       const write = store.write;
       store.write = async () => {
         throw new Error("EACCES: permission denied");

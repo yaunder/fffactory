@@ -68,6 +68,38 @@ changes, so **rerunning apply with an active agent is a no-op for Paseo and the
 agent** — the stage holds no control-plane port and never restarts the daemon.
 When a gate fails, the stage reconciles dispatch to inactive, keeping it off.
 
+The projection the foreman's host is sent, active or pending, carries its
+slots beside its schedule: `lanes`, the host's own `hosts[].lanes`
+([host protocol §The dispatch projection document](host-protocol.md#the-dispatch-projection-document));
+every other host is sent the not-requested projection, `lanes: null`, whatever
+its own. A change of the foreman's host's lanes alone changes only this
+projection: the plan shows a dispatch change, the worker's host projection and
+Paseo unchanged, and the reconcile persists the new projection, the trigger's
+schedule matching as it was. The plan's Dispatch row shows them after the
+schedule, `lanes epic 2 and issue 1`
+([plan and apply §Plan](plan-apply.md#plan)).
+
+The dispatcher reads its projection with the same strict parser, so a
+projection an earlier release persisted, without `lanes`, fails its tick
+(`invalid dispatch projection`), reading no epic or issue and launching
+nothing, until the dispatch stage persists the new one: never read as a
+default.
+
+Tested in `tests/domain/dispatch-projection.test.ts` (the lanes built from the
+host's, after the schedule; the parser refusing them missing, out of range,
+with another key, or disagreeing with the request), `tests/domain/plan.test.ts`
+(the planned dispatch carrying the foreman's host's lanes, and a saved plan's),
+`tests/application/apply-dispatch.test.ts` (the projection sent with them, none
+when not requested, a lane-only change differing in its lanes alone),
+`tests/application/apply-factory-pipeline.test.ts` (the foreman's host sent its
+lanes and every other host none; a lane-only change planning no Paseo change,
+the host projection unchanged), `tests/host/dispatch.test.ts` (reconcile
+persisting it, the trigger matching unchanged),
+`tests/host/protocol-contract.test.ts` (`dispatch-active.json`, both sides),
+`tests/host/dispatcher.test.ts` (a projection without lanes failing the tick
+with nothing launched) and `tests/cli/presentation/plan.test.ts` (the Dispatch
+row's lanes).
+
 Each worker's dispatch outcome is one of:
 
 | Outcome | When |
@@ -120,7 +152,8 @@ nothing else.
 The projection can only be built as not requested. The parser accepts no
 `active` projection without a request, and a requested inactive projection must
 name a blocker, which stopping is not: so it is `requested: false`,
-`active: false`, no blockers and no schedule, whatever factory.json requests.
+`active: false`, no blockers, no schedule and no lanes, whatever factory.json
+requests.
 The CLI builds `tests/host/fixtures/dispatch-not-requested.json` byte for byte
 (`tests/host/protocol-contract.test.ts`); the worker's endpoint
 (`tests/host/dispatch.test.ts`) and the schedule reconciler
@@ -133,7 +166,8 @@ The CLI builds `tests/host/fixtures/dispatch-not-requested.json` byte for byte
   "requested": false,
   "active": false,
   "blockers": [],
-  "schedule": null
+  "schedule": null,
+  "lanes": null
 }
 ```
 
@@ -240,7 +274,8 @@ rules are `src/domain/dispatch-policy.ts`, its reads and launch
    (`host HOST is absent from the deployed manifest`), or one it cannot read,
    fails the tick.
 2. Reads the persisted dispatch projection, which must be for its host,
-   requested and active (`dispatch is not active for this host`), and refuses
+   requested and active (`dispatch is not active for this host`), for its
+   schedule and each lane's slots ([Capacity](#capacity)), and refuses
    to run from any directory but the schedule's declared one
    (`run from the declared dispatch directory: DIR`). Reads the host
    configuration `host apply` keeps (`/var/lib/fffactory/host.json`) for the
@@ -255,7 +290,7 @@ rules are `src/domain/dispatch-policy.ts`, its reads and launch
    `/home/factory/.paseo/factory-dispatch.lock` too (the upgrade above); either
    lock another tick holds fails the tick (`another dispatch tick holds its
    lock`), holding neither. It holds both to the tick's end.
-4. Reads each lane's runs for [capacity](#capacity).
+4. Reads the runs of each lane of its projection for [capacity](#capacity).
 5. For each repository: runs the active release's FFFlow adoption check
    (`check-ffflow-adoption.sh REMOTE BRANCH`); a repository failing it is
    skipped with `FFFlow adoption check failed: ` and the check's error, and its
@@ -333,9 +368,10 @@ then `epic` for an epic or `issue` for a standalone issue, `summaryWork`),
 `reason`), `started` (`repository`, `epic` or `issue`, `agent_id`, and
 `warning` only when its pickup comment was not posted) and `running_after`;
 exit 0. `cap`, `running` and `running_after` are per lane, each an object
-naming every lane: the lane's slots, those taken when the tick read the lanes,
-and those taken once its launches took theirs, for example `"cap": {"epic":
-1, "issue": 1}`. A reason may carry a command's error, as the Python's did. Anything
+naming every lane: the lane's slots, its projection's `lanes`
+([Capacity](#capacity)), those taken when the tick read the lanes, and those
+taken once its launches took theirs, for example `"cap": {"epic": 2, "issue":
+1}`. A reason may carry a command's error, as the Python's did. Anything
 else fails the tick, exit 1: nothing on standard output, `factory dispatch:
 REASON` on one line on standard error, and what it launched before stays
 launched.
@@ -427,27 +463,35 @@ launched.
 
 ## Capacity
 
-A worker has two dispatch lanes, `epic` and `issue`, one slot each
-(`LANES`), so neither kind of work waits on the other. Each kind of work runs
-in the lane named for it (`WorkKind`, `laneOf`), and every run dispatch
-launches carries its lane in its launch identity
-([execution backend §Start](execution-backend.md#start)): epics in the `epic`
-lane, standalone issues in the `issue` lane. The lanes and their slots are
-fixed: `TODO(re-evaluate when an operator needs another lane or more than one
-slot in one)`: declare lanes in factory.json.
+A worker has two dispatch lanes, `epic` and `issue`, so neither kind of work
+waits on the other. Each kind of work runs in the lane named for it
+(`WorkKind`, `laneOf`), and every run dispatch launches carries its lane in its
+launch identity ([execution backend §Start](execution-backend.md#start)):
+epics in the `epic` lane, standalone issues in the `issue` lane. Each lane's
+slots, how many dispatched runs it holds at a time, are the foreman's host's
+`hosts[].lanes` in factory.json
+([instance configuration](instance-configuration.md#document-schema-version-2)),
+which reach the dispatcher only through its persisted dispatch projection's
+`lanes` ([Activation](#activation)): never a default in the worker. With
+`"epic": 2` on the foreman's host, applied, its dispatcher runs two epics at
+once. A lane with 0 slots keeps the worker off that kind of work: it launches
+nothing there, its work skipped with the full lane's words below, and the
+summary's `cap` shows the 0.
 
-Capacity is per lane. The dispatcher counts the runs holding a lane's slot
-from the execution backend's `runs` asked for that lane
-([execution backend §Inspect](execution-backend.md#inspect)), every lane
-within 90 seconds together, in process, never from a Paseo status: the
-backend's adapter translates Paseo's agents as for every other gate
-([control plane §Agent states](control-plane.md#agent-states)). It counts the
-lane's agents it launched (`dispatched`) that are `working` or `needs_input`,
-by the [busy rule](control-plane.md#the-busy-rule) (`workerActivity`,
+Capacity is per lane. The dispatcher counts the runs holding a lane's slots
+from the execution backend's `runs` asked for each lane of its projection's
+`lanes` ([execution backend §Inspect](execution-backend.md#inspect)), every
+lane within 90 seconds together, in process, never from a Paseo status: the
+backend's adapter translates Paseo's agents as for every other gate ([control
+plane §Agent states](control-plane.md#agent-states)). It counts the lane's
+agents it launched (`dispatched`) that are `working` or `needs_input`, by the
+[busy rule](control-plane.md#the-busy-rule) (`workerActivity`,
 `busyDispatched`): an agent waiting on a permission holds the slot, and a
 `finished`, `failed` or `stopped` one never does, however long it stays
-listed. An agent dispatch did not launch, such as the scheduled agent running
-the dispatcher, never counts, and neither does a run dispatch launched before
+listed. It launches in a lane while those runs, with each launch of the tick
+counted as it starts, are fewer than the lane's slots (`capacityReached`). An
+agent dispatch did not launch, such as the scheduled agent running the
+dispatcher, never counts, and neither does a run dispatch launched before
 lanes, which carries none: it counts in no lane. A full lane skips only its
 own kind of work: an epic with `host cap reached`, whatever the `issue` lane
 holds, and a standalone issue with `issue lane full`, whatever the `epic` lane
@@ -461,18 +505,23 @@ reads one malformed agent (no or an unknown status, a missing or malformed ID)
 as the whole list unreadable rather than skipping it, since skipping it could
 free a slot it holds, and ignores fields it does not know.
 
-Tested in `tests/domain/dispatch-policy.test.ts` (`LANES`, each lane's count
-and cap, a run counting only in its own lane and one without a lane in none)
-and `tests/host/dispatcher.test.ts`: each state, dispatched or not, holding
-the slot or not; both lanes asked, within one budget; a busy run without a
-lane filling none, a busy run in the `issue` lane leaving the `epic` lane
-free, and a run launched before lanes still holding its epic; the summary per
-lane; the agents of `tests/host/fixtures/activity-agents.json`, as `host
-agents` prints them, in the `epic` lane; an unknown answer failing the tick
-with no epic or issue read and nothing listed or launched; through the real
-Paseo adapter, each lane read by its label, a malformed agent failing it,
-fields it does not know ignored, and a failing list's reason as the tick's
-one-line error; and no Paseo list for capacity.
+Tested in `tests/domain/dispatch-policy.test.ts` (each lane's count, its
+capacity by its configured slots, a lane with 0 slots always full, a run
+counting only in its own lane and one without a lane in none) and
+`tests/host/dispatcher.test.ts`: each state, dispatched or not, holding the
+slot or not; both lanes asked, within one budget; with `"epic": 2` in the
+projection, two ready epics launched in one tick, a third skipped with `host
+cap reached` and the next tick finding both slots taken, `cap` showing the
+configured slots; a lane with 0 slots launching nothing, `cap` showing it; a
+busy run without a lane filling none, a busy run in the `issue` lane leaving
+the `epic` lane free, and a run launched before lanes still holding its epic;
+the summary per lane; the agents of
+`tests/host/fixtures/activity-agents.json`, as `host agents` prints them, in
+the `epic` lane; an unknown answer failing the tick with no epic or issue read
+and nothing listed or launched; through the real Paseo adapter, each lane read
+by its label, a malformed agent failing it, fields it does not know ignored,
+and a failing list's reason as the tick's one-line error; and no Paseo list
+for capacity.
 
 ## The `WorkflowQueue` connector
 
@@ -648,7 +697,7 @@ configuration flag alone.
 | The FFFlow/GitHub adapter over `HostTransport` | infrastructure | `src/infrastructure/ffflow-github-workflow-queue.ts` |
 | The versioned desired and observed dispatch documents, the not-requested projection that stops dispatch and how stopping ended (`DispatchStop`) | domain (pure) | `src/domain/dispatch-projection.ts` |
 | The root endpoint, asset installation, privilege drop, persisted observation, the trigger reconciled and inspected through `DispatchTrigger`, and registering the placed checkouts present on disk after the schedule | host | `src/host/dispatch.ts` |
-| Dispatch policy: the placed repositories, which issues are standalone work (`standaloneIssue`), readiness, the lanes (`LANES`) and each lane's capacity by the busy rule, the launch's names and invocation by kind (`workEpicInvocation`, `workIssueInvocation`, its TODO), the pickup comment and its marker's hold (`pickupComment`, `isPickupMarker`), and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
+| Dispatch policy: the placed repositories, which issues are standalone work (`standaloneIssue`), readiness, each lane's capacity by the busy rule against its configured slots (`capacityReached`), the launch's names and invocation by kind (`workEpicInvocation`, `workIssueInvocation`, its TODO), the pickup comment and its marker's hold (`pickupComment`, `isPickupMarker`), and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
 | The dispatcher: epics and standalone issues (`epicTick`, `issueTick`), GitHub and Git reads as `factory`, the host configuration's factory and host key, dispatch's login and each epic's or issue's comments, the pickup comment posted after a launch, its only GitHub write, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check (also in process from root for `dispatch adoption`), the runs from the backend for each lane's capacity and the duplicate check, the launch through its `startRun`, naming no backend's command | host | `src/host/dispatcher.ts` |
 | `host dispatch run [--adoption-only]`, refused as root | host (driving) | `src/cli/commands/host.ts` |
 | The dispatch skill | release assets | `assets/steps/dispatch/skill/` |
@@ -675,6 +724,7 @@ TypeScript, `host dispatch run`: [#142](https://github.com/yaunder/fffactory/iss
 ([#107](https://github.com/yaunder/fffactory/issues/107)). The skill and the
 workflow queue's words backend-neutral:
 [#145](https://github.com/yaunder/fffactory/issues/145). Dispatch lanes:
-[#164](https://github.com/yaunder/fffactory/issues/164). The pickup comment:
-[#165](https://github.com/yaunder/fffactory/issues/165). Standalone issues
+[#164](https://github.com/yaunder/fffactory/issues/164); counted by the
+configured slots: [#190](https://github.com/yaunder/fffactory/issues/190).
+The pickup comment: [#165](https://github.com/yaunder/fffactory/issues/165). Standalone issues
 with `work-issue`: [#166](https://github.com/yaunder/fffactory/issues/166).

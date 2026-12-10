@@ -186,7 +186,7 @@ Fill in the fields `init` listed, except the secret references, which
 | `state_backend.bucket` | A globally unique S3 bucket name starting with `FACTORY_ID-`, such as `FACTORY_ID-state-<account ID>`. The first apply creates it. |
 | `network.vpc_cidr`, `network.public_subnet_cidr`, `network.availability_zone` | The factory's own VPC, a subnet inside it, and an Availability Zone in the Region, such as `10.78.0.0/16`, `10.78.1.0/24` and `us-east-1a`. |
 | `tailscale.tag` | The tag workers advertise, such as `tag:software-factory`. Step 5 makes it assignable. |
-| `hosts[]` | One host: `key` (permanent, never renamed), `instance_type` and `root_volume_gib`, such as `builder-1`, `m7i.xlarge` and `200`. |
+| `hosts[]` | One host: `key` (permanent, never renamed), `instance_type`, `root_volume_gib` and `lanes`, its dispatch slots, such as `builder-1`, `m7i.xlarge`, `200` and `{ "epic": 1, "issue": 1 }`. |
 
 Leave `repositories` and `foreman` out for now;
 [step 11](#11-place-repositories-and-request-dispatch) adds them once the
@@ -616,6 +616,7 @@ until every placed repository passes the adoption check.
     "key": "builder-1",
     "instance_type": "m7i.xlarge",
     "root_volume_gib": 200,
+    "lanes": { "epic": 1, "issue": 1 },
     "paseo_password_secret": "arn:aws:secretsmanager:…",
     "repositories": ["app"]
   }
@@ -687,9 +688,10 @@ skipped when:
   login carries its `<!-- fffactory:dispatched … -->` marker. To dispatch it
   again, delete that comment on the epic's issue; an existing run or
   `epic/<id>` branch still holds it;
-- the host's epic lane is full (`host cap reached`): an epic agent dispatch
-  started is working or needs input. Wait for it to finish its turn, or answer
-  its permission request;
+- the host's epic lane is full (`host cap reached`): as many epic agents as
+  its `lanes.epic` in factory.json, started by dispatch, are working or need
+  input, or `lanes.epic` is 0. Wait for one to finish its turn, answer its
+  permission request, or raise the slots and apply;
 - a Paseo agent already dispatched for the epic still exists: the epic stays
   skipped while it does;
 - the repository fails the FFFlow adoption check, or its checkout is not
@@ -710,8 +712,9 @@ A standalone issue is skipped when:
   mentions it (`task #<n> has open PR #<p>`);
 - it is `picked up by dispatch`: delete that comment on the issue to dispatch
   it again; an existing run still holds it;
-- the host's issue lane is full (`issue lane full`): an issue agent dispatch
-  started is working or needs input. A full epic lane never holds an issue;
+- the host's issue lane is full (`issue lane full`): as many issue agents as
+  its `lanes.issue`, started by dispatch, are working or need input, or
+  `lanes.issue` is 0. A full epic lane never holds an issue;
 - a Paseo agent already dispatched for the issue still exists;
 - its repository's adoption, checkout or synchronization fails, as for an
   epic.
@@ -778,7 +781,8 @@ schema or base migration are refused until milestone M3
 from a factory.json of schema version 1, which `upgrade` migrates with the pin
 move ([plan and apply §From schema version 1](docs/specs/plan-apply.md#from-schema-version-1)):
 the review shows which host's `hosts[].dispatch` becomes the
-[foreman](docs/specs/foreman.md) and which settings are dropped, and once
+[foreman](docs/specs/foreman.md) and which settings are dropped, and that every
+host is given `"lanes": { "epic": 1, "issue": 1 }`, the slots dispatch had, and once
 approved the schema-1 text is kept beside factory.json as
 `factory.json.schema-1.bak`. If several hosts declare `hosts[].dispatch`, the
 upgrade is refused naming them: with the pinned release, keep `dispatch` on the

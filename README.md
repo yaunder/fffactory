@@ -38,8 +38,9 @@ worker, repositories, schedule and pinned release. The CLI uses Terraform to
 provision infrastructure and Tailscale SSH to install and verify the worker.
 On each scheduled run, the dispatcher checks for ready FFFlow epics and
 standalone issues and starts eligible work. The current workflow runs Claude
-Code, with one epic and one standalone issue at a time per worker; Codex is
-also installed, but FFFlow dispatch uses Claude Code.
+Code, with as many epics and standalone issues at a time as the worker's
+`hosts[].lanes` slots allow; Codex is also installed, but FFFlow dispatch uses
+Claude Code.
 
 The walkthrough below gets one worker running your first repository and
 opening a pull request. Application hosting and deployment remain part of
@@ -118,7 +119,7 @@ the ID printed by `init`; keep that ID and the generated `release` unchanged.
 | `network.vpc_cidr`, `network.public_subnet_cidr` | `10.78.0.0/16` and `10.78.1.0/24` |
 | `network.availability_zone` | An Availability Zone in your Region, such as `us-east-1a` |
 | `tailscale.tag` | `tag:software-factory` |
-| `hosts` | `[{ "key": "builder-1", "instance_type": "m7i.xlarge", "root_volume_gib": 200 }]` |
+| `hosts` | `[{ "key": "builder-1", "instance_type": "m7i.xlarge", "root_volume_gib": 200, "lanes": { "epic": 1, "issue": 1 } }]` |
 
 Leave repositories and the foreman out until the worker is enrolled. The
 [example configuration](examples/factory.json) shows the document's full
@@ -317,7 +318,7 @@ standalone `ffflow-task` issue, under no epic, is dispatched the same way with
 | `fffactory worker inspect [KEY]` | See, changing nothing, whether `fffactory worker terminate` would remove each worker without `--force`: its verdict, what terminate would refuse it for, and every agent a removal would end. `--json` prints a versioned document; exits 2 when any worker would be refused. |
 | `fffactory worker stop\|start KEY` | Stop an idle worker's instance to save compute, or start it again. |
 | `fffactory worker terminate KEY` | Remove a worker: a reviewed Terraform plan destroys its instance, factory.json no longer declares it (nor the foreman, when placed on it: the review says so, and the factory has no foreman until you place one), and its Tailscale devices are deleted. The last worker too: the factory keeps its network and state until `fffactory teardown`, and a replacement of another size is declared and created with `fffactory apply`. With `--keep`, destroy only the instance and devices, keeping the host so the next `fffactory apply` creates it afresh. Needs the Tailscale admin client (`fffactory secret set tailscale-admin-client`). |
-| `fffactory upgrade` | Use a newer release to review and apply a release-pin change. A schema-1 factory.json is migrated to schema version 2 in the same review, its dispatching host becoming the foreman, and its schema-1 text kept as `factory.json.schema-1.bak`. |
+| `fffactory upgrade` | Use a newer release to review and apply a release-pin change. A schema-1 factory.json is migrated to schema version 2 in the same review, its dispatching host becoming the foreman, every host given one dispatch slot per lane, and its schema-1 text kept as `factory.json.schema-1.bak`. |
 | `fffactory teardown` | Remove the whole factory: once you have reviewed what it removes and keeps and typed the factory ID (or passed `--confirm ID`), it stops dispatch, destroys every worker, the network and IAM, and deletes the factory's Tailscale devices, the secrets it owns and the state bucket. It refuses while an agent is working or needs input, or work is unpushed, and never breaks a held lock. factory.json, the log archive when enabled, and every credential source it only refers to are kept: revoke those sources yourself. Rerunning it finishes a teardown that stopped part way. Admin-tier; needs the Tailscale admin client. |
 
 Operate with the release factory.json pins; change that pin only through

@@ -178,6 +178,57 @@ it. Exit 2 means a
 genuine adoption/readiness pending state; malformed input or reconciliation
 failure exits 1. See [dispatch](dispatch.md).
 
+#### The dispatch projection document
+
+`reconcile` reads, and persists at `/var/lib/fffactory/dispatch.json` for the
+dispatcher, the dispatch projection (`DispatchProjection`,
+`src/domain/dispatch-projection.ts`), as `tests/host/fixtures/dispatch-active.json`
+shows for the foreman's host:
+
+```json
+{
+  "protocol_version": 1,
+  "hostname": "fff-aaaa1111-builder-1",
+  "requested": true,
+  "active": true,
+  "blockers": [],
+  "schedule": {
+    "cron": "*/17 * * * *",
+    "timezone": "America/Chicago",
+    "provider": "codex",
+    "model": "configured-model",
+    "mode": "default",
+    "cwd": "/home/factory"
+  },
+  "lanes": {
+    "epic": 2,
+    "issue": 1
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `hostname` | The worker it is for; any other worker refuses it. |
+| `requested` | factory.json requests dispatch here: true on the [foreman](foreman.md#placement)'s host alone, while its dispatch is enabled. |
+| `active` | Every [dispatch gate](dispatch.md#gate-matrix) passed; only when requested. |
+| `blockers` | The gates keeping requested dispatch inactive; at least one when requested and inactive, none otherwise. |
+| `schedule` | The trigger's schedule (`cron`, `timezone`, `provider`, `model`, `mode`, `cwd`, every one a non-empty string, `cwd` absolute) when requested; `null` otherwise. |
+| `lanes` | The host's slots per lane, its `hosts[].lanes` ([instance configuration](instance-configuration.md#document-schema-version-2)): exactly `epic` and `issue`, each an integer 0 to 16, when requested; `null` otherwise ([dispatch §Capacity](dispatch.md#capacity)). |
+
+The keys come in that order, `epic` before `issue`, two-space indented with a
+final newline, and the parser takes only that canonical text: a missing,
+malformed or out-of-range field, `schedule` or `lanes` present without a
+request or `null` with one, or any other spelling of the same document is
+refused, and `reconcile` persists nothing and asks the trigger nothing (`invalid
+dispatch projection`). Adding `lanes` keeps protocol version 1: the CLI and the
+worker ship together, and apply's dispatch stage runs after the workers stage
+installed the release. A projection an earlier release persisted, without
+`lanes`, fails the dispatcher's tick, launching nothing, until the dispatch
+stage persists the new one ([dispatch §Activation](dispatch.md#activation)).
+The not-requested projection, `tests/host/fixtures/dispatch-not-requested.json`,
+is shown in [dispatch §Stopping dispatch](dispatch.md#stopping-dispatch).
+
 #### The dispatch inspection document
 
 `reconcile` and `inspect` answer, and `reconcile` persists, the dispatch
@@ -1332,6 +1383,11 @@ and stub STS and S3 ([collector §Credentials and publishing](collector.md#crede
 `tests/host/fixtures/dispatch-not-requested.json`, the projection that stops
 dispatch ([dispatch §Stopping dispatch](dispatch.md#stopping-dispatch)): the
 CLI side builds it byte for byte, and the worker side parses it without loss.
+So is `tests/host/fixtures/dispatch-active.json`, the foreman's host's requested
+projection with its lanes ([The dispatch projection
+document](#the-dispatch-projection-document)); the worker's `dispatch reconcile`
+persists it in place of one differing only in its lanes
+(`tests/host/dispatch.test.ts`).
 So is `tests/host/fixtures/projection-log-archive.json`, the host projection of
 a factory with the log archive: the CLI side projects it byte for byte, and the
 worker side parses it without loss and `host inspect` reports its control-plane

@@ -85,7 +85,7 @@ describe("the FFFlow/GitHub workflow-queue adapter", () => {
   });
 
   test("streams the authoritative projection and trusts active only when observed", async () => {
-    const desired = dispatchProjection(HOSTNAME, SETTINGS, true, []);
+    const desired = dispatchProjection(HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, true, []);
     const observed = {
       protocol_version: 1 as const,
       state: "active" as const,
@@ -106,7 +106,7 @@ describe("the FFFlow/GitHub workflow-queue adapter", () => {
   });
 
   test("a reconciliation command failure is failed, not pending", async () => {
-    const desired = dispatchProjection(HOSTNAME, SETTINGS, true, []);
+    const desired = dispatchProjection(HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, true, []);
     const failed = {
       protocol_version: 1 as const,
       state: "failed" as const,

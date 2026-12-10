@@ -161,8 +161,9 @@ for a human to type a command. It is deliberately small:
   issues. Cleanup after merge is a separate reviewed policy, matching the
   repository synchronization precedent.
 
-The cap is one unit of work per lane on each host: an `epic` lane and an
-`issue` lane, one slot each
+The cap is per lane on each host: an `epic` lane and an `issue` lane, each
+with the slots the foreman's host's `hosts[].lanes` declares in factory.json,
+0 keeping it off that kind of work
 ([dispatch §Capacity](docs/specs/dispatch.md#capacity)). The dispatcher
 depends on the trigger, the execution backend's worktree isolation and the
 FFFlow plugin, all pinned in the release (Paseo in

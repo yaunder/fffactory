@@ -11,9 +11,10 @@ const TAILSCALE = example.tailscale.auth_key_secret;
 const paseo = (key: string) =>
   `arn:aws:secretsmanager:us-east-1:123456789012:secret:example/${key}/paseo-AbCdEf`;
 
-/** A host with its machine declaration and Paseo password, as completeness requires. */
+/** A host with its machine declaration, lanes and Paseo password, as completeness requires. */
 function host(key: string, instance_type = "m7i.xlarge", root_volume_gib = 200) {
-  return { key, instance_type, root_volume_gib, paseo_password_secret: paseo(key) };
+  const lanes = { epic: 1, issue: 1 };
+  return { key, instance_type, root_volume_gib, lanes, paseo_password_secret: paseo(key) };
 }
 
 function instance(document: unknown = example): FactoryInstance {
@@ -171,12 +172,13 @@ describe("factory.json projected into the factory root module's variables", () =
     });
   });
 
-  test("a host without its machine declaration or Paseo password is refused by field path", () => {
+  test("a host without its machine declaration, lanes or Paseo password is refused by field path", () => {
     expect(projectFactoryVariables(withHosts([{ key: "a" }]), [])).toEqual({
       ok: false,
       issues: [
         { path: "hosts[0].instance_type", message: "is required to plan" },
         { path: "hosts[0].root_volume_gib", message: "is required to plan" },
+        { path: "hosts[0].lanes", message: "is required to plan" },
         { path: "hosts[0].paseo_password_secret", message: "is required to plan" },
       ],
     });

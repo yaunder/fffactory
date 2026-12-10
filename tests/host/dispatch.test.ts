@@ -51,7 +51,9 @@ const SETTINGS = {
   mode: "default",
   cwd: "/home/factory",
 } as const;
-const PROJECTION = dispatchProjectionJson(dispatchProjection(WORKER_HOSTNAME, SETTINGS, true, []));
+const PROJECTION = dispatchProjectionJson(
+  dispatchProjection(WORKER_HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, true, []),
+);
 /** Each command of the trigger's within the schedule's timeout. */
 const TIMEOUT_MS = 15 * 60_000;
 
@@ -97,7 +99,7 @@ function endpoint(
 const NONE_PLACED = { backend: "paseo", changed: false, checkouts: [] } as const;
 
 const PENDING = dispatchProjectionJson(
-  dispatchProjection(WORKER_HOSTNAME, SETTINGS, false, ["ffflow_adoption"]),
+  dispatchProjection(WORKER_HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, false, ["ffflow_adoption"]),
 );
 const STOP = () => readFile(join(import.meta.dir, "fixtures/dispatch-not-requested.json"), "utf8");
 
@@ -477,10 +479,33 @@ describe("the worker dispatch endpoint", () => {
     await endpoint(quiet).reconcileDispatch();
     trigger.calls.length = 0;
     const changed = dispatchProjectionJson(
-      dispatchProjection(WORKER_HOSTNAME, { ...SETTINGS, cron: "*/5 * * * *" }, true, []),
+      dispatchProjection(
+        WORKER_HOSTNAME,
+        { ...SETTINGS, cron: "*/5 * * * *" },
+        { epic: 1, issue: 1 },
+        true,
+        [],
+      ),
     );
     expect((await endpoint(quiet, changed).reconcileDispatch()).state).toBe("active");
     expect(trigger.calls).toEqual([{ method: "reconcile", projection: parsed(changed) }]);
+  });
+
+  test("a lane-only change persists the new projection; the trigger, its schedule unchanged, matches", async () => {
+    await endpoint(quiet).reconcileDispatch();
+    const relaned = await readFile(join(import.meta.dir, "fixtures/dispatch-active.json"), "utf8");
+    expect(parsed(relaned)).toEqual({ ...ACTIVE, lanes: { epic: 2, issue: 1 } });
+    trigger.calls.length = 0;
+    expect((await endpoint(quiet, relaned).reconcileDispatch()).state).toBe("active");
+    expect(await readFile(join(root, DISPATCH_PROJECTION_PATH), "utf8")).toBe(relaned);
+    // The same schedule: the trigger keeps its identity, and the rerun finds it matching.
+    expect(await trigger.trigger.inspect()).toEqual({ state: "active", identity: "schedule-1" });
+    trigger.calls.length = 0;
+    expect(await endpoint(quiet, relaned).reconcileDispatch()).toMatchObject({
+      state: "active",
+      changed: false,
+    });
+    expect(trigger.calls).toEqual([{ method: "inspect" }]);
   });
 
   test.each([
@@ -755,7 +780,9 @@ describe("the worker dispatch endpoint", () => {
     [
       "another worker's projection",
       dispatchProjectionJson(
-        dispatchProjection("fff-aaaa1111-builder-2", SETTINGS, false, ["ffflow_adoption"]),
+        dispatchProjection("fff-aaaa1111-builder-2", SETTINGS, { epic: 1, issue: 1 }, false, [
+          "ffflow_adoption",
+        ]),
       ),
       ["ffflow_adoption"],
       "dispatch projection is for another worker",

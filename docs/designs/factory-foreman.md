@@ -112,7 +112,9 @@ fixed one of each (`LANES`,
 [dispatch §Capacity](../specs/dispatch.md#capacity)). The foreman counts each
 target's runs per lane from that target's backend, by today's busy rule, and
 launches on a target only into a free slot. Factory-wide caps are out of
-scope.
+scope. Per-host lane slots have shipped (`hosts[].lanes`,
+[dispatch §Capacity](../specs/dispatch.md#capacity)); the foreman counting
+across targets has not.
 
 ## The MCP surface
 

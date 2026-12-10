@@ -51,10 +51,16 @@ Dispatch is requested on the foreman's host alone, with `foreman.dispatch`, and
 only while `foreman.dispatch.enabled` is true. Every other host gets the
 not-requested projection, so apply's dispatch stage removes any schedule it had
 ([dispatch §Requested versus active](dispatch.md#requested-versus-active)).
-The plan's Dispatch row shows the foreman's host requested and each other
-host's schedule removed. The worker sees no difference: the foreman's host gets
-the projection a host requesting dispatch got before, and every other the one a
-host requesting none got. `status` judges each worker's observed dispatch
+The foreman's host dispatches with its own slots: its `hosts[].lanes`
+([instance configuration](instance-configuration.md#document-schema-version-2))
+travel in its dispatch projection beside the schedule, and every other host's
+projection carries none
+([dispatch §Activation](dispatch.md#activation)). The plan's Dispatch row
+shows the foreman's host requested, with its schedule and its lanes, and each
+other host's schedule removed; a change of its lanes alone plans a dispatch
+reconcile, no Paseo change. The worker sees no difference but the lanes: the
+foreman's host gets the projection a host requesting dispatch got before, with
+its lanes added, and every other the one a host requesting none got. `status` judges each worker's observed dispatch
 against the same rule, so a schedule still active on a host that is not the
 foreman's does not match factory.json until apply removes it
 ([status §Readiness](status.md#readiness)).
@@ -88,7 +94,8 @@ none for every other. The plan (`plannedDispatch`), apply's dispatch stage and
 | Concern | Layer | Where |
 | --- | --- | --- |
 | `Foreman`, its validation and completeness, the declared-host check and `dispatchSettingsOf` | domain (pure) | `src/domain/instance.ts`, `schemas/factory.schema.json` |
-| Each worker's planned dispatch from placement | domain (pure) | `src/domain/plan.ts` (`plannedDispatch`) |
+| Each worker's planned dispatch from placement, the foreman's host's lanes with it | domain (pure) | `src/domain/plan.ts` (`plannedDispatch`) |
+| The dispatch projection carrying them | domain (pure) | `src/domain/dispatch-projection.ts` (`dispatchProjection`) |
 | Apply's dispatch stage and `status` reading placement | application | `src/application/apply-factory.ts`, `src/application/status.ts` |
 | A schema-1 factory.json's foreman (`migrateToV2`) | domain (pure) | `src/domain/instance-migration.ts` |
 | The foreman removed with its host (`foremanGoesWith`, `withoutHost`) | domain (pure) | `src/domain/host-removal.ts` |
@@ -98,9 +105,10 @@ Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
 `hosts[].dispatch` unknown, completeness and `dispatchSettingsOf`),
 `tests/domain/instance-schema.test.ts` (the JSON Schema agrees, and
 `examples/factory.json` places its foreman), `tests/domain/plan.test.ts`
-(dispatch requested on the foreman's host alone),
+(dispatch requested on the foreman's host alone, with its lanes),
 `tests/application/apply-factory-pipeline.test.ts` (the foreman's host
-activated, another host's schedule removed), `tests/application/status.test.ts`
+activated with its lanes, another host's schedule removed with none; a lane
+change planning no Paseo change), `tests/application/status.test.ts`
 (a schedule left on another host does not match factory.json),
 `tests/domain/instance-migration.test.ts` (each row of the migration's rule and
 its refusal), `tests/application/upgrade.test.ts` (the plan made from the
@@ -116,4 +124,6 @@ Introduced by [#181](https://github.com/yaunder/fffactory/issues/181), the
 migration's placement by [#182](https://github.com/yaunder/fffactory/issues/182),
 terminate's removal of the foreman with its host by
 [#183](https://github.com/yaunder/fffactory/issues/183)
-([phase 2](../roadmap/factory-foreman/phases/phase-2.md)).
+([phase 2](../roadmap/factory-foreman/phases/phase-2.md)); its host's lanes in
+the projection by [#189](https://github.com/yaunder/fffactory/issues/189)
+([phase 3](../roadmap/factory-foreman/phases/phase-3.md)).

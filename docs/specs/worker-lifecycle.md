@@ -371,8 +371,9 @@ The removal, under the same lock and record:
    applying its removal`, factory.json unwritten.
 7. Write factory.json without the host (`InstanceStore.write`, atomic), only if
    it is still the text read; `factory.json no longer declares host KEY: PATH`.
-   Every other field and host is kept, and `foreman` too unless it is placed on
-   the host; the document is written as
+   The host's own fields, its `lanes` among them, go with its entry. Every other
+   field and host is kept, and `foreman` too unless it is placed on the host;
+   the document is written as
    `JSON.stringify` with two spaces, as `upgrade` writes it.
 8. Delete the worker's tailnet devices ([Tailnet device removal](#tailnet-device-removal)).
 
@@ -1262,11 +1263,12 @@ That the next plan creates a terminated worker afresh is
 create`).
 
 Terminate (remove): `tests/domain/host-removal.test.ts` (the host removed by
-own entries, the last host leaving a valid and complete empty factory, the
-foreman's host leaving a valid v2 document without `foreman`, the last host
-too, and another host's removal keeping it, the scoped removal rule: only the named
-delete passes, and extra creates, updates, other deletes, replaces, unknown
-actions and an unreadable plan fail closed; a plan that does not destroy the
+own entries, its lanes with it, the last host leaving a valid and complete
+empty factory, the foreman's host leaving a valid v2 document without
+`foreman`, the last host too, and another host's removal keeping it, the scoped
+removal rule: only the named delete passes, and extra creates, updates, other
+deletes, replaces, unknown actions and an unreadable plan fail closed; a plan
+that does not destroy the
 machine EC2 lists, or destroys one it does not; the policy update dropping
 exactly the removed Paseo password and any other policy change refused; the
 failures' words, `foreman` named with the host when factory.json is unwritten
