@@ -9,8 +9,9 @@ What ships so far is its placement: factory.json declares which host the
 foreman is on and the dispatch settings it runs there. A foreman co-located on
 a worker is today's dispatcher, so the foreman's host dispatches for itself,
 exactly as a worker whose host requested dispatch did under schema version 1
-([dispatch](dispatch.md)). No worker, host protocol or bootstrap change comes
-with it.
+([dispatch](dispatch.md)). Its host is also told which hosts the factory has
+([§What the foreman is told](#what-the-foreman-is-told)), an addition to its
+host projection; no bootstrap change comes with either.
 
 ## Placement
 
@@ -58,9 +59,12 @@ projection carries none
 ([dispatch §Activation](dispatch.md#activation)). The plan's Dispatch row
 shows the foreman's host requested, with its schedule and its lanes, and each
 other host's schedule removed; a change of its lanes alone plans a dispatch
-reconcile, no Paseo change. The worker sees no difference but the lanes: the
-foreman's host gets the projection a host requesting dispatch got before, with
-its lanes added, and every other the one a host requesting none got. `status` judges each worker's observed dispatch
+reconcile, no Paseo change; it also changes the foreman's host's host
+projection, whose targets carry every host's lanes
+([§What the foreman is told](#what-the-foreman-is-told)). The worker's dispatch
+sees no difference but the lanes: the foreman's host gets the dispatch
+projection a host requesting dispatch got before, with its lanes added, and
+every other the one a host requesting none got. `status` judges each worker's observed dispatch
 against the same rule, so a schedule still active on a host that is not the
 foreman's does not match factory.json until apply removes it
 ([status §Readiness](status.md#readiness)).
@@ -89,6 +93,48 @@ statement of this rule: the foreman's dispatch settings for the foreman's host,
 none for every other. The plan (`plannedDispatch`), apply's dispatch stage and
 `status` read a host's dispatch settings only through it.
 
+## What the foreman is told
+
+The foreman's host's [host projection](host-protocol.md#the-host-projection)
+carries a `foreman` object whose `targets` are every host factory.json
+declares, in `hosts[]`'s order, the foreman's own host among them:
+
+```json
+"foreman": {
+  "targets": [
+    {
+      "key": "builder-1",
+      "hostname": "fff-aaaa1111-builder-1",
+      "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
+      "lanes": { "epic": 1, "issue": 1 }
+    }
+  ]
+}
+```
+
+- `key` is the host's key and `hostname` its tailnet name, `<factory ID>-<key>`.
+- `paseo_password_secret` is the ARN `hosts[].paseo_password_secret` holds,
+  never the password: the projection carries no secret value.
+- `lanes` are the host's `hosts[].lanes`, its slots per lane.
+- A field the host does not declare is left out, never defaulted; completeness
+  requires both on every host before anything is planned.
+
+Every other host's projection has no `foreman`, and none has it while
+factory.json places no foreman. Everything comes from `hosts[]` and
+`foreman.host`: no factory.json field is added for it.
+
+`foreman` is not part of the projection's control-plane part
+(`controlPlaneProjection`), so adding or removing a host plans no Paseo change.
+It changes only the foreman's host's projection, every other host's staying
+byte for byte the same: the plan's workers stage installs it as that host's
+configuration, and `status` reports the host's configuration not current until
+apply has delivered it. The host protocol keeps its version: `foreman` is an
+added optional field. Nothing on the host reads it yet.
+
+`foremanTargetsOf(instance, factoryId)` in `src/domain/host-projection.ts` is
+the one statement of the target rule, and `projectHost` places its result on
+the foreman's host alone.
+
 ## Layer mapping
 
 | Concern | Layer | Where |
@@ -100,6 +146,7 @@ none for every other. The plan (`plannedDispatch`), apply's dispatch stage and
 | A schema-1 factory.json's foreman (`migrateToV2`) | domain (pure) | `src/domain/instance-migration.ts` |
 | The foreman removed with its host (`foremanGoesWith`, `withoutHost`) | domain (pure) | `src/domain/host-removal.ts` |
 | The removal plan's foreman line | cli | `src/cli/presentation/plan.ts` (`describeRemovalPlan`) |
+| The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host | domain (pure) | `src/domain/host-projection.ts` |
 
 Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
 `hosts[].dispatch` unknown, completeness and `dispatchSettingsOf`),
@@ -118,7 +165,18 @@ v2 document without `foreman`, the last host too; another host's removal keeping
 it), `tests/application/worker-lifecycle.test.ts` and `tests/cli/worker.test.ts`
 (terminate's removal plan saying the foreman goes, the document written without
 it, and `--keep` writing nothing), `tests/cli/presentation/plan.test.ts` (the
-removal plan's foreman line).
+removal plan's foreman line), `tests/domain/host-projection.test.ts` (the
+targets, every declared host in order with its hostname, ARN and lanes;
+`foreman` on the foreman's host's projection alone, none without a foreman;
+its canonical text read back exactly; a host added changing the foreman's
+host's projection alone and never its control-plane part; malformed targets
+refused), `tests/host/protocol-contract.test.ts` and
+`tests/host/fixtures/projection-foreman.json` (the CLI and the worker agree on
+it), `tests/application/plan-control-plane.test.ts` (a host added or removed
+planning no Paseo change), `tests/application/status.test.ts` (status digesting
+the foreman's host's projection with its targets) and
+`tests/application/apply-factory-pipeline.test.ts` (a lane change reaching the
+foreman's host's projection in its targets alone).
 
 Introduced by [#181](https://github.com/yaunder/fffactory/issues/181), the
 migration's placement by [#182](https://github.com/yaunder/fffactory/issues/182),
@@ -126,4 +184,6 @@ terminate's removal of the foreman with its host by
 [#183](https://github.com/yaunder/fffactory/issues/183)
 ([phase 2](../roadmap/factory-foreman/phases/phase-2.md)); its host's lanes in
 the projection by [#189](https://github.com/yaunder/fffactory/issues/189)
-([phase 3](../roadmap/factory-foreman/phases/phase-3.md)).
+([phase 3](../roadmap/factory-foreman/phases/phase-3.md)); what the foreman is
+told by [#195](https://github.com/yaunder/fffactory/issues/195)
+([phase 4](../roadmap/factory-foreman/phases/phase-4.md)).

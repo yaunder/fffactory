@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { activityJson } from "../../src/domain/control-plane";
 import { hostInspectionJson } from "../../src/domain/host-protocol";
 import { dispatchInspectionJson } from "../../src/domain/dispatch-projection";
-import type { SecretReference } from "../../src/domain/instance";
+import type { HostKey, SecretReference } from "../../src/domain/instance";
 import { repositoryInspectionJson } from "../../src/domain/repository-placement";
 import { isolatedAwsEnvironment } from "../support/aws-isolation";
 import { HOST_KEY, readyWorker } from "../support/fake-workers";
@@ -212,6 +212,8 @@ describe("fffactory status executable", () => {
   });
 
   test("a ready worker exits 0, reached as fffactory-admin with only the tailnet's host key", async () => {
+    const password =
+      "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/builder-1/paseo-password-AbCdEf" as SecretReference;
     const tools = await standIns("ready", {
       peerView: tailscaleStatus(true),
       answer: hostInspectionJson(
@@ -219,10 +221,21 @@ describe("fffactory status executable", () => {
           "example",
           "builder-1",
           "0.1.0",
-          "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/builder-1/paseo-password-AbCdEf" as SecretReference,
+          password,
           undefined,
           // The log archive `examples/factory.json` enables.
           { bucket: "example-logs-123456789012-us-east-1-an", region: "us-east-1" },
+          // The foreman `examples/factory.json` places on its one host.
+          {
+            targets: [
+              {
+                key: "builder-1" as HostKey,
+                hostname: "example-builder-1",
+                paseo_password_secret: password,
+                lanes: { epic: 1, issue: 1 },
+              },
+            ],
+          },
         ),
       ),
       repositoryAnswer: repositoryInspectionJson({

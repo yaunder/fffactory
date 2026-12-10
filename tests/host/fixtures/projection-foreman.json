@@ -1,0 +1,30 @@
+{
+  "protocol_version": 1,
+  "factory_id": "fff-aaaa1111",
+  "host_key": "builder-1",
+  "hostname": "fff-aaaa1111-builder-1",
+  "release": "0.3.0",
+  "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
+  "foreman": {
+    "targets": [
+      {
+        "key": "builder-1",
+        "hostname": "fff-aaaa1111-builder-1",
+        "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
+        "lanes": {
+          "epic": 1,
+          "issue": 1
+        }
+      },
+      {
+        "key": "builder-2",
+        "hostname": "fff-aaaa1111-builder-2",
+        "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-2-AbCdEf",
+        "lanes": {
+          "epic": 2,
+          "issue": 0
+        }
+      }
+    ]
+  }
+}

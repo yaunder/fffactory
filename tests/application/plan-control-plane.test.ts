@@ -11,6 +11,7 @@ import {
 import {
   type FactoryId,
   type FactoryInstance,
+  type HostKey,
   parseFactoryInstance,
   type Release,
   type SecretReference,
@@ -184,9 +185,25 @@ describe("control-plane planning", () => {
     const archived = projectHost(INSTANCE, TARGET.factoryId, TARGET.release, HOST);
     expect(archived.log_archive).toBeDefined();
     const disabled: FactoryInstance = { ...INSTANCE, log_archive: { enabled: false } };
-    const plain = projectHost(disabled, TARGET.factoryId, TARGET.release, HOST);
+    // A worker from before the archive held neither it nor the foreman's targets.
+    const { foreman: _, ...unplaced } = disabled;
+    const plain = projectHost(unplaced, TARGET.factoryId, TARGET.release, HOST);
     expect((await planKeeping(keeping(archived, true), disabled))[0]?.changes).toEqual([]);
     expect((await planKeeping(keeping(plain, false), INSTANCE))[0]?.changes).toEqual([]);
+  });
+
+  test("a host added to or removed from factory.json plans no Paseo change on the foreman's host", async () => {
+    // The example factory places its foreman on its one host.
+    const added: FactoryInstance = {
+      ...INSTANCE,
+      hosts: [...(INSTANCE.hosts ?? []), { ...HOST, key: "builder-2" as HostKey }],
+    };
+    const before = projectHost(INSTANCE, TARGET.factoryId, TARGET.release, HOST);
+    const after = projectHost(added, TARGET.factoryId, TARGET.release, HOST);
+    expect(before.foreman?.targets).toHaveLength(1);
+    expect(after.foreman?.targets).toHaveLength(2);
+    expect((await planKeeping(keeping(before, true), added))[0]?.changes).toEqual([]);
+    expect((await planKeeping(keeping(after, true), INSTANCE))[0]?.changes).toEqual([]);
   });
 
   test("still plans the Paseo settings when the control plane's own part changed", async () => {

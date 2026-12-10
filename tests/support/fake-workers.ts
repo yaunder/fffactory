@@ -17,6 +17,7 @@ import type { CredentialSelection } from "../../src/domain/aws-account";
 import {
   controlPlaneProjection,
   type HostCredentials,
+  type HostForeman,
   type HostLogArchive,
   hostProjection,
   hostProjectionJson,
@@ -225,6 +226,7 @@ export function projectionSha256(
   paseoPasswordSecret?: SecretReference,
   credentials?: HostCredentials,
   logArchive?: HostLogArchive,
+  foreman?: HostForeman,
 ): string {
   return sha256Text(
     hostProjectionJson(
@@ -235,6 +237,7 @@ export function projectionSha256(
         paseoPasswordSecret,
         credentials,
         logArchive,
+        foreman,
       ),
     ),
   );
@@ -251,6 +254,7 @@ export function readyWorker(
   paseoPasswordSecret?: SecretReference,
   credentials?: HostCredentials,
   logArchive?: HostLogArchive,
+  foreman?: HostForeman,
 ): HostInspection {
   const hostname = `${factoryId}-${key}`;
   const sha256 = projectionSha256(
@@ -260,6 +264,7 @@ export function readyWorker(
     paseoPasswordSecret,
     credentials,
     logArchive,
+    foreman,
   );
   return inspection(
     hostname,

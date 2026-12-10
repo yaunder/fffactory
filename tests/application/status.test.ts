@@ -218,19 +218,28 @@ describe("factory status", () => {
     const { deps } = world({
       sha256: (text) => {
         digested.push(text);
-        return text.includes('"builder-2"') ? "e".repeat(64) : CONFIGURATION_SHA256;
+        return text.includes('"host_key": "builder-2"') ? "e".repeat(64) : CONFIGURATION_SHA256;
       },
     });
     const outcome = await report(deps);
+    const passwordOf = (key: string) =>
+      `arn:aws:secretsmanager:us-east-1:123456789012:secret:example/${key}/paseo-password-AbCdEf`;
+    const target = (key: string) => ({
+      key,
+      hostname: `example-${key}`,
+      paseo_password_secret: passwordOf(key),
+      lanes: { epic: 1, issue: 1 },
+    });
     expect(JSON.parse(digested[0] ?? "")).toEqual({
       protocol_version: 1,
       factory_id: "example",
       host_key: "builder-1",
       hostname: "example-builder-1",
       release: "0.1.0",
-      paseo_password_secret:
-        "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/builder-1/paseo-password-AbCdEf",
+      paseo_password_secret: passwordOf("builder-1"),
       log_archive: { bucket: "example-logs-123456789012-us-east-1-an", region: "us-east-1" },
+      // builder-1 is the foreman's host: it is told every declared host.
+      foreman: { targets: [target("builder-1"), target("builder-2")] },
     });
     const { "builder-1": one, "builder-2": two } = byKey(outcome.report.workers);
     expect(one?.status).toBe("ready");

@@ -24,14 +24,16 @@ Paseo settings (`listen-address` and `password`: every host of a plannable
 factory.json declares its Paseo password reference,
 [§The daemon password](#the-daemon-password)). The digest planned against is that of the control-plane
 part of the projection the workers stage sends: all of it but its
-`credentials` and `log_archive` ([host protocol §The host projection](host-protocol.md#the-host-projection)).
+`credentials`, `log_archive` and `foreman` ([host protocol §The host projection](host-protocol.md#the-host-projection)).
 It is compared with the worker's `configuration.control_plane_sha256`, or, on a
 worker that reports none (one from before credential references, or one whose
-file carries neither credentials nor the log archive), the whole file's
+file carries none of credentials, the log archive or the foreman's targets), the whole file's
 `sha256`. So a successful apply leaves no mismatch to plan again, and adding,
 changing or removing a credential reference plans no Paseo change, on an
 upgraded worker or on one still on an earlier release; nor does turning the
-[log archive](instance-configuration.md#log-archive) on or off. An up-to-date worker is shown as `Paseo is unchanged`. Tested in
+[log archive](instance-configuration.md#log-archive) on or off, nor adding or
+removing a host, which changes the foreman's targets
+([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)). An up-to-date worker is shown as `Paseo is unchanged`. Tested in
 `tests/application/plan-control-plane.test.ts` and, across a real apply, the
 credential and log archive cases of `tests/application/apply-factory-pipeline.test.ts`
 ([#68](https://github.com/yaunder/fffactory/issues/68)).

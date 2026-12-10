@@ -3,7 +3,7 @@ import Ajv2020 from "ajv/dist/2020";
 import schema from "../../schemas/status-report.schema.json";
 import { ansiStyle } from "../../src/cli/presentation/style";
 import { run } from "../../src/cli/run";
-import type { SecretReference } from "../../src/domain/instance";
+import type { HostKey, SecretReference } from "../../src/domain/instance";
 import { harness } from "../support/cli-harness";
 import { fakeCallerIdentity } from "../support/doctor-fakes";
 import { agentsIn, fakeControlPlane } from "../support/fake-control-plane";
@@ -40,6 +40,23 @@ const BUILDER_2 = {
   lanes: { epic: 1, issue: 1 },
   paseo_password_secret: B2_PASEO_SECRET,
 };
+/** What builder-1, the foreman's host in `examples/factory.json`, is told: both hosts. */
+const B1_FOREMAN = {
+  targets: [
+    {
+      key: "builder-1" as HostKey,
+      hostname: B1,
+      paseo_password_secret: B1_PASEO_SECRET,
+      lanes: { epic: 1, issue: 1 },
+    },
+    {
+      key: "builder-2" as HostKey,
+      hostname: B2,
+      paseo_password_secret: B2_PASEO_SECRET,
+      lanes: { epic: 1, issue: 1 },
+    },
+  ],
+};
 const schemaAccepts = new Ajv2020({ allErrors: true, strict: true }).compile(schema);
 
 function store(overrides: Record<string, unknown> = {}) {
@@ -62,7 +79,15 @@ const RUNNING = fakeMachineInventory({
 function ready() {
   return fakeTransport({
     [B1]: statusAnswers(
-      readyWorker("example", "builder-1", "0.1.0", B1_PASEO_SECRET, undefined, EXAMPLE_ARCHIVE),
+      readyWorker(
+        "example",
+        "builder-1",
+        "0.1.0",
+        B1_PASEO_SECRET,
+        undefined,
+        EXAMPLE_ARCHIVE,
+        B1_FOREMAN,
+      ),
     ),
     [B2]: statusAnswers(
       readyWorker("example", "builder-2", "0.1.0", B2_PASEO_SECRET, undefined, EXAMPLE_ARCHIVE),
@@ -391,6 +416,7 @@ describe("fffactory status, enrollment pending (readiness §Enrollment)", () => 
       B1_PASEO_SECRET,
       undefined,
       EXAMPLE_ARCHIVE,
+      B1_FOREMAN,
     );
     const installation = pending.installation.state === "succeeded" ? pending.installation : null;
     return harness(
@@ -472,6 +498,7 @@ describe("fffactory status, a delivered credential not accepted (readiness §Enr
       B1_PASEO_SECRET,
       credentials,
       EXAMPLE_ARCHIVE,
+      B1_FOREMAN,
     );
     const installation = pending.installation.state === "succeeded" ? pending.installation : null;
     return harness(

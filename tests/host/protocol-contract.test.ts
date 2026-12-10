@@ -1,8 +1,8 @@
 /**
  * The host protocol's contract: one set of fixtures, produced by the worker side and read by
  * the CLI side (but `work-before-archive.json` and `dispatch-before-registration.json`, older
- * workers', read only), and two, `dispatch-not-requested.json` and `projection-log-archive.json`,
- * produced by the CLI side and read by the worker side. A change that breaks either side against the fixtures breaks the protocol.
+ * workers', read only), and three, `dispatch-not-requested.json`, `projection-log-archive.json` and
+ * `projection-foreman.json`, produced by the CLI side and read by the worker side. A change that breaks either side against the fixtures breaks the protocol.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -24,6 +24,7 @@ import {
   parseDispatchProjection,
 } from "../../src/domain/dispatch-projection";
 import {
+  controlPlaneProjection,
   hostProjectionJson,
   parseHostProjection,
   projectHosts,
@@ -42,6 +43,7 @@ import type {
   HostKey,
   Release,
   Repository,
+  SecretReference,
 } from "../../src/domain/instance";
 import { enrollmentReport, parseVerification, verificationJson } from "../../src/domain/readiness";
 import {
@@ -696,6 +698,61 @@ describe("the host projection with the log archive, both sides (host protocol §
       state: "present",
       sha256: sha256Text(text),
       control_plane_sha256: HOST_CONFIGURATION_SHA256,
+    });
+  });
+});
+
+describe("the foreman's host's projection with its targets, both sides (host protocol §The host projection)", () => {
+  // The CLI projects this for builder-1, the foreman's host, of fff-aaaa1111 on 0.3.0, which
+  // also declares builder-2; `host apply` keeps it, and `host inspect` reports it.
+  const password = (key: string) =>
+    `arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-${key}-AbCdEf` as SecretReference;
+  const placed: FactoryInstance = {
+    schema_version: 2,
+    factory_id: "fff-aaaa1111" as FactoryId,
+    hosts: [
+      {
+        key: "builder-1" as HostKey,
+        lanes: { epic: 1, issue: 1 },
+        paseo_password_secret: password("builder-1"),
+      },
+      {
+        key: "builder-2" as HostKey,
+        lanes: { epic: 2, issue: 0 },
+        paseo_password_secret: password("builder-2"),
+      },
+    ],
+    foreman: { host: "builder-1" as HostKey },
+  };
+
+  test("the CLI produces projection-foreman.json byte for byte", async () => {
+    const [projection, other] = projectHosts(
+      placed,
+      "fff-aaaa1111" as FactoryId,
+      "0.3.0" as Release,
+    );
+    expect(projection && hostProjectionJson(projection)).toBe(
+      await fixture("projection-foreman.json"),
+    );
+    expect(other !== undefined && "foreman" in other).toBe(false);
+  });
+
+  test("the worker reads it back without loss, and reports its control-plane part apart", async () => {
+    const text = await fixture("projection-foreman.json");
+    const parsed = parseHostProjection(text);
+    if (!parsed.ok) throw new Error(`rejected: ${parsed.kind}`);
+    expect(hostProjectionJson(parsed.document)).toBe(text);
+    expect(parsed.document.foreman?.targets.map(({ key }) => key)).toEqual([
+      "builder-1" as HostKey,
+      "builder-2" as HostKey,
+    ]);
+    await mkdir(join(root, "var/lib/fffactory"), { recursive: true });
+    await writeFile(join(root, WORKER_PATHS.configuration), text);
+    const { configuration } = await workerInspector(system(root)).inspect();
+    expect(configuration).toEqual({
+      state: "present",
+      sha256: sha256Text(text),
+      control_plane_sha256: sha256Text(hostProjectionJson(controlPlaneProjection(parsed.document))),
     });
   });
 });

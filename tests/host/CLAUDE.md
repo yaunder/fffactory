@@ -16,7 +16,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   same way, and `dispatch.test.ts` reconciles it in place of one differing only in its lanes.
   `projection-log-archive.json`, a host projection carrying the log archive, goes the same way:
   the CLI side projects it byte for byte, the worker side parses it unchanged, and `host
-  inspect` reports its control-plane part's digest apart.
+  inspect` reports its control-plane part's digest apart. `projection-foreman.json`, the
+  foreman's host's projection with its targets, goes the same way.
   `dispatch-registered.json` is a reconcile's inspection with its repository registration:
   `dispatch reconcile` produces it from a scripted schedule and Paseo, and the CLI reads it,
   also through the `WorkflowQueue`; `dispatch-before-registration.json`, an older worker's

@@ -314,7 +314,7 @@ indented by two spaces, on standard output. Without `--json` it refuses (exit
 | --- | --- | --- |
 | `/opt/fffactory/current` | `host apply` | A symbolic link `releases/<version>`. Absent: no release. |
 | `/opt/fffactory/releases/<version>/.fffactory-assets.json` | the activator ([worker bootstrap §Activator](worker-bootstrap.md#activator)) | The marker `{"release", "sha256"}`; it must record `<version>` and a SHA-256. |
-| `/var/lib/fffactory/host.json` | `host apply` | The host's configuration; its SHA-256 is reported, and, when it is a host projection carrying `credentials`, that of its control-plane part apart ([§The host projection](#the-host-projection)). |
+| `/var/lib/fffactory/host.json` | `host apply` | The host's configuration; its SHA-256 is reported, and, when it is a host projection carrying `credentials`, `log_archive` or `foreman`, that of its control-plane part apart ([§The host projection](#the-host-projection)). |
 | `/var/lib/fffactory/last-apply.json` | `host apply` | The last install's record ([apply](#apply)), summarized as `installation`. |
 | `/var/lib/fffactory/bootstrap-complete` | bootstrap | Present: bootstrap finished. |
 | `/etc/os-release` | the base image | `ID` and `VERSION_ID`, quoted or not. |
@@ -356,7 +356,7 @@ name (`uname -m`). A value that is not a short token of letters, digits, `.`,
 | Field | Values |
 | --- | --- |
 | `release` | `{"state": "none"}`: no `current` link, the explicit empty state. `{"state": "active", "version", "sha256"}`: the link names a release whose marker records it. `{"state": "broken"}`: anything else (not a link, another target, a missing or mismatched marker). |
-| `configuration` | `{"state": "none"}`: no file. `{"state": "present", "sha256"}`, and `control_plane_sha256` after it when the file is a host projection carrying `credentials` or `log_archive`: the SHA-256 of its control-plane part, the projection without them. Absent, the whole file is that part, as on a worker from before credential references. `{"state": "unreadable"}`: it exists but cannot be read. |
+| `configuration` | `{"state": "none"}`: no file. `{"state": "present", "sha256"}`, and `control_plane_sha256` after it when the file is a host projection carrying `credentials`, `log_archive` or `foreman`: the SHA-256 of its control-plane part, the projection without them. Absent, the whole file is that part, as on a worker from before credential references. `{"state": "unreadable"}`: it exists but cannot be read. |
 | `installation` | `{"state": "none"}`: no record. `{"state": "unreadable"}`: a record that cannot be read as one. Otherwise the record's `state` (`running`, `succeeded` or `failed`), `release`, `configuration_sha256`, `failed_step` (the first failed step's name, or null), `started_at`, `finished_at`, `verification` (the verify document, or null) and `failure` (the record's, below; absent reads as null). A worker that reports no `installation` field, from before E2's worker install stage, reads as `none`. |
 | `services[].state` | What `systemctl is-active` prints: `active`, `reloading`, `refreshing`, `inactive`, `failed`, `activating`, `deactivating`, `maintenance`; else `unknown`, as when it cannot run. |
 | `evidence.os` | `null` when os-release is unreadable or lacks either value. |
@@ -422,6 +422,22 @@ on standard input and kept as `/var/lib/fffactory/host.json`:
   "log_archive": {
     "bucket": "fff-aaaa1111-logs-123456789012-eu-west-2-an",
     "region": "eu-west-2"
+  },
+  "foreman": {
+    "targets": [
+      {
+        "key": "builder-1",
+        "hostname": "fff-aaaa1111-builder-1",
+        "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
+        "lanes": { "epic": 1, "issue": 1 }
+      },
+      {
+        "key": "builder-2",
+        "hostname": "fff-aaaa1111-builder-2",
+        "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-2-AbCdEf",
+        "lanes": { "epic": 2, "issue": 0 }
+      }
+    ]
   }
 }
 ```
@@ -448,6 +464,18 @@ is an addition, so the protocol version is kept. On the worker, the
 ([credential delivery §Managed settings](credential-delivery.md#managed-settings)),
 and the `collector` step, to install the collector
 ([§The collector step](#the-collector-step)).
+`foreman` is present exactly on the projection of the host `foreman.host`
+places the foreman on, and on no other host's, nor on any while factory.json
+places no foreman ([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)).
+Its `targets` are every host `hosts[]` declares, in its order, the foreman's
+own host among them (`foremanTargetsOf`): `key`, `hostname`
+(`<factory ID>-<key>`, its tailnet name), `paseo_password_secret` (that
+host's ARN, never the password) and `lanes` (`epic`, `issue`), each target's
+fields in this order, a field the host does not declare left out, never
+defaulted. The worker reads each target's key, ARN and lanes in the formats
+factory.json's validation gives them, and refuses a `hostname` that is not
+the projection's factory ID and the target's key. It is an addition, so the
+protocol version is kept. Nothing on the worker reads it yet.
 The projection holds no secret material, and never appears in an argument, a
 plan or a log.
 `release` is the release factory.json pins, which the CLI/pin match guard makes
@@ -464,15 +492,17 @@ newline. `host apply` refuses any other text, so the file it keeps has exactly
 the SHA-256 the CLI computes for it.
 
 Its *control-plane part* (`controlPlaneProjection`) is the projection without
-`credentials` and `log_archive`: what a projection was before credential
-references, and all the control plane installs from. The control-plane plan
-digests only that part
+`credentials`, `log_archive` and `foreman`: what a projection was before
+credential references, and all the control plane installs from. The
+control-plane plan digests only that part
 ([control plane §Planned state](control-plane.md#planned-state)), and `host
 inspect` reports its digest apart from the file's, so adding, changing or
-removing a credential reference, or turning the log archive on or off, plans
-no Paseo change. `status` still compares the whole file's digest: a changed
-reference, or the archive turned on or off, is a configuration apply has not
-delivered yet, which the workers stage installs.
+removing a credential reference, turning the log archive on or off, or adding,
+removing or changing a host the foreman reads, plans no Paseo change. `status`
+still compares the whole file's digest: a changed reference, the archive
+turned on or off, or a host added or removed (which changes the foreman's
+host's projection alone, every other host's staying byte for byte the same) is
+a configuration apply has not delivered yet, which the workers stage installs.
 
 There is one projection per host, built from factory.json's host as it
 stands, and its delivered references from the instance's `credentials`: the workers stage sends the ones `projectHosts` builds from the
@@ -1392,6 +1422,14 @@ So is `tests/host/fixtures/projection-log-archive.json`, the host projection of
 a factory with the log archive: the CLI side projects it byte for byte, and the
 worker side parses it without loss and `host inspect` reports its control-plane
 part's digest apart, that of the projection without the archive.
+So is `tests/host/fixtures/projection-foreman.json`, the foreman's host's
+projection with its targets, the same way, its control-plane part that of the
+projection without them; `tests/domain/host-projection.test.ts` holds the rest
+of `foreman`'s rule (the foreman's host alone, none without a foreman, every
+declared host as a target, a host added changing the foreman's host's
+projection alone and never its control-plane part, each malformed target
+refused), and `tests/application/plan-control-plane.test.ts` a host added or
+removed planning no Paseo change.
 `tests/host/fixtures/dispatch-registered.json`, a reconcile's inspection with
 its repository registration, goes the first way: the worker's `dispatch
 reconcile` produces it byte for byte from a scripted schedule and Paseo, and the
@@ -1477,4 +1515,5 @@ credential references and the control-plane part's digest by
 [#100](https://github.com/yaunder/fffactory/issues/100); `host dispatch run` by
 [#142](https://github.com/yaunder/fffactory/issues/142); the projection's
 `log_archive` by [#118](https://github.com/yaunder/fffactory/issues/118); `host
-collect` by [#121](https://github.com/yaunder/fffactory/issues/121).
+collect` by [#121](https://github.com/yaunder/fffactory/issues/121); the
+projection's `foreman` by [#195](https://github.com/yaunder/fffactory/issues/195).
