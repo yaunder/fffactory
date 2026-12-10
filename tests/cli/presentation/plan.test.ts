@@ -106,6 +106,7 @@ function staged(workers: readonly PlannedWorker[], fields: Partial<FactoryPlanRe
       ...worker,
       requested: false,
       schedule: null,
+      lanes: null,
       registers: 0,
     })),
     ...fields,
@@ -237,7 +238,7 @@ describe("the plan section (plan-apply §Plan)", () => {
     ]);
   });
 
-  test("an unchanged control plane and a requested dispatch schedule are shown as planned", () => {
+  test("an unchanged control plane and a requested dispatch schedule with its lanes are shown as planned", () => {
     const shown = staged([BUILDER_1], {
       controlPlane: [{ ...BUILDER_1, observation: "{}", changes: [] }],
       dispatch: [
@@ -253,6 +254,7 @@ describe("the plan section (plan-apply §Plan)", () => {
             mode: "workspace-write",
             cwd: "/home/factory",
           },
+          lanes: { epic: 2, issue: 0 },
         },
       ],
     });
@@ -263,7 +265,7 @@ describe("the plan section (plan-apply §Plan)", () => {
     ]);
     expect(lines.slice(-3, -1)).toEqual([
       "  Dispatch         after every readiness gate",
-      "    ~ builder-1   install the dispatcher and skill, then reconcile */15 * * * * UTC with codex/configured-model, mode workspace-write, cwd /home/factory",
+      "    ~ builder-1   install the dispatcher and skill, then reconcile */15 * * * * UTC with codex/configured-model, mode workspace-write, cwd /home/factory, lanes epic 2 and issue 0",
     ]);
   });
 
@@ -281,7 +283,7 @@ describe("the plan section (plan-apply §Plan)", () => {
     "a worker placing %d repositories has the Dispatch row name their registration",
     (registers, row) => {
       const shown = staged([BUILDER_1], {
-        dispatch: [{ ...BUILDER_1, requested: false, schedule: null, registers }],
+        dispatch: [{ ...BUILDER_1, requested: false, schedule: null, lanes: null, registers }],
       });
       expect(plain(planSection(shown, {})).at(-2)).toBe(`    ~ builder-1   ${row}`);
     },
@@ -405,10 +407,11 @@ describe("data in the plan is shown verbatim (cli output §Layout blocks)", () =
           mode: "workspace-write",
           cwd: ODD,
         },
+        lanes: { epic: 1, issue: 1 },
       },
     ],
   });
-  const DISPATCH = `install the dispatcher and skill, then reconcile */15 * * * * UTC with codex/a\`model, mode workspace-write, cwd ${ODD}`;
+  const DISPATCH = `install the dispatcher and skill, then reconcile */15 * * * * UTC with codex/a\`model, mode workspace-write, cwd ${ODD}, lanes epic 1 and issue 1`;
 
   test("the factory name and dispatch values keep their backticks, plain and in color", () => {
     const lines = plain(planSection(odd, {}));

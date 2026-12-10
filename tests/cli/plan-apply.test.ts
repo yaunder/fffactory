@@ -322,7 +322,7 @@ describe("fffactory plan (plan-apply §Plan)", () => {
       "  Repositories     one worker at a time",
       "    ~ builder-1   reconcile 1 placed repository as factory; preserve and report unmanaged checkouts",
       "  Dispatch         after every readiness gate",
-      "    ~ builder-1   register 1 placed repository as a Paseo project; install the dispatcher and skill, then reconcile */15 * * * * UTC with claude/configured-model, mode default, cwd /home/factory",
+      "    ~ builder-1   register 1 placed repository as a Paseo project; install the dispatcher and skill, then reconcile */15 * * * * UTC with claude/configured-model, mode default, cwd /home/factory, lanes epic 1 and issue 1",
       "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule",
     ]);
   });

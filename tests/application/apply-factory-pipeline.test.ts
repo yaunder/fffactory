@@ -583,8 +583,9 @@ describe("apply's full pipeline (dispatch §Requested versus active, §End-to-en
     const instance: FactoryInstance = {
       ...base,
       hosts: [
+        // builder-1's own lanes reach no projection: dispatch is not requested there.
         ...(declaring("builder-1").hosts ?? []),
-        ...(base.hosts ?? []).map((host) => ({ ...host })),
+        ...(base.hosts ?? []).map((host) => ({ ...host, lanes: { epic: 2, issue: 0 } })),
       ],
     };
     const { now: _now, ...request } = planRequest();
@@ -608,9 +609,11 @@ describe("apply's full pipeline (dispatch §Requested versus active, §End-to-en
       ["builder-1", "not_requested"],
       ["builder-2", "active"],
     ]);
-    expect(projections.map((p) => [p.hostname, p.requested, p.active, p.schedule?.cwd])).toEqual([
-      [B1, false, false, undefined],
-      [B2, true, true, "/home/factory"],
+    expect(
+      projections.map((p) => [p.hostname, p.requested, p.active, p.schedule?.cwd, p.lanes]),
+    ).toEqual([
+      [B1, false, false, undefined, null],
+      [B2, true, true, "/home/factory", { epic: 2, issue: 0 }],
     ]);
   });
 
@@ -714,6 +717,62 @@ describe("apply's full pipeline (dispatch §Requested versus active, §End-to-en
     if (result.kind !== "applied") throw new Error("expected applied");
     expect(result.dispatch?.[0]?.kind).toBe("not_requested");
     expect(result.verification?.ready).toBe(true);
+  });
+});
+
+describe("a lane change on the foreman's host (dispatch §Capacity, foreman §Placement)", () => {
+  test("changing only lanes plans no Paseo change and keeps the host projection; apply reconciles dispatch with them", async () => {
+    const { controlPlane } = fakeControlPlane("healthy", agentsIn());
+    const { queue } = fakeQueue({ changed: true });
+    const projections: DispatchProjection[] = [];
+    const recording: WorkflowQueue = {
+      ...queue,
+      reconcileDispatch: async (worker, projection) => {
+        projections.push(projection);
+        return queue.reconcileDispatch(worker, projection);
+      },
+    };
+    const instance = requestingDispatch();
+    const relaned: FactoryInstance = {
+      ...instance,
+      hosts: (instance.hosts ?? []).map((host) => ({ ...host, lanes: { epic: 2, issue: 1 } })),
+    };
+    const fleet = enrolledFleet();
+    const { deps, request, world } = pipeline(
+      instance,
+      { controlPlane, workflowQueue: recording },
+      fleet,
+    );
+    const first = await applyFactory(deps, request);
+    if (first.kind !== "applied") throw new Error(`expected applied, got ${first.kind}`);
+
+    // 1. The plan of the new lanes: infrastructure and Paseo unchanged, and the review's dispatch
+    // carries them.
+    const planned = await planFactory(
+      world.deps,
+      planRequest({
+        instance: relaned,
+        now: new Date(NOW.getTime() + 2000),
+        randomBytes: (count) => new Uint8Array(count).fill(4),
+      }),
+    );
+    if (planned.kind !== "planned") throw new Error(`expected planned, got ${planned.kind}`);
+    expect(planned.saved.changes).toEqual([]);
+    expect(planned.saved.control_plane).toMatchObject([{ key: "builder-1", changes: [] }]);
+    expect(planned.review.dispatch).toMatchObject([
+      { key: "builder-1", requested: true, lanes: { epic: 2, issue: 1 } },
+    ]);
+
+    // 2. Applied, the host projection the workers stage sends is the one already held; only the
+    // dispatch projection changes, in its lanes alone.
+    const second = await applyFactory(deps, { ...request, instance: relaned });
+    if (second.kind !== "applied") throw new Error(`expected applied, got ${second.kind}`);
+    expect(second.dispatch?.map((d) => d.kind)).toEqual(["active"]);
+    const [held, resent] = fleet.worker.projections;
+    expect(resent).toBe(held as string);
+    const [before, after] = projections;
+    expect(before?.lanes).toEqual({ epic: 1, issue: 1 });
+    expect(after).toEqual({ ...before, lanes: { epic: 2, issue: 1 } } as DispatchProjection);
   });
 });
 

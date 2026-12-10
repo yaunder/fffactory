@@ -25,3 +25,7 @@ dist/
 
 # Machine-local Paseo workspace settings
 paseo.json
+
+# Python bytecode left by the dispatch step's tests
+__pycache__/
+*.pyc

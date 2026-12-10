@@ -22,10 +22,11 @@ const SETTINGS = {
   mode: "default",
   cwd: "/home/factory",
 } as const;
+const LANES = { epic: 2, issue: 0 } as const;
 
 describe("the versioned dispatch host protocol", () => {
   test("round-trips the complete authoritative schedule as canonical JSON", () => {
-    const projection = dispatchProjection(HOSTNAME, SETTINGS, true, []);
+    const projection = dispatchProjection(HOSTNAME, SETTINGS, LANES, true, []);
     expect(parseDispatchProjection(dispatchProjectionJson(projection))).toEqual({
       ok: true,
       projection,
@@ -41,12 +42,13 @@ describe("the versioned dispatch host protocol", () => {
   });
 
   test("represents disabled dispatch only as an unblocked absent schedule", () => {
-    const projection = dispatchProjection(HOSTNAME, undefined, false, []);
+    const projection = dispatchProjection(HOSTNAME, undefined, LANES, false, []);
     expect(projection).toMatchObject({
       requested: false,
       active: false,
       blockers: [],
       schedule: null,
+      lanes: null,
     });
     expect(parseDispatchProjection(dispatchProjectionJson(projection)).ok).toBe(true);
   });
@@ -60,6 +62,7 @@ describe("the versioned dispatch host protocol", () => {
       active: false,
       blockers: [],
       schedule: null,
+      lanes: null,
     });
     expect(parseDispatchProjection(dispatchProjectionJson(projection))).toEqual({
       ok: true,
@@ -68,19 +71,21 @@ describe("the versioned dispatch host protocol", () => {
     // The very document apply sends a host factory.json requests no dispatch on, so a host
     // already reconciled that way finds it unchanged.
     expect(dispatchProjectionJson(projection)).toBe(
-      dispatchProjectionJson(dispatchProjection(HOSTNAME, undefined, false, [])),
+      dispatchProjectionJson(dispatchProjection(HOSTNAME, undefined, LANES, false, [])),
     );
   });
 
   test("refuses incomplete, contradictory, and noncanonical desired state", () => {
     expect(() =>
-      dispatchProjection(HOSTNAME, { enabled: true, cron: "* * * * *" }, false, ["worker_release"]),
+      dispatchProjection(HOSTNAME, { enabled: true, cron: "* * * * *" }, LANES, false, [
+        "worker_release",
+      ]),
     ).toThrow("incomplete");
-    expect(() => dispatchProjection(HOSTNAME, SETTINGS, true, ["worker_release"])).toThrow(
+    expect(() => dispatchProjection(HOSTNAME, SETTINGS, LANES, true, ["worker_release"])).toThrow(
       "unblocked",
     );
 
-    const pending = dispatchProjection(HOSTNAME, SETTINGS, false, ["worker_release"]);
+    const pending = dispatchProjection(HOSTNAME, SETTINGS, LANES, false, ["worker_release"]);
     const contradictory = { ...pending, blockers: [] };
     expect(parseDispatchProjection(dispatchProjectionJson(contradictory))).toEqual({
       ok: false,
@@ -124,6 +129,94 @@ describe("the versioned dispatch host protocol", () => {
         reason: "drift",
       }),
     ).toBe(1);
+  });
+});
+
+describe("the projection's lanes (host protocol §The dispatch projection, dispatch §Activation)", () => {
+  const active = dispatchProjection(HOSTNAME, SETTINGS, LANES, true, []);
+  const text = (document: Record<string, unknown>) => `${JSON.stringify(document, null, 2)}\n`;
+
+  test("a requested projection carries the host's lanes, after its schedule, epic then issue", () => {
+    expect(active.lanes).toEqual({ epic: 2, issue: 0 });
+    const json = dispatchProjectionJson(
+      dispatchProjection(HOSTNAME, SETTINGS, { issue: 0, epic: 2 }, true, []),
+    );
+    expect(Object.keys(JSON.parse(json))).toEqual([
+      "protocol_version",
+      "hostname",
+      "requested",
+      "active",
+      "blockers",
+      "schedule",
+      "lanes",
+    ]);
+    expect(Object.keys(JSON.parse(json).lanes)).toEqual(["epic", "issue"]);
+    expect(parseDispatchProjection(json)).toEqual({ ok: true, projection: active });
+  });
+
+  test("a projection not requested carries none, whatever lanes the host has", () => {
+    expect(dispatchProjection(HOSTNAME, undefined, LANES, false, []).lanes).toBeNull();
+    expect(
+      dispatchProjection(HOSTNAME, { ...SETTINGS, enabled: false }, LANES, false, []).lanes,
+    ).toBeNull();
+    expect(dispatchProjection(HOSTNAME, undefined, undefined, false, []).lanes).toBeNull();
+  });
+
+  test("requested dispatch without lanes is refused: completeness requires them, never a default", () => {
+    expect(() => dispatchProjection(HOSTNAME, SETTINGS, undefined, true, [])).toThrow(
+      "requested dispatch has no lanes",
+    );
+  });
+
+  test("the parser refuses a requested projection without lanes, as an earlier release persisted it", () => {
+    const { lanes: _lanes, ...earlier } = active;
+    expect(parseDispatchProjection(text(earlier))).toEqual({
+      ok: false,
+      reason: "the dispatch projection has invalid settings",
+    });
+    const { lanes: _none, ...stopped } = notRequestedDispatchProjection(HOSTNAME);
+    expect(parseDispatchProjection(text(stopped))).toEqual({
+      ok: false,
+      reason: "the dispatch projection has invalid settings",
+    });
+  });
+
+  test("the parser refuses lanes that disagree with the request", () => {
+    expect(parseDispatchProjection(text({ ...active, lanes: null }))).toEqual({
+      ok: false,
+      reason: "requested dispatch and its lanes disagree",
+    });
+    expect(
+      parseDispatchProjection(text({ ...notRequestedDispatchProjection(HOSTNAME), lanes: LANES })),
+    ).toEqual({ ok: false, reason: "requested dispatch and its lanes disagree" });
+  });
+
+  test.each([
+    ["epic above 16", { epic: 17, issue: 1 }],
+    ["issue below 0", { epic: 1, issue: -1 }],
+    ["a fraction", { epic: 1.5, issue: 1 }],
+    ["a string", { epic: "1", issue: 1 }],
+    ["a missing lane", { epic: 1 }],
+    ["another lane", { epic: 1, issue: 1, review: 1 }],
+    ["an array", [1, 1]],
+  ])("the parser refuses lanes with %s", (_name, lanes) => {
+    expect(parseDispatchProjection(text({ ...active, lanes }))).toEqual({
+      ok: false,
+      reason: "the dispatch projection has invalid settings",
+    });
+  });
+
+  test("the bounds are factory.json's: 0 and 16 are accepted", () => {
+    for (const lanes of [
+      { epic: 0, issue: 16 },
+      { epic: 16, issue: 0 },
+    ]) {
+      const projection = dispatchProjection(HOSTNAME, SETTINGS, lanes, true, []);
+      expect(parseDispatchProjection(dispatchProjectionJson(projection))).toEqual({
+        ok: true,
+        projection,
+      });
+    }
   });
 });
 

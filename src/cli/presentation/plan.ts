@@ -263,7 +263,12 @@ function registration(registers: number): string {
     : `register ${registers} placed repositories as Paseo projects; `;
 }
 
-function dispatchChange({ requested, schedule, registers }: ReviewedDispatch): Inline {
+/** The requested host's slots per lane, beside its schedule: validated integers, never data. */
+function lanesShown(lanes: ReviewedDispatch["lanes"]): string[] {
+  return lanes === null ? [] : [`, lanes epic ${lanes.epic} and issue ${lanes.issue}`];
+}
+
+function dispatchChange({ requested, schedule, lanes, registers }: ReviewedDispatch): Inline {
   const registering = registration(registers);
   if (!requested || schedule === null)
     return `${registering}remove the factory dispatch schedule if it exists`;
@@ -276,6 +281,7 @@ function dispatchChange({ requested, schedule, registers }: ReviewedDispatch): I
     verbatim(schedule.mode),
     ", cwd ",
     verbatim(schedule.cwd),
+    ...lanesShown(lanes),
   ];
 }
 

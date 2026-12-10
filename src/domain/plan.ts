@@ -19,8 +19,10 @@ import {
   type FactoryInstance,
   type HostKey,
   type Issue,
+  type Lanes,
   parseHostKey,
   parseRelease,
+  readLanes,
   type Release,
 } from "./instance";
 import { compareReleases } from "./release-compatibility";
@@ -254,6 +256,8 @@ export interface PlannedControlPlane extends PlannedWorker {
 export interface PlannedDispatch extends PlannedWorker {
   readonly requested: boolean;
   readonly schedule: DispatchSchedule | null;
+  /** The requested host's slots per lane, which its projection carries; null when not requested. */
+  readonly lanes: Lanes | null;
 }
 
 /**
@@ -282,9 +286,17 @@ function plannedSchedule(settings: DispatchSettings | undefined): DispatchSchedu
   return { cron, timezone, provider, model, mode, cwd };
 }
 
+/** The requested host's lanes, which completeness requires, so never defaulted here. */
+function plannedLanes(requested: boolean, lanes: Lanes | undefined): Lanes | null {
+  if (!requested) return null;
+  if (lanes === undefined) throw new Error("requested dispatch has no lanes");
+  return { epic: lanes.epic, issue: lanes.issue };
+}
+
 /**
- * Each declared worker's dispatch as planned: requested, with its schedule, on the foreman's host
- * alone; every other host gets the not-requested projection, which removes any schedule it had.
+ * Each declared worker's dispatch as planned: requested, with its schedule and its own lanes, on
+ * the foreman's host alone; every other host gets the not-requested projection, which removes
+ * any schedule it had.
  */
 export function plannedDispatch(
   instance: FactoryInstance,
@@ -298,6 +310,7 @@ export function plannedDispatch(
       hostname: hostName(factoryId, host.key),
       requested,
       schedule: plannedSchedule(settings),
+      lanes: plannedLanes(requested, host.lanes),
     };
   });
 }
@@ -409,11 +422,12 @@ function reviewedDispatch(
   repositories: readonly PlannedRepositories[],
 ): ReviewedDispatch[] {
   const placed = new Map(repositories.map(({ key, placed }) => [key, placed.length]));
-  return dispatch.map(({ key, hostname, requested, schedule }) => ({
+  return dispatch.map(({ key, hostname, requested, schedule, lanes }) => ({
     key,
     hostname,
     requested,
     schedule,
+    lanes,
     registers: placed.get(key) ?? 0,
   }));
 }
@@ -704,11 +718,12 @@ export function newSavedPlan(plan: NewSavedPlan): SavedFactoryPlan {
       observation,
       changes: [...changes],
     })),
-    dispatch: (plan.dispatch ?? []).map(({ key, hostname, requested, schedule }) => ({
+    dispatch: (plan.dispatch ?? []).map(({ key, hostname, requested, schedule, lanes }) => ({
       key,
       hostname,
       requested,
       schedule,
+      lanes,
     })),
     stopped_workers: [...(plan.stopped ?? [])],
     ...(plan.archive === undefined ? {} : { creates_archive: plan.archive.creates }),
@@ -813,21 +828,24 @@ function readDispatchItem(value: unknown, factoryId: FactoryId): PlannedDispatch
   if (!isRecord(value) || !printable(value.key) || !parseHostKey(value.key).ok) return undefined;
   if (value.hostname !== hostName(factoryId, value.key as HostKey)) return undefined;
   if (typeof value.requested !== "boolean") return undefined;
-  if (!value.requested && value.schedule === null)
+  if (!value.requested && value.schedule === null && value.lanes === null)
     return {
       key: value.key as HostKey,
       hostname: value.hostname,
       requested: false,
       schedule: null,
+      lanes: null,
     };
   if (!value.requested) return undefined;
   const schedule = dispatchSchedule(value.schedule);
-  if (schedule === undefined) return undefined;
+  const lanes = readLanes(value.lanes);
+  if (schedule === undefined || lanes === undefined) return undefined;
   return {
     key: value.key as HostKey,
     hostname: value.hostname,
     requested: true,
     schedule,
+    lanes,
   };
 }
 

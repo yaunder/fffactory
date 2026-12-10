@@ -206,6 +206,18 @@ const repositoryKey = pattern(
 const LANE_SLOTS = integer(0, 16);
 const lanesRule = object({ epic: LANE_SLOTS, issue: LANE_SLOTS }, ["epic", "issue"]);
 
+/**
+ * `value` read as a host's lanes by factory.json's own rule, epic then issue; undefined unless it
+ * is exactly that, for the documents that carry them on (the dispatch projection, a saved plan).
+ */
+export function readLanes(value: unknown): Lanes | undefined {
+  const issues: Issue[] = [];
+  lanesRule(value, ROOT, issues);
+  if (issues.length > 0) return undefined;
+  const { epic, issue } = value as Lanes;
+  return { epic, issue };
+}
+
 /** The host fields every schema version has. */
 const HOST_FIELDS: Readonly<Record<string, Rule>> = {
   key: pattern(HOST_KEY, HOST_KEY_MESSAGE),

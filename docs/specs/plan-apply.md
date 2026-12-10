@@ -147,7 +147,8 @@ keeps Terraform's state lock as well.
    first when factory.json enables it, then the workers stage
    ([below](#the-workers-stage)), Paseo control-plane changes derived from each
    worker's inspection, repository reconciliation for every declared worker,
-   the complete requested dispatch projection (or schedule removal), and
+   the complete requested dispatch projection, the foreman's host's lanes with
+   it (or schedule removal), and
    end-to-end verification.
 5. The plan is printed, as the `Plan` section, then the plan saved, and a
    closing Next block applying exactly it:
@@ -219,6 +220,12 @@ keeps Terraform's state lock as well.
    factory.json's text, records nothing more for it. Apply performs only what
    the reviewed plan described: dispatch reconcile registers the placed
    checkouts present on disk and nothing else, and never deletes a project.
+
+   The foreman's host's row ends with its lanes, after its schedule
+   (`…, cwd /home/factory, lanes epic 2 and issue 1`): a change of them alone
+   changes this row, never the Control plane's
+   ([dispatch §Activation](dispatch.md#activation)). A saved plan records them
+   with the dispatch projection, and a requested one without them is damaged.
 
 ### An empty factory
 

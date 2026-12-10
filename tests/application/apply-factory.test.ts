@@ -143,7 +143,12 @@ describe("fffactory apply (plan-apply §Apply)", () => {
         workers: builders,
         repositories: builders.map((builder) => ({ ...builder, placed: [] })),
         controlPlane: builders.map((builder) => ({ ...builder, changes: paseo })),
-        dispatch: builders.map((builder) => ({ ...builder, requested: false, schedule: null })),
+        dispatch: builders.map((builder) => ({
+          ...builder,
+          requested: false,
+          schedule: null,
+          lanes: null,
+        })),
         stopped: [],
       },
     ]);

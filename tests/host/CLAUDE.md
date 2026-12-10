@@ -12,6 +12,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   `dispatch-not-requested.json`, the projection that stops dispatch, goes the other way: the
   CLI side builds it byte for byte, the worker side parses it unchanged, and `dispatch.test.ts`
   and the reconciler's Python test (`assets/steps/dispatch/tests/`) remove the schedule for it.
+  `dispatch-active.json`, the foreman's host's requested projection with its lanes, goes the
+  same way, and `dispatch.test.ts` reconciles it in place of one differing only in its lanes.
   `projection-log-archive.json`, a host projection carrying the log archive, goes the same way:
   the CLI side projects it byte for byte, the worker side parses it unchanged, and `host
   inspect` reports its control-plane part's digest apart.

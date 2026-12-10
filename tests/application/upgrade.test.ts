@@ -181,7 +181,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
             changes: ["paseo-package", "service-definition", "listen-address", "password"],
           },
         ],
-        dispatch: [{ ...builder, requested: false, schedule: null, registers: 0 }],
+        dispatch: [{ ...builder, requested: false, schedule: null, lanes: null, registers: 0 }],
         stopped: [],
         pinMove: { from: "0.2.0" as Release, to: RUNNING },
       },

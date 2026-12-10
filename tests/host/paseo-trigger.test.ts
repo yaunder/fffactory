@@ -28,8 +28,10 @@ const SETTINGS = {
   mode: "default",
   cwd: "/home/factory",
 } as const;
-const ACTIVE = dispatchProjection(WORKER_HOSTNAME, SETTINGS, true, []);
-const PENDING = dispatchProjection(WORKER_HOSTNAME, SETTINGS, false, ["ffflow_adoption"]);
+const ACTIVE = dispatchProjection(WORKER_HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, true, []);
+const PENDING = dispatchProjection(WORKER_HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, false, [
+  "ffflow_adoption",
+]);
 
 /** The reconciler's command for `mode`, byte for byte as the endpoint ran it before the seam. */
 const reconciler = (mode: "--apply" | "--check") => [

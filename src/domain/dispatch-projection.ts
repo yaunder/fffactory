@@ -2,7 +2,7 @@
 import type { DispatchGate } from "./dispatch-readiness";
 import { DISPATCH_GATES } from "./dispatch-readiness";
 import { HOST_PROTOCOL_VERSION, remoteCommand, WORKER_PATHS } from "./host-protocol";
-import type { DispatchSettings } from "./instance";
+import { type DispatchSettings, type Lanes, readLanes } from "./instance";
 import {
   parseRepositoryRegistration,
   type RepositoryRegistration,
@@ -35,6 +35,11 @@ export interface DispatchProjection {
   readonly active: boolean;
   readonly blockers: readonly DispatchGate[];
   readonly schedule: DispatchSchedule | null;
+  /**
+   * The dispatching host's slots per lane, its `hosts[].lanes` (`docs/specs/dispatch.md`
+   * §Capacity): non-null exactly when dispatch is requested, as `schedule` is.
+   */
+  readonly lanes: Lanes | null;
 }
 
 /**
@@ -111,16 +116,22 @@ function scheduleOf(settings: DispatchSettings | undefined): DispatchSchedule | 
   };
 }
 
-/** Builds the exact desired worker state. Completeness rejects an enabled incomplete schedule. */
+/**
+ * Builds the exact desired worker state: requested, the schedule from `settings` and the slots
+ * from `lanes`, the host's own. Completeness rejects an enabled incomplete schedule and a host
+ * without lanes, so neither is ever defaulted here.
+ */
 export function dispatchProjection(
   hostname: string,
   settings: DispatchSettings | undefined,
+  lanes: Lanes | undefined,
   active: boolean,
   blockers: readonly DispatchGate[],
 ): DispatchProjection {
   const requested = settings?.enabled === true;
   const schedule = requested ? scheduleOf(settings) : null;
   if (requested && schedule === null) throw new Error("enabled dispatch settings are incomplete");
+  if (requested && lanes === undefined) throw new Error("requested dispatch has no lanes");
   if (active && (!requested || blockers.length > 0))
     throw new Error("active dispatch must be requested and unblocked");
   return {
@@ -130,6 +141,7 @@ export function dispatchProjection(
     active,
     blockers: [...blockers],
     schedule,
+    lanes: requested && lanes !== undefined ? { epic: lanes.epic, issue: lanes.issue } : null,
   };
 }
 
@@ -141,7 +153,7 @@ export function dispatchProjection(
  * an inactive requested projection needs a blocker.
  */
 export function notRequestedDispatchProjection(hostname: string): DispatchProjection {
-  return dispatchProjection(hostname, undefined, false, []);
+  return dispatchProjection(hostname, undefined, undefined, false, []);
 }
 
 /**
@@ -193,6 +205,11 @@ function scheduleFrom(value: unknown): DispatchSchedule | null | undefined {
   ) as unknown as DispatchSchedule;
 }
 
+/** A projection's lanes: null, or exactly factory.json's `hosts[].lanes`; undefined otherwise. */
+function lanesFrom(value: unknown): Lanes | null | undefined {
+  return value === null ? null : readLanes(value);
+}
+
 export type DispatchProjectionParse =
   | { readonly ok: true; readonly projection: DispatchProjection }
   | { readonly ok: false; readonly reason: string };
@@ -228,17 +245,21 @@ function projectionFrom(item: Record<string, unknown>): DispatchProjectionParse 
   if ("reason" in checked) return { ok: false, reason: checked.reason };
   const blockers = blockersOf(item.blockers);
   const schedule = scheduleFrom(item.schedule);
-  if (blockers === undefined || schedule === undefined)
+  const lanes = lanesFrom(item.lanes);
+  if (blockers === undefined || schedule === undefined || lanes === undefined)
     return { ok: false, reason: "the dispatch projection has invalid settings" };
   const stateFailure = dispatchStateFailure(checked.header, blockers);
   if (stateFailure !== undefined) return { ok: false, reason: stateFailure };
   if (checked.header.requested !== (schedule !== null))
     return { ok: false, reason: "requested dispatch and its schedule disagree" };
+  if (checked.header.requested !== (lanes !== null))
+    return { ok: false, reason: "requested dispatch and its lanes disagree" };
   const projection: DispatchProjection = {
     protocol_version: HOST_PROTOCOL_VERSION,
     ...checked.header,
     blockers,
     schedule,
+    lanes,
   };
   return { ok: true, projection };
 }

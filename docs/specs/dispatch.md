@@ -68,6 +68,38 @@ changes, so **rerunning apply with an active agent is a no-op for Paseo and the
 agent** — the stage holds no control-plane port and never restarts the daemon.
 When a gate fails, the stage reconciles dispatch to inactive, keeping it off.
 
+The projection the foreman's host is sent, active or pending, carries its
+slots beside its schedule: `lanes`, the host's own `hosts[].lanes`
+([host protocol §The dispatch projection document](host-protocol.md#the-dispatch-projection-document));
+every other host is sent the not-requested projection, `lanes: null`, whatever
+its own. A change of the foreman's host's lanes alone changes only this
+projection: the plan shows a dispatch change, the worker's host projection and
+Paseo unchanged, and the reconcile persists the new projection, the trigger's
+schedule matching as it was. The plan's Dispatch row shows them after the
+schedule, `lanes epic 2 and issue 1`
+([plan and apply §Plan](plan-apply.md#plan)).
+
+The dispatcher reads its projection with the same strict parser, so a
+projection an earlier release persisted, without `lanes`, fails its tick
+(`invalid dispatch projection`), reading no epic or issue and launching
+nothing, until the dispatch stage persists the new one: never read as a
+default.
+
+Tested in `tests/domain/dispatch-projection.test.ts` (the lanes built from the
+host's, after the schedule; the parser refusing them missing, out of range,
+with another key, or disagreeing with the request), `tests/domain/plan.test.ts`
+(the planned dispatch carrying the foreman's host's lanes, and a saved plan's),
+`tests/application/apply-dispatch.test.ts` (the projection sent with them, none
+when not requested, a lane-only change differing in its lanes alone),
+`tests/application/apply-factory-pipeline.test.ts` (the foreman's host sent its
+lanes and every other host none; a lane-only change planning no Paseo change,
+the host projection unchanged), `tests/host/dispatch.test.ts` (reconcile
+persisting it, the trigger matching unchanged),
+`tests/host/protocol-contract.test.ts` (`dispatch-active.json`, both sides),
+`tests/host/dispatcher.test.ts` (a projection without lanes failing the tick
+with nothing launched) and `tests/cli/presentation/plan.test.ts` (the Dispatch
+row's lanes).
+
 Each worker's dispatch outcome is one of:
 
 | Outcome | When |
@@ -120,7 +152,8 @@ nothing else.
 The projection can only be built as not requested. The parser accepts no
 `active` projection without a request, and a requested inactive projection must
 name a blocker, which stopping is not: so it is `requested: false`,
-`active: false`, no blockers and no schedule, whatever factory.json requests.
+`active: false`, no blockers, no schedule and no lanes, whatever factory.json
+requests.
 The CLI builds `tests/host/fixtures/dispatch-not-requested.json` byte for byte
 (`tests/host/protocol-contract.test.ts`); the worker's endpoint
 (`tests/host/dispatch.test.ts`) and the schedule reconciler
@@ -133,7 +166,8 @@ The CLI builds `tests/host/fixtures/dispatch-not-requested.json` byte for byte
   "requested": false,
   "active": false,
   "blockers": [],
-  "schedule": null
+  "schedule": null,
+  "lanes": null
 }
 ```
 
@@ -434,7 +468,9 @@ launches carries its lane in its launch identity
 ([execution backend §Start](execution-backend.md#start)): epics in the `epic`
 lane, standalone issues in the `issue` lane. The lanes and their slots are
 fixed: `TODO(re-evaluate when an operator needs another lane or more than one
-slot in one)`: declare lanes in factory.json.
+slot in one)`: declare lanes in factory.json. The foreman's host's
+`hosts[].lanes` already reach its persisted projection
+([Activation](#activation)); the dispatcher does not count by them yet.
 
 Capacity is per lane. The dispatcher counts the runs holding a lane's slot
 from the execution backend's `runs` asked for that lane

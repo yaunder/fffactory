@@ -251,6 +251,7 @@ async function writeProjection(active = true) {
   const projection = dispatchProjection(
     HOST,
     { enabled: true, ...schedule },
+    { epic: 1, issue: 1 },
     active,
     active ? [] : ["ffflow_adoption"],
   );
@@ -1832,9 +1833,25 @@ describe("what fails the tick (exit 1, nothing on standard output)", () => {
     ],
     ["a pending projection", () => writeProjection(false), "dispatch is not active for this host"],
     [
+      // An earlier release's, until the dispatch stage persists the new one: never a default.
+      "a projection without lanes, as an earlier release persisted it",
+      async () => {
+        const path = join(root, DISPATCH_PROJECTION_PATH);
+        const { lanes: _lanes, ...earlier } = JSON.parse(await readFile(path, "utf8"));
+        await writeFile(path, `${JSON.stringify(earlier, null, 2)}\n`);
+      },
+      "invalid dispatch projection",
+    ],
+    [
       "a projection for another worker",
       async () => {
-        const other = dispatchProjection("other-host", { enabled: true, ...schedule }, true, []);
+        const other = dispatchProjection(
+          "other-host",
+          { enabled: true, ...schedule },
+          { epic: 1, issue: 1 },
+          true,
+          [],
+        );
         await writeFile(join(root, DISPATCH_PROJECTION_PATH), dispatchProjectionJson(other));
       },
       "dispatch is not active for this host",

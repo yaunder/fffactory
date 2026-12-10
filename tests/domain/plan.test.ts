@@ -184,7 +184,12 @@ describe("the plan's workers and review (plan-apply §Layer mapping)", () => {
       observation: "no-release",
       changes: ["listen-address" as const],
     }));
-    const dispatch = workers.map((worker) => ({ ...worker, requested: false, schedule: null }));
+    const dispatch = workers.map((worker) => ({
+      ...worker,
+      requested: false,
+      schedule: null,
+      lanes: null,
+    }));
     const changes = [change(HOST, ["create"])];
     const stopped = ["builder-2" as HostKey];
     expect(
@@ -201,8 +206,8 @@ describe("the plan's workers and review (plan-apply §Layer mapping)", () => {
       controlPlane,
       // Each worker's dispatch stage registers the repositories factory.json places on it (#135).
       dispatch: [
-        { ...builder1, requested: false, schedule: null, registers: 2 },
-        { ...builder2, requested: false, schedule: null, registers: 0 },
+        { ...builder1, requested: false, schedule: null, lanes: null, registers: 2 },
+        { ...builder2, requested: false, schedule: null, lanes: null, registers: 0 },
       ],
       stopped,
     });
@@ -246,18 +251,42 @@ describe("the plan's workers and review (plan-apply §Layer mapping)", () => {
       cwd: "/home/factory",
     };
     const { enabled: _enabled, ...schedule } = settings;
-    const hosts = [{ key: "builder-1" as HostKey }, { key: "builder-2" as HostKey }];
+    const hosts = [
+      { key: "builder-1" as HostKey, lanes: { epic: 1, issue: 1 } },
+      { key: "builder-2" as HostKey, lanes: { epic: 2, issue: 0 } },
+    ];
 
-    test("the foreman's host with its schedule; every other host not requested", () => {
+    test("the foreman's host with its schedule and lanes; every other host not requested", () => {
       const instance = {
         schema_version: 2 as const,
         hosts,
         foreman: { host: "builder-2" as HostKey, dispatch: settings },
       };
       expect(plannedDispatch(instance, FACTORY) as unknown).toEqual([
-        { key: "builder-1", hostname: "fff-abcd1234-builder-1", requested: false, schedule: null },
-        { key: "builder-2", hostname: "fff-abcd1234-builder-2", requested: true, schedule },
+        {
+          key: "builder-1",
+          hostname: "fff-abcd1234-builder-1",
+          requested: false,
+          schedule: null,
+          lanes: null,
+        },
+        {
+          key: "builder-2",
+          hostname: "fff-abcd1234-builder-2",
+          requested: true,
+          schedule,
+          lanes: { epic: 2, issue: 0 },
+        },
       ]);
+    });
+
+    test("the foreman's host without lanes is refused: completeness requires them", () => {
+      const instance = {
+        schema_version: 2 as const,
+        hosts: [{ key: "builder-1" as HostKey }],
+        foreman: { host: "builder-1" as HostKey, dispatch: settings },
+      };
+      expect(() => plannedDispatch(instance, FACTORY)).toThrow("requested dispatch has no lanes");
     });
 
     test("no foreman, or one with dispatch disabled: requested on no host", () => {
@@ -624,7 +653,7 @@ describe("saved plans", () => {
     ).toBeUndefined();
   });
 
-  test("round-trips requested and disabled dispatch without accepting incomplete schedules", () => {
+  test("round-trips requested and disabled dispatch without accepting incomplete schedules or lanes", () => {
     const requested = {
       key: "builder-1" as HostKey,
       hostname: "fff-abcd1234-builder-1",
@@ -637,12 +666,14 @@ describe("saved plans", () => {
         mode: "workspace-write",
         cwd: "/home/factory",
       },
+      lanes: { epic: 2, issue: 0 },
     };
     const disabled = {
       key: "builder-2" as HostKey,
       hostname: "fff-abcd1234-builder-2",
       requested: false,
       schedule: null,
+      lanes: null,
     };
     const plan: SavedFactoryPlan = { ...SAVED, dispatch: [requested, disabled] };
     expect(parseSavedPlan(serializeSavedPlan(plan), plan.factory_id, plan.plan_id)).toEqual(plan);
@@ -656,6 +687,12 @@ describe("saved plans", () => {
       { ...requested, schedule: { ...requested.schedule, model: 42 } },
       { ...requested, schedule: { ...requested.schedule, cwd: "relative/path" } },
       { ...requested, schedule: { ...requested.schedule, cwd: "/home/factory\nelsewhere" } },
+      { ...disabled, lanes: requested.lanes },
+      { ...requested, lanes: null },
+      { ...requested, lanes: undefined },
+      { ...requested, lanes: { epic: 17, issue: 0 } },
+      { ...requested, lanes: { epic: 1 } },
+      { ...requested, lanes: { epic: 1, issue: 1, review: 1 } },
     ];
     for (const item of brokenItems) {
       expect(
