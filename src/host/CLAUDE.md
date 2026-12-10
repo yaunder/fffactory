@@ -66,10 +66,10 @@ Rules:
   tick an upgrade overtook still excludes it; it reads each lane's slots from the persisted
   dispatch projection's `lanes`, never a default, and the slots taken from the backend's `runs`
   asked for that lane (`executionBackend`, every lane within `AGENTS_BUDGET_MS`), never a Paseo
-  status, so a run without a lane counts in none, asks `runs`
-  for each ready epic's or standalone issue's work for the duplicate check (`launchedFor`), and
-  launches only through `startRun`, in the work's own lane, with the invocation
-  `domain/dispatch-policy.ts` makes for its kind (`invocationFor`). Epics and standalone issues
+  status, so a run without a lane counts in none, asks `runs` for each ready epic's or standalone
+  issue's work for the duplicate check (`launchedFor`), and launches only through `startRun`, in
+  the work's own lane, with the invocation `domain/dispatch-policy.ts` makes for its kind
+  (`invocationFor`). Epics and standalone issues
   share one path (`workTick`, `epicTick` and `issueTick` beside it): the same checkout checks,
   sync, `origin/BRANCH` check, never-twice rule and pickup comment, each kind with its own
   readiness (`READINESS`); a repository's issues are one `gh issue list` beside its epics',

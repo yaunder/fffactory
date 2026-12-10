@@ -4,16 +4,16 @@
  * epics and standalone issues into runs the execution backend hosts, up to each lane's slots (the
  * dispatch projection's `lanes`), judged by `domain/dispatch-policy.ts` over what it reads here:
  * GitHub through `gh`, the checkouts through `git` and the release's repository programs, and the
- * runs through `ExecutionBackend.runs`. It starts a run only through `ExecutionBackend.startRun`, naming no
- * backend's command, flag or label. Its one GitHub write is the pickup comment it posts on a
- * launched work's issue; it never merges, force-pushes, deletes branches, closes, labels or edits
- * issues, deploys infrastructure or converges hosts.
+ * runs through `ExecutionBackend.runs`. It starts a run only through `ExecutionBackend.startRun`,
+ * naming no backend's command, flag or label. Its one GitHub write is the pickup comment it posts
+ * on a launched work's issue; it never merges, force-pushes, deletes branches, closes, labels or
+ * edits issues, deploys infrastructure or converges hosts.
  *
  * It is the Python `factory-dispatch` it replaces, ported faithfully (#107) and since extended by
  * #164 to #166 with lanes, standalone issues, the pickup comment and the host configuration's
- * read, and by #190 with the configured slots: the same commands in the environment and directory it was started with and the same exit
- * codes, its rules and summary as the spec now gives them; the backend acts for it in that
- * environment.
+ * read, and by #190 with the configured slots: the same commands in the environment and directory
+ * it was started with and the same exit codes, its rules and summary as the spec now gives them;
+ * the backend acts for it in that environment.
  */
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";

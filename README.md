@@ -38,8 +38,9 @@ worker, repositories, schedule and pinned release. The CLI uses Terraform to
 provision infrastructure and Tailscale SSH to install and verify the worker.
 On each scheduled run, the dispatcher checks for ready FFFlow epics and
 standalone issues and starts eligible work. The current workflow runs Claude
-Code, with one epic and one standalone issue at a time per worker; Codex is
-also installed, but FFFlow dispatch uses Claude Code.
+Code, with as many epics and standalone issues at a time as the worker's
+`hosts[].lanes` slots allow; Codex is also installed, but FFFlow dispatch uses
+Claude Code.
 
 The walkthrough below gets one worker running your first repository and
 opening a pull request. Application hosting and deployment remain part of

@@ -270,7 +270,9 @@ const repositoryRule = object(
  */
 export interface SchemaRule {
   readonly version: number;
-  /** The fields a host holds beyond those both versions share: version 1's `dispatch`, 2's `lanes`. */
+  /**
+   * The fields a host holds beyond those both versions share: version 1's `dispatch`, 2's `lanes`.
+   */
   readonly hostFields: Readonly<Record<string, Rule>>;
   /** Whether `foreman` is a field: version 2's alone. */
   readonly foreman: boolean;

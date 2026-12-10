@@ -58,9 +58,9 @@ projection carries none
 ([dispatch §Activation](dispatch.md#activation)). The plan's Dispatch row
 shows the foreman's host requested, with its schedule and its lanes, and each
 other host's schedule removed; a change of its lanes alone plans a dispatch
-reconcile, no Paseo change. The worker sees no difference: the foreman's host gets
-the projection a host requesting dispatch got before, and every other the one a
-host requesting none got. `status` judges each worker's observed dispatch
+reconcile, no Paseo change. The worker sees no difference but the lanes: the
+foreman's host gets the projection a host requesting dispatch got before, with
+its lanes added, and every other the one a host requesting none got. `status` judges each worker's observed dispatch
 against the same rule, so a schedule still active on a host that is not the
 foreman's does not match factory.json until apply removes it
 ([status §Readiness](status.md#readiness)).
