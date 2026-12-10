@@ -554,7 +554,7 @@ Code's version.
 | Deferral and reconciliation | application | `src/application/apply-control-plane.ts`, `apply-factory.ts` |
 | Worker endpoint: privilege, the projection, the password read by reference; the rest asked of the execution backend | host | `src/host/control-plane.ts`, `src/host/secret-value.ts` |
 | The Paseo backend's maintenance and agents: setup with the bcrypt hash, reload, restart, the run adapter (`paseoRuns`) | host | `src/host/paseo-backend.ts` ([execution backend](execution-backend.md#layer-mapping)) |
-| The Paseo backend's operator-side adapter: the health probe on its port, the activator's actions over SSH | infrastructure | `src/infrastructure/paseo-control-plane.ts` |
+| The Paseo backend's operator-side adapter: the health probe on its port, the activator's actions over SSH, and the port itself (`tailnetPort`), which the foreman's tailnet grant names | infrastructure | `src/infrastructure/paseo-control-plane.ts` |
 | Setup, config merge, auth, unit and pin | release assets | `assets/steps/control-plane/` |
 | The pin against the hash | check | `tests/paseo/hash-only-daemon.sh` (`just paseo-check`) |
 

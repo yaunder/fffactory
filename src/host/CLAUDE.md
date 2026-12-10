@@ -171,7 +171,14 @@ Rules:
   JSON text; add no tool that acts without replacing the authorization seam (its TODO).
   `foremanSeams` is a host's wiring: tailscaled, `dispatchTarget`, `systemClock`, and each
   target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`
-  (`secret-value.ts`), never `AWS_ENV`, whose home is root's; tests give their own seams.
+  (`secret-value.ts`), never `AWS_ENV`, whose home is root's; tests give their own seams. Given
+  `ADMIN_INSTANCE_ROLE_AWS_ENV`, the same seams read as `fffactory-admin`, for the inspection.
+- `foreman-inspect.ts` is `host foreman inspect` (`docs/specs/host-protocol.md` §foreman
+  inspect), run unprivileged over SSH as `fffactory-admin` by apply's verification, never through
+  the activator or as root: `workerForemanInspector` reports the service's state
+  (`inspect.ts`'s `service`) and every target through `foreman-read.ts`'s `readTargets`, each
+  `readable` or `unknown` with its reason, `targets` null when the configuration is not read. It
+  reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`).
 - `peer-identity.ts` is the foreman's authorization seam (`docs/specs/foreman.md`
   §Authorization): `tailnetAuthorization` over the `PeerIdentities` port, asked for every
   request, accepts a user's device and refuses a tagged node, an unresolved peer and a failing
@@ -197,7 +204,8 @@ Rules:
 - `secret-value.ts` reads a delivered secret by its ARN with `/usr/bin/aws` as root, for the
   `credentials` step and the control-plane install (`AWS_ENV`), and as `factory` for the
   foreman's targets (`INSTANCE_ROLE_AWS_ENV`: `factory`'s home, no AWS configuration or
-  credentials file, so only the instance role): a `SecretMaterial`, or why not in fffactory's
+  credentials file, so only the instance role), or as `fffactory-admin` for its inspection
+  (`ADMIN_INSTANCE_ROLE_AWS_ENV`, that account's home): a `SecretMaterial`, or why not in fffactory's
   words (the AWS error's name at most).
 - `failures.ts` is how a failure is said in fffactory's words, shared rather than copied: a
   system error's code at most (`systemCode`, `errorCode`, else `unexpected error`), and how a

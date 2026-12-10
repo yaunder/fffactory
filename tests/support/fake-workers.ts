@@ -28,6 +28,7 @@ import {
   type HostInspection,
   hostInspectionJson,
 } from "../../src/domain/host-protocol";
+import { type ForemanInspection, foremanInspectionJson } from "../../src/domain/foreman";
 import {
   type HostApplyRecord,
   type HostApplyResult,
@@ -455,6 +456,8 @@ export function installableWorker(
     activation?: HostCommandOutcome;
     inspection?: HostInspection;
     dispatch?: DispatchInspection;
+    /** The targets `host foreman inspect` reads as unknown, by key, with their reasons. */
+    unreadableTargets?: Readonly<Record<string, string>>;
   } = {},
 ): Answer & { readonly projections: readonly string[] } {
   const projections: string[] = [];
@@ -470,14 +473,52 @@ export function installableWorker(
     options.inspection === undefined
       ? NOT_FOUND
       : answers(holding(options.inspection, projections.at(-1)));
+  // By the first of these words a command carries, in this order: `foreman inspect` and
+  // `dispatch inspect` are not `host inspect`.
+  const byWord: readonly (readonly [string, () => HostCommandOutcome])[] = [
+    ["foreman", () => foremanAnswer(projections.at(-1), options.unreadableTargets)],
+    ["dispatch", () => dispatched],
+    ["inspect", inspect],
+    ["repositories", () => repositoriesAnswer("synchronized", [])],
+  ];
   const answer = (command: readonly string[], stdin: Uint8Array | undefined) => {
     if (command[0] === "dd") return uploaded;
-    if (command.includes("dispatch")) return dispatched;
-    if (command.includes("inspect")) return inspect();
-    if (command.includes("repositories")) return repositoriesAnswer("synchronized", []);
+    const known = byWord.find(([word]) => command.includes(word));
+    if (known !== undefined) return known[1]();
     return command[0] === "sudo" ? activate(stdin) : NOT_FOUND;
   };
   return Object.assign(answer, { projections });
+}
+
+/**
+ * `host foreman inspect`'s answer on a worker keeping `projection`: its service active and every
+ * target its foreman is told of readable, or, without the foreman in it, its service inactive and
+ * its configuration missing. `unreadable` names targets read as unknown.
+ */
+export function foremanAnswer(
+  projection: string | undefined,
+  unreadable: Readonly<Record<string, string>> = {},
+): HostCommandOutcome {
+  const parsed = projection === undefined ? undefined : parseHostProjection(projection);
+  const document = parsed?.ok === true ? parsed.document : undefined;
+  const targets = document?.foreman?.targets;
+  const inspection: ForemanInspection = {
+    protocol_version: HOST_PROTOCOL_VERSION,
+    hostname: document?.hostname ?? "unknown",
+    service: targets === undefined ? "inactive" : "active",
+    configuration:
+      targets === undefined
+        ? { state: "unreadable", reason: "/etc/fffactory/foreman.json is missing" }
+        : { state: "read" },
+    targets:
+      targets?.map(({ key }) => {
+        const reason = unreadable[key];
+        return reason === undefined
+          ? { key, state: "readable" as const }
+          : { key, state: "unknown" as const, reason };
+      }) ?? null,
+  };
+  return { kind: "completed", exitCode: 0, stdout: foremanInspectionJson(inspection) };
 }
 
 /** What the worker's shell answers for a command it cannot find. */
@@ -565,6 +606,9 @@ export function fakeWorker(
     collect: async () => ({ kind: "not_configured" }),
     serveForeman: async () => {
       throw new Error("host foreman serve was not expected");
+    },
+    inspectForeman: async () => {
+      throw new Error("host foreman inspect was not expected");
     },
     isRoot: () => false,
     ...overrides,

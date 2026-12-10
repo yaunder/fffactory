@@ -6,6 +6,7 @@
  */
 import {
   type ConfiguredTarget,
+  FOREMAN_SERVICE,
   type ForemanConfiguration,
   foremanConfigurationText,
   parseForemanConfiguration,
@@ -15,7 +16,7 @@ import { WORKER_EXECUTABLE } from "./host-protocol";
 import { HOST_PROTOCOL_VERSION } from "./protocol-fields";
 import { RUNTIME_ACCOUNT } from "./readiness";
 
-export const FOREMAN_SERVICE = "fffactory-foreman.service";
+export { FOREMAN_SERVICE };
 
 /** Each `systemctl` command's deadline, within the step's own timeout. */
 export const FOREMAN_COMMAND_TIMEOUT_MS = 60_000;

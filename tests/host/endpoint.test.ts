@@ -52,10 +52,11 @@ describe("the composed worker endpoint", () => {
       endpoint.collect(),
       endpoint.runDispatch(false),
       endpoint.serveForeman(),
+      endpoint.inspectForeman(),
     ]);
 
     expect(endpoint.isRoot()).toBe(false);
-    expect(results).toHaveLength(17);
+    expect(results).toHaveLength(18);
     expect(results.slice(0, 4).every(({ status }) => status === "fulfilled")).toBe(true);
     expect(results[4]?.status).toBe("rejected");
     expect(results.slice(5, 9).every(({ status }) => status === "fulfilled")).toBe(true);
@@ -73,6 +74,14 @@ describe("the composed worker endpoint", () => {
     expect(results[16]).toEqual({
       status: "fulfilled",
       value: { kind: "failed", reason: "/etc/fffactory/foreman.json is missing" },
+    });
+    // Nor does its inspection read any target, saying why.
+    expect(results[17]).toMatchObject({
+      status: "fulfilled",
+      value: {
+        configuration: { state: "unreadable", reason: "/etc/fffactory/foreman.json is missing" },
+        targets: null,
+      },
     });
   });
 });

@@ -1115,12 +1115,104 @@ After the checks above, and a saved plan's local freshness:
    incomplete too (exit 2, never 1): the worker is not ready, its details naming
    each unregistered checkout with fffactory's reason, then ``Rerun `fffactory
    apply` ``. Every checkout registered or already present changes nothing.
+   With a foreman placed, it then verifies what the foreman reads
+   ([below](#verifying-the-foreman)): a target it cannot read though the
+   tailnet reports it online and EC2 running, or EC2's inventory cannot be
+   read, is incomplete too (exit 2).
 11. The `Result` section, then the one closing Next block
    ([below](#what-apply-prints)), with the combined exit status of those
    stages. The lock is released.
 
 Every refusal exits 1 and applies nothing. Apply's Terraform deadline is an
 hour ([provisioning §Operations](provisioning.md#operations)).
+
+### Verifying the foreman
+
+The install's `foreman` step already requires the foreman's service active and
+its health endpoint answering on its host's tailnet address
+([host protocol §The foreman step](host-protocol.md#the-foreman-step)). What it
+cannot show is whether the foreman reads the workers: each target's execution
+backend is reached over the tailnet, on its port, which only the operator's
+tailnet policy opens. So, with `foreman` placed in factory.json, the
+verification stage runs [`host foreman
+inspect`](host-protocol.md#foreman-inspect) on the foreman's host over SSH,
+unprivileged as `fffactory-admin`, after dispatch. It reads every target
+through the foreman's own reads ([foreman §Reading every
+target](foreman.md#reading-every-target)) and reports each `readable` or
+`unknown` with its reason, and the service's state. Without a foreman nothing
+of it is checked or shown (`verifyForeman`, `src/application/verify-factory.ts`;
+the rule, `foremanVerdict`, `src/domain/foreman.ts`).
+
+The rule: **a target EC2 reports running and the tailnet reports online that
+the foreman cannot read fails verification**; one that is stopped or offline
+is reported unknown and fails nothing. EC2's inventory is read once more for
+it, only when some target was not read: a target's one machine `running`, and
+the one device carrying its hostname and the factory's tag online in the
+operator's tailnet view the stages read. When that inventory cannot be read,
+the target is judged by the tailnet alone, as status judges stopped workers
+([status §Workers](status.md#workers)): online and not read fails, offline
+is unknown. A missing grant never passes for want of EC2's word.
+
+| Observed | Verdict | Ready | Next |
+| --- | --- | --- | --- |
+| Every target readable, the service `active` | `The foreman on KEY reads every worker` | yes | |
+| A target not read, not running or not online | `… reads N of M workers; the others are not running and online`, each such target `KEY is unknown, EC2 not reporting it running: REASON` (or `the tailnet not reporting it online`) | yes | |
+| A target not read, running and online | `The foreman on KEY cannot read N of M workers`, each `KEY cannot be read: REASON` | no | the grant, below, for those targets |
+| A target not read, EC2's inventory unreadable | online: as running and online, above; offline: `… reads N of M workers; the others are not running and online`, each such target `KEY is unknown, the tailnet not reporting it online and EC2's inventory not read: REASON` | online: no; offline: yes | online: the grant, below |
+| The service not `active`, the configuration unreadable, or a declared host it does not name | `The foreman on KEY is not ready`, each said | no | ``Check `systemctl status fffactory-foreman.service` on HOSTNAME, then rerun `fffactory apply`.`` |
+| Its host stopped | `The foreman's host KEY is stopped: nothing was checked` | yes | |
+| Its host skipped by the workers stage | `The foreman was not inspected: KEY was skipped` | no | the skip's own |
+| Its host not located in the tailnet | `The foreman could not be inspected: SUMMARY`, the tailnet's words | no | the tailnet's next action |
+| The inspection not had: SSH, a non-zero exit, an answer that is not the document or is for another host | `The foreman could not be inspected: REASON` | no | ``Rerun `fffactory apply` `` |
+
+The grant, for every unreadable target, says once:
+
+```text
+Grant the factory's tag (tailscale.tag in factory.json) access to its own hosts on tcp:6767 in the tailnet policy, so the foreman on HOSTNAME can read their agents, then rerun `fffactory apply`.
+```
+
+The port is the execution backend's, as its operator-side adapter names it
+(`ControlPlane.tailnetPort`, [execution backend §The
+boundary](execution-backend.md#the-boundary)); the tag is never echoed.
+fffactory does not change tailnet policy.
+
+A foreman that is not ready leaves the factory not ready and the apply
+`partial`, exit 2, never 1. The factory's verdict says `the foreman needs
+attention`, or `N of M workers and the foreman need attention`; a foreman not
+inspected because its host was skipped is that worker's to say, so the verdict
+counts the worker alone. Apply's Result shows the foreman's verdict as a
+`Foreman` row before `Verification` (`✔` ready, `!` not, no status while its
+host is stopped), each target not read and anything else keeping it from ready
+under it, and its next actions join the Next block after the stages', each
+after the hosts it concerns:
+
+```text
+  ! Foreman            The foreman on builder-1 cannot read 1 of 2 workers
+    builder-2 cannot be read: Paseo could not be reached
+  ! Verification       The factory is not ready: the foreman needs attention
+    Operation record   s3://fff-abcd1234-state/fff-abcd1234-operations/2026-09-30T12:00:00.000Z-aaaaaaaa.json
+
+── Next ─────────────────────────────────────────────
+  builder-2: Grant the factory's tag (tailscale.tag in factory.json) access to its own hosts on tcp:6767 in the tailnet policy, so the foreman on fff-abcd1234-builder-1 can read their agents, then rerun `fffactory apply`.
+```
+
+The operation record's `verification` carries the verdict as `foreman`: its
+host's `key` and `hostname`, `state` (`inspected`, `not_inspected` or
+`stopped`), `service`, `targets` (each `key` and `reach`, `readable`,
+`unknown` or `unreadable`, with the `reason` and the `presence` judged:
+`running`, null when EC2's inventory was not read, and `online`; or null when
+none were read), `ready`, `summary`, `details` and `nextActions`. A record
+without a foreman has none.
+
+Tests: `tests/domain/foreman.test.ts` (the rule's rows, presence from EC2 and
+the tailnet, every verdict), `tests/application/verify-factory.test.ts`
+(`verifyForeman` over a fake transport: the command and its host, EC2 read
+only for a target not read, an unreadable inventory judged by the tailnet, a
+stopped, skipped or unlocated host, every inspection not had, and the factory's verdict with the foreman),
+`tests/application/apply-factory-pipeline.test.ts` (the inspection after
+dispatch, its verdict recorded, an unreadable target leaving the apply
+partial, none without a foreman) and `tests/cli/presentation/apply.test.ts`
+(the row, its details and the grant in the Next block).
 
 ### Applying a saved bootstrap plan
 
@@ -1338,7 +1430,8 @@ commands bold cyan, and the Next heading bold.
 - **Result**: the infrastructure's outcome (`applied: matches factory.json`,
   or `no changes`, after `State bucket   created` when the run bootstrapped
   it), each worker's row with its later stages under it
-  ([The workers stage](#the-workers-stage)), the end-to-end verification's
+  ([The workers stage](#the-workers-stage)), the foreman's verdict when one is
+  placed ([Verifying the foreman](#verifying-the-foreman)), the end-to-end verification's
   verdict as verification words it (`✔` ready, else `!`), the operation
   record's location, and, on
   standard error, a final record that could not be written
@@ -1352,7 +1445,8 @@ commands bold cyan, and the Next heading bold.
   each worker's row and the Next block say what it needs. When nothing is
   left to do, it ends with the muted Paseo clients note.
 - **Next**: one block collecting what every stage left for the operator, in
-  the stages' order (workers, repositories, control plane, dispatch), each
+  the stages' order (workers, repositories, control plane, dispatch, the
+  foreman's verification), each
   next action once, after the workers it concerns, however many stages and
   workers name it: a deferred maintenance the workers, control-plane and
   dispatch stages all report is one step. A dispatch gate another stage's
@@ -1537,7 +1631,10 @@ worker's `release` is `skipped`, and a stopped worker's every verdict
 `stopped`. A worker with checkouts left unregistered keeps its `dispatch`
 outcome and verdict, is recorded not ready with each unregistered checkout and
 the rerun in its `details`, and leaves the operation `partial`; the dispatch
-record has no registration of its own.
+record has no registration of its own. With a foreman placed, the verification also carries
+the foreman's verdict (`foreman`, [Verifying the
+foreman](#verifying-the-foreman)); one not ready leaves the stage `pending` and
+the operation `partial`.
 
 ### Interruption
 
@@ -2012,6 +2109,8 @@ unchanged by where the plan was made.
 | Application | `src/application/bootstrap-backend.ts` | `applySavedBootstrap`: a saved bootstrap plan's bucket and file checks, its read-back (its review, a `PlanReview`), its exact apply, then the lock. |
 | Application | `src/application/plan-control-plane.ts` | Derives Paseo changes and saved live observations from worker inspections. |
 | Application | `src/application/apply-workers.ts` | `applyWorkers`: the workers stage ([host protocol §apply](host-protocol.md#apply)). |
+| Application | `src/application/verify-factory.ts`, `src/application/inspect-foreman.ts` | `verifyFactory`, the end-to-end verdict, the foreman's among it; `verifyForeman`, `host foreman inspect` on the foreman's host read by `inspectForeman`, then EC2 once a target was not read ([Verifying the foreman](#verifying-the-foreman)). |
+| Domain | `src/domain/foreman.ts` | The foreman inspection's document and parser, a target's presence (`targetPresence`), the verification rule (`targetReach`) and the foreman's verdict and next actions (`foremanVerdict`, `foremanGrant`). Pure. |
 | Application | `src/application/apply-repositories.ts` | `applyRepositories`: projects each approved worker manifest through the fixed repository host protocol and records synchronized, unresolved, and unmanaged results. |
 | Application | `src/application/upgrade.ts` | `upgradeSource`: factory.json's text read by its schema version's rule, a schema-1 one migrated; `upgradeFactory`: the refusals, the schema-1 backup's check, then apply's operation with the pin move (and any migration) shown in the review, and written under the lock once approved, a migrated document's backup kept first. |
 | Application | `src/application/instance-store.ts` | The `InstanceStore` port's create-only write (`create`) and what is at a path, links not followed (`entryKind`), the schema-1 backup's. |
@@ -2026,7 +2125,7 @@ unchanged by where the plan was made.
 | CLI adapter | `src/cli/presentation/plan.ts` | Every plan review and refusal in blocks: `planSection` (the target rows and an upgrade's pin move and schema-1 migration, the log archive's row, the infrastructure tally and changes with Terraform's symbols, then each stage's row with each worker's change), `bootstrapSection`, `reviewBlocks`, `savedPlanReport` and `savedBootstrapPlanReport` (`plan`'s saved plan and Next block), `planRefusalReport` (each `PlanRefusal`), `d11Report`, `staleReport` (a saved plan's) and `staleRunReport` (a plan made in the run, its ID never shown), `unknownPlanReport` and `damagedPlanReport`, with `describeStaleReason` and `describeUnexpectedPlan`, and the unready state bucket's and log archive's AWS CLI commands; `describeRemovalPlan`, still unstyled. |
 | CLI adapter | `src/cli/presentation/command-line.ts` | `fffactoryCommand`: a command a Next block names, with the `--instance` and `--profile` given, quoted for a POSIX shell (`shellWord`). |
 | CLI adapter | `src/cli/presentation/instance-source.ts` | `instanceHeader`: the command, its release, and the instance (`displayPath`, `describeSource`'s words). |
-| CLI adapter | `src/cli/presentation/apply.ts` | Apply's and upgrade's run: the `Applying` rows (`applyingSection`, `applyingRow`, `applyingLabelWidth`, `infrastructureApplyingRow`, `pinnedRow`, `progressRow`), the `Result` and the one Next block laid out from the complete `FactoryApply`, each line on its stream (`appliedLines`, `bootstrappedLines`, `failedLines`, `interruptedLines`), the runs that applied nothing (`refusedRunReport`), and an upgrade's pin notice (`pinNotice`). |
+| CLI adapter | `src/cli/presentation/apply.ts` | Apply's and upgrade's run: the `Applying` rows (`applyingSection`, `applyingRow`, `applyingLabelWidth`, `infrastructureApplyingRow`, `pinnedRow`, `progressRow`), the `Result` (the foreman's row among it, `foremanRow`) and the one Next block laid out from the complete `FactoryApply`, each line on its stream (`appliedLines`, `bootstrappedLines`, `failedLines`, `interruptedLines`), the runs that applied nothing (`refusedRunReport`), and an upgrade's pin notice (`pinNotice`). |
 | CLI adapter | `src/cli/presentation/workers.ts` | A worker's Result row across every stage that ran for it (`workerRow`, its status the worst stage's), and its enrollment's Next steps rendered from its `WorkerEnrollment` (`workerEnrollmentOf`, `enrollmentSteps`; [readiness §Where it is reported](readiness.md#where-it-is-reported)). |
 | CLI adapter | `src/cli/presentation/lock.ts` | A held lock and the lock refusal (`describeHeldLock`, `lockRefusalReport`; [provisioning §Lock](provisioning.md#lock)). |
 | CLI adapter | `src/cli/commands/plan.ts`, `src/cli/commands/apply.ts`, `src/cli/commands/upgrade.ts`, `src/cli/commands/planning.ts` | The commands, the approval at the terminal (`operatorApproval` shows the review), the `Applying` section as it streams (`applyingProgress`), the exit code of every outcome, writing each line on its stream (`reportApply`), and what they share: the header (`planningBasis`), `printReport` and `printPlanRefusal`, and an upgrade's pin state (`ApplyReporting.pin`). |

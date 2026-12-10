@@ -9,6 +9,7 @@
  * apply's record shows the factory may have changed since (`docs/specs/teardown.md`
  * §Operation record).
  */
+import type { ForemanVerification } from "./foreman";
 import type { LockHolder, LockRecord } from "./factory-lock";
 import { type FactoryId, type HostKey, parseHostKey, type Release } from "./instance";
 import { namespaced } from "./resource-naming";
@@ -180,6 +181,8 @@ export interface OperationVerification {
     readonly summary: string;
     readonly details: readonly string[];
   }[];
+  /** The foreman's verdict, when factory.json places one (`docs/specs/plan-apply.md`). */
+  readonly foreman?: ForemanVerification;
 }
 
 /** The worker a power operation acts on, and its machine's EC2 state as last read. */

@@ -170,15 +170,16 @@ export interface ForemanSeams {
 /**
  * A host's seams: port 6768, tailscaled for the address and every peer's identity, and each
  * target through the one selection point, its password read with the AWS CLI as `factory` with
- * the instance role alone (`INSTANCE_ROLE_AWS_ENV`).
+ * the instance role alone (`INSTANCE_ROLE_AWS_ENV`), or, for `host foreman inspect`, as
+ * `fffactory-admin` (`ADMIN_INSTANCE_ROLE_AWS_ENV`).
  */
-export function foremanSeams(system: { readonly run: ProcessRunner }): ForemanSeams {
+export function foremanSeams(
+  system: { readonly run: ProcessRunner },
+  awsEnv: Readonly<Record<string, string>> = INSTANCE_ROLE_AWS_ENV,
+): ForemanSeams {
   const node = tailscaled(system.run);
   const secret = (reference: Parameters<typeof readSecretValue>[1]) =>
-    readSecretValue(
-      (argv) => system.run(argv, TARGET_BUDGET_MS, { env: INSTANCE_ROLE_AWS_ENV }),
-      reference,
-    );
+    readSecretValue((argv) => system.run(argv, TARGET_BUDGET_MS, { env: awsEnv }), reference);
   return {
     port: FOREMAN_PORT,
     address: node,

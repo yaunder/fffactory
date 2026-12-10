@@ -33,6 +33,7 @@ export function fakeControlPlane(
   const calls: string[] = [];
   const installed: HostProjection[] = [];
   const controlPlane: ControlPlane = {
+    tailnetPort: "6767",
     health: async () => {
       calls.push("health");
       return health;

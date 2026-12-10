@@ -103,7 +103,7 @@ import { applyWorkers, type WorkersStageDependencies } from "./apply-workers";
 import { applyRepositories, type RepositoryOutcome } from "./apply-repositories";
 import { applyControlPlane, type ControlPlaneOutcome } from "./apply-control-plane";
 import { applyDispatch, type DispatchOutcome, type DispatchWorker } from "./apply-dispatch";
-import { verifyFactory, type FactoryVerification } from "./verify-factory";
+import { verifyFactory, type FactoryVerification, verifyForeman } from "./verify-factory";
 import type { ControlPlane, ControlPlaneHealth } from "./control-plane";
 import type { WorkflowQueue } from "./workflow-queue";
 import type { Approval } from "./approval";
@@ -1058,6 +1058,7 @@ async function phaseThree(
   await log.stage("reconciling", CONTROL_PLANE_STAGE);
   const post = await postWorkersStages(deps, controlPlane, workflowQueue, request, {
     factoryId: locked.target.factoryId,
+    region: locked.target.region,
     tag: about.tag,
     workers: about.outcomes,
     repositories: about.repositories,
@@ -1295,6 +1296,7 @@ async function postWorkersStages(
   request: FactoryApplyRequest,
   about: {
     readonly factoryId: FactoryId;
+    readonly region: string;
     readonly tag: string;
     readonly workers: readonly WorkerOutcome[];
     readonly repositories: readonly RepositoryOutcome[];
@@ -1371,11 +1373,25 @@ async function postWorkersStages(
   if (deps.interrupted()) return { interrupted: true };
   await about.onDispatch(dispatch.outcomes);
   await about.beforeVerification();
+  const placed = request.instance.foreman?.host;
+  const foreman =
+    placed === undefined
+      ? undefined
+      : await verifyForeman(
+          {
+            transport: deps.transport,
+            backendPort: controlPlane.tailnetPort,
+            machines: () => deps.machines.list(request.credentials, about.region, about.factoryId),
+          },
+          { foreman: placed, workers, view, tag },
+        );
+  if (deps.interrupted()) return { interrupted: true };
   const verification = verifyFactory({
     workers,
     repositories,
     controlPlane: controlOutcomes,
     dispatch: dispatch.outcomes,
+    ...(foreman === undefined ? {} : { foreman }),
   });
   return {
     repositories,

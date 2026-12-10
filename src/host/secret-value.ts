@@ -4,6 +4,7 @@
  * validation places it there). The value comes back as a `SecretMaterial`, never logged; a
  * failure is in fffactory's words only, the AWS error's name at most.
  */
+import { WORKER_ADMIN } from "../domain/host-protocol";
 import type { SecretReference } from "../domain/instance";
 import { SecretMaterial } from "../domain/secrets";
 import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
@@ -30,11 +31,20 @@ export const INSTANCE_ROLE_AWS_ENV = {
   AWS_CONFIG_FILE: "/dev/null",
   AWS_SHARED_CREDENTIALS_FILE: "/dev/null",
 };
+/**
+ * The same, as `fffactory-admin`, the account apply's verification logs in as to run `host foreman
+ * inspect`: its own home, and still the instance role alone.
+ */
+export const ADMIN_INSTANCE_ROLE_AWS_ENV = {
+  ...INSTANCE_ROLE_AWS_ENV,
+  HOME: `/home/${WORKER_ADMIN}`,
+};
 const AWS_ERROR = /An error occurred \(([A-Za-z][A-Za-z0-9.]{0,63})\)/;
 
 /**
  * Runs the AWS CLI's argv within the caller's deadline: as root with `AWS_ENV`, or, for the
- * foreman, as `factory` with `INSTANCE_ROLE_AWS_ENV`.
+ * foreman, as `factory` with `INSTANCE_ROLE_AWS_ENV` (`fffactory-admin` with
+ * `ADMIN_INSTANCE_ROLE_AWS_ENV`, for its inspection).
  */
 export type RunAsRoot = (argv: readonly string[]) => Promise<ProcessOutcome>;
 

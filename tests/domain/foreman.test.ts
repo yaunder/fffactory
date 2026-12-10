@@ -15,8 +15,20 @@ import {
   runsAcrossWorkers,
   stuckAgents,
   type TargetRead,
+  FOREMAN_INSPECT_COMMAND,
+  type ForemanInspection,
+  type ForemanObservation,
+  foremanInspectionJson,
+  foremanVerdict,
+  inspectedTargets,
+  parseForemanInspection,
+  type TargetPresence,
+  targetPresence,
+  targetReach,
   tailnetListenAddress,
 } from "../../src/domain/foreman";
+import type { MachineInventory, MachineState } from "../../src/domain/status";
+import type { PeerView, TailnetPeer } from "../../src/domain/tailnet";
 import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
 import type { Run, WorkerRuns } from "../../src/domain/run";
 
@@ -347,5 +359,328 @@ describe("where the foreman listens (foreman §The MCP surface)", () => {
     ["a hostname", "fff-aaaa1111-builder-1\n"],
   ])("never %s", (_, text) => {
     expect(tailnetListenAddress(text)).toBeUndefined();
+  });
+});
+
+const INSPECTION: ForemanInspection = {
+  protocol_version: 1,
+  hostname: `${FACTORY}-builder-1`,
+  service: "active",
+  configuration: { state: "read" },
+  targets: [
+    { key: BUILDER.key, state: "readable" },
+    { key: SPARE.key, state: "unknown", reason: "Paseo could not be reached" },
+  ],
+};
+
+describe("the foreman's inspection (host protocol §foreman inspect)", () => {
+  test("is run as the active release's host foreman inspect --json", () => {
+    expect([...FOREMAN_INSPECT_COMMAND]).toEqual([
+      "/opt/fffactory/current/bin/fffactory",
+      "host",
+      "foreman",
+      "inspect",
+      "--json",
+    ]);
+  });
+
+  test("reports every target read, readable or unknown with its reason, in order", () => {
+    expect(inspectedTargets(reads(listed(), unknown("Paseo could not be reached")))).toEqual([
+      { key: BUILDER.key, state: "readable" },
+      { key: SPARE.key, state: "unknown", reason: "Paseo could not be reached" },
+    ]);
+  });
+
+  test("is read back exactly as written", () => {
+    const text = foremanInspectionJson(INSPECTION);
+    expect(parseForemanInspection(text)).toEqual({ ok: true, document: INSPECTION });
+    expect(text.endsWith("}")).toBe(true);
+    expect(Object.keys(JSON.parse(text))).toEqual([
+      "protocol_version",
+      "hostname",
+      "service",
+      "configuration",
+      "targets",
+    ]);
+  });
+
+  test("without its configuration it reports why, and no targets, never an empty list", () => {
+    const unconfigured: ForemanInspection = {
+      ...INSPECTION,
+      service: "failed",
+      configuration: { state: "unreadable", reason: `${FOREMAN_CONFIGURATION} is missing` },
+      targets: null,
+    };
+    expect(parseForemanInspection(foremanInspectionJson(unconfigured))).toEqual({
+      ok: true,
+      document: unconfigured,
+    });
+    const listedAnyway = { ...JSON.parse(foremanInspectionJson(unconfigured)), targets: [] };
+    expect(parseForemanInspection(JSON.stringify(listedAnyway))).toEqual({
+      ok: false,
+      kind: "invalid",
+      problem: "targets must be null exactly when the configuration was not read",
+    });
+  });
+
+  test("an addition is ignored; another major version is refused", () => {
+    const added = { ...JSON.parse(foremanInspectionJson(INSPECTION)), extra: true };
+    expect(parseForemanInspection(JSON.stringify(added))).toEqual({
+      ok: true,
+      document: INSPECTION,
+    });
+    const other = { ...JSON.parse(foremanInspectionJson(INSPECTION)), protocol_version: 2 };
+    expect(parseForemanInspection(JSON.stringify(other))).toEqual({
+      ok: false,
+      kind: "unsupported_version",
+      version: 2,
+    });
+  });
+
+  test.each([
+    ["a service state it does not know", { service: "sleeping" }, "service is not a known state"],
+    ["a malformed hostname", { hostname: "a b" }, "hostname is missing or malformed"],
+    [
+      "a target state it does not know",
+      { targets: [{ key: "builder-1", state: "slow" }] },
+      "targets[0].state is not a known state",
+    ],
+    [
+      "an unknown target without its reason",
+      { targets: [{ key: "builder-1", state: "unknown" }] },
+      "targets[0].reason is missing or malformed",
+    ],
+    [
+      "a malformed key",
+      { targets: [{ key: "Builder 1", state: "readable" }] },
+      "targets[0].key is missing or malformed",
+    ],
+    [
+      "a reason over two lines",
+      { targets: [{ key: "builder-1", state: "unknown", reason: "a\nb" }] },
+      "targets[0].reason is missing or malformed",
+    ],
+  ])("%s is refused without quoting it", (_case, change, problem) => {
+    const document = { ...JSON.parse(foremanInspectionJson(INSPECTION)), ...change };
+    expect(parseForemanInspection(JSON.stringify(document))).toEqual({
+      ok: false,
+      kind: "invalid",
+      problem,
+    });
+  });
+});
+
+const RUNNING_ONLINE: TargetPresence = { running: true, online: true };
+
+describe("what apply verifies of the foreman's reach (plan and apply §Verifying the foreman)", () => {
+  test("a readable target passes whatever EC2 and the tailnet say", () => {
+    expect(targetReach({ key: BUILDER.key, state: "readable" }, RUNNING_ONLINE)).toEqual({
+      key: BUILDER.key,
+      reach: "readable",
+    });
+  });
+
+  test.each([
+    ["running and online", RUNNING_ONLINE, "unreadable"],
+    ["running and offline", { running: true, online: false }, "unknown"],
+    ["not running, though online", { running: false, online: true }, "unknown"],
+    ["neither running nor online", { running: false, online: false }, "unknown"],
+    ["online, EC2's inventory not read", { running: null, online: true }, "unreadable"],
+    ["offline, EC2's inventory not read", { running: null, online: false }, "unknown"],
+  ] as const)("a target not read, %s, is %s", (_case, presence, reach) => {
+    expect(
+      targetReach(
+        { key: SPARE.key, state: "unknown", reason: "Paseo could not be reached" },
+        presence,
+      ),
+    ).toEqual({ key: SPARE.key, reach, reason: "Paseo could not be reached", presence });
+  });
+
+  test("EC2 says running only of the target's one running machine, and nothing when not read", () => {
+    const inventory = (...states: MachineState[]): MachineInventory => ({
+      kind: "machines",
+      machines: states.map((state, index) => ({
+        instanceId: `i-${index}`,
+        state,
+        hostKey: "spare-1",
+      })),
+    });
+    const view = { kind: "peers", peers: [] } as const;
+    const running = (inventoryRead: MachineInventory | undefined) =>
+      targetPresence(inventoryRead, view, { key: SPARE.key, hostname: SPARE.hostname }, "tag:f")
+        .running;
+    expect(running(inventory("running"))).toBe(true);
+    expect(running(inventory("stopped"))).toBe(false);
+    expect(running(inventory("pending"))).toBe(false);
+    expect(running(inventory("running", "running"))).toBe(false);
+    expect(running(inventory())).toBe(false);
+    expect(running({ kind: "unavailable", reason: "AccessDenied" })).toBeNull();
+    expect(running(undefined)).toBeNull();
+  });
+
+  test("the tailnet says online only of the one tagged device carrying the target's name, online", () => {
+    const device = (overrides: Partial<TailnetPeer> = {}): TailnetPeer => ({
+      hostName: SPARE.hostname,
+      dnsName: `${SPARE.hostname}.example.ts.net.`,
+      addresses: ["100.64.0.9"],
+      online: true,
+      sshHostKeys: [],
+      tags: ["tag:f"],
+      ...overrides,
+    });
+    const online = (view: PeerView) =>
+      targetPresence(undefined, view, { key: SPARE.key, hostname: SPARE.hostname }, "tag:f").online;
+    expect(online({ kind: "peers", peers: [device()] })).toBe(true);
+    expect(online({ kind: "peers", peers: [device({ online: false })] })).toBe(false);
+    expect(online({ kind: "peers", peers: [device({ tags: [] })] })).toBe(false);
+    expect(online({ kind: "peers", peers: [device(), device()] })).toBe(false);
+    expect(online({ kind: "peers", peers: [] })).toBe(false);
+    expect(online({ kind: "daemon_unreachable" })).toBe(false);
+  });
+});
+
+const FOREMAN_HOST = { key: BUILDER.key, hostname: BUILDER.hostname };
+const DECLARED = [FOREMAN_HOST, { key: SPARE.key, hostname: SPARE.hostname }];
+const GRANT =
+  "Grant the factory's tag (tailscale.tag in factory.json) access to its own hosts on tcp:6767 in the tailnet policy, so the foreman on fff-aaaa1111-builder-1 can read their agents, then rerun `fffactory apply`.";
+const CHECK_SERVICE =
+  "Check `systemctl status fffactory-foreman.service` on fff-aaaa1111-builder-1, then rerun `fffactory apply`.";
+
+describe("the foreman's verdict (plan and apply §Verifying the foreman)", () => {
+  const judge = (
+    observation: ForemanObservation,
+    presence: (key: HostKey) => TargetPresence = () => RUNNING_ONLINE,
+  ) =>
+    foremanVerdict(
+      { foreman: FOREMAN_HOST, declared: DECLARED, port: "6767" },
+      observation,
+      presence,
+    );
+  const inspected = (change: Partial<ForemanInspection>): ForemanObservation => ({
+    kind: "inspected",
+    inspection: { ...INSPECTION, ...change },
+  });
+  const readable: ForemanInspection["targets"] = [
+    { key: BUILDER.key, state: "readable" },
+    { key: SPARE.key, state: "readable" },
+  ];
+  const allReadable = inspected({ targets: readable });
+
+  test("every target readable and the service active: ready", () => {
+    expect(judge(allReadable)).toEqual({
+      ...FOREMAN_HOST,
+      state: "inspected",
+      service: "active",
+      targets: [
+        { key: BUILDER.key, reach: "readable" },
+        { key: SPARE.key, reach: "readable" },
+      ],
+      ready: true,
+      summary: "The foreman on builder-1 reads every worker",
+      details: [],
+      nextActions: [],
+    });
+  });
+
+  test("a running, online target it cannot read fails it, its Next naming the tailnet grant", () => {
+    const verdict = judge(inspected({}));
+    expect(verdict.ready).toBe(false);
+    expect(verdict.summary).toBe("The foreman on builder-1 cannot read 1 of 2 workers");
+    expect(verdict.details).toEqual(["spare-1 cannot be read: Paseo could not be reached"]);
+    expect(verdict.nextActions).toEqual([{ keys: [SPARE.key], action: GRANT }]);
+  });
+
+  test("a stopped or offline target it cannot read is reported unknown and fails nothing", () => {
+    const stopped = judge(inspected({}), () => ({ running: false, online: false }));
+    expect(stopped.ready).toBe(true);
+    expect(stopped.summary).toBe(
+      "The foreman on builder-1 reads 1 of 2 workers; the others are not running and online",
+    );
+    expect(stopped.details).toEqual([
+      "spare-1 is unknown, EC2 not reporting it running: Paseo could not be reached",
+    ]);
+    expect(stopped.nextActions).toEqual([]);
+    const offline = judge(inspected({}), () => ({ running: true, online: false }));
+    expect(offline.ready).toBe(true);
+    expect(offline.details).toEqual([
+      "spare-1 is unknown, the tailnet not reporting it online: Paseo could not be reached",
+    ]);
+  });
+
+  test("EC2's inventory not read: an online target it cannot read fails it, naming the grant; an offline one is unknown", () => {
+    const online = judge(inspected({}), () => ({ running: null, online: true }));
+    expect(online.ready).toBe(false);
+    expect(online.summary).toBe("The foreman on builder-1 cannot read 1 of 2 workers");
+    expect(online.details).toEqual(["spare-1 cannot be read: Paseo could not be reached"]);
+    expect(online.nextActions).toEqual([{ keys: [SPARE.key], action: GRANT }]);
+    const offline = judge(inspected({}), () => ({ running: null, online: false }));
+    expect(offline.ready).toBe(true);
+    expect(offline.summary).toBe(
+      "The foreman on builder-1 reads 1 of 2 workers; the others are not running and online",
+    );
+    expect(offline.details).toEqual([
+      "spare-1 is unknown, the tailnet not reporting it online and EC2's inventory not read: Paseo could not be reached",
+    ]);
+    expect(offline.nextActions).toEqual([]);
+  });
+
+  test("a service that is not active fails it, whatever it reads", () => {
+    const verdict = judge(inspected({ service: "failed", targets: readable }));
+    expect(verdict.ready).toBe(false);
+    expect(verdict.summary).toBe("The foreman on builder-1 is not ready");
+    expect(verdict.details).toEqual(["fffactory-foreman.service is failed"]);
+    expect(verdict.nextActions).toEqual([{ keys: [BUILDER.key], action: CHECK_SERVICE }]);
+  });
+
+  test("a configuration it cannot read fails it, with no targets judged", () => {
+    const verdict = judge(
+      inspected({
+        configuration: { state: "unreadable", reason: `${FOREMAN_CONFIGURATION} is missing` },
+        targets: null,
+      }),
+    );
+    expect(verdict.ready).toBe(false);
+    expect(verdict.targets).toBeNull();
+    expect(verdict.details).toEqual(["/etc/fffactory/foreman.json is missing"]);
+    expect(verdict.nextActions).toEqual([{ keys: [BUILDER.key], action: CHECK_SERVICE }]);
+  });
+
+  test("a declared host its configuration does not name fails it", () => {
+    const verdict = judge(inspected({ targets: [{ key: BUILDER.key, state: "readable" }] }));
+    expect(verdict.ready).toBe(false);
+    expect(verdict.details).toEqual(["Its configuration does not name spare-1"]);
+    expect(verdict.nextActions).toEqual([{ keys: [BUILDER.key], action: CHECK_SERVICE }]);
+  });
+
+  test("its host stopped: nothing is checked, and nothing fails", () => {
+    expect(judge({ kind: "stopped" })).toEqual({
+      ...FOREMAN_HOST,
+      state: "stopped",
+      service: null,
+      targets: null,
+      ready: true,
+      summary: "The foreman's host builder-1 is stopped: nothing was checked",
+      details: [],
+      nextActions: [],
+    });
+  });
+
+  test("its host skipped: not inspected, the skip's own next action covering it", () => {
+    const verdict = judge({ kind: "skipped" });
+    expect(verdict).toMatchObject({ state: "not_inspected", ready: false, nextActions: [] });
+    expect(verdict.summary).toBe("The foreman was not inspected: builder-1 was skipped");
+  });
+
+  test("an inspection that could not be had: not inspected, with its reason, then a rerun", () => {
+    const verdict = judge({
+      kind: "not_read",
+      reason: "the connection timed out",
+      nextAction: "Rerun `fffactory apply`",
+    });
+    expect(verdict).toMatchObject({ state: "not_inspected", ready: false });
+    expect(verdict.summary).toBe("The foreman could not be inspected: the connection timed out");
+    expect(verdict.nextActions).toEqual([
+      { keys: [BUILDER.key], action: "Rerun `fffactory apply`" },
+    ]);
   });
 });

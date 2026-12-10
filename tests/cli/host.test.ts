@@ -21,6 +21,8 @@ import { type WorkInspection, workInspectionJson } from "../../src/domain/work-i
 import type { CollectionReport } from "../../src/host/collect";
 import type { HostCollection } from "../../src/host/collection";
 import type { ForemanServing } from "../../src/host/foreman-server";
+import { type ForemanInspection, foremanInspectionJson } from "../../src/domain/foreman";
+import type { HostKey } from "../../src/domain/instance";
 import { harness } from "../support/cli-harness";
 import { fakeWorker, inspection, verification } from "../support/fake-workers";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
@@ -616,6 +618,58 @@ describe("fffactory host foreman serve (foreman §The MCP surface)", () => {
     expect(await run(["host", "foreman", "serve"], cli.context)).toBe(1);
     expect(cli.err).toEqual([
       "fffactory host foreman serve: run it as factory, never root; its service runs it",
+    ]);
+    expect(ran()).toBe(false);
+  });
+});
+
+describe("fffactory host foreman inspect (host protocol §foreman inspect)", () => {
+  const INSPECTED: ForemanInspection = {
+    protocol_version: 1,
+    hostname: HOST,
+    service: "active",
+    configuration: { state: "read" },
+    targets: [
+      { key: "builder-1" as HostKey, state: "readable" },
+      { key: "spare-1" as HostKey, state: "unknown", reason: "Paseo could not be reached" },
+    ],
+  };
+
+  function inspecting(root = false) {
+    let ran = false;
+    const worker = fakeWorker(inspection(HOST), {
+      isRoot: () => root,
+      inspectForeman: async () => {
+        ran = true;
+        return INSPECTED;
+      },
+    });
+    return { cli: harness(new MemoryInstanceStore(), {}, { worker }), ran: () => ran };
+  }
+
+  test("prints the inspection, whatever it found, and exits 0", async () => {
+    const { cli } = inspecting();
+    expect(await run(["host", "foreman", "inspect", "--json"], cli.context)).toBe(0);
+    expect(cli.out).toEqual([foremanInspectionJson(INSPECTED)]);
+    expect(cli.err).toEqual([]);
+  });
+
+  test("refuses without --json: the host protocol is JSON", async () => {
+    const { cli, ran } = inspecting();
+    expect(await run(["host", "foreman", "inspect"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host foreman inspect: the host protocol is JSON; pass --json",
+    ]);
+    expect(ran()).toBe(false);
+  });
+
+  test("refuses root: apply runs it unprivileged, as fffactory-admin", async () => {
+    const { cli, ran } = inspecting(true);
+    expect(await run(["host", "foreman", "inspect", "--json"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host foreman inspect: run it unprivileged, never as root; `fffactory apply` runs it as fffactory-admin",
     ]);
     expect(ran()).toBe(false);
   });

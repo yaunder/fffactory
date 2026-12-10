@@ -177,7 +177,8 @@ async function available(system: WorkerSystem): Promise<number | null> {
   }
 }
 
-async function service(run: ProcessRunner, name: string): Promise<ServiceObservation> {
+/** `systemctl is-active NAME.service`'s state; anything it does not print as one is `unknown`. */
+export async function service(run: ProcessRunner, name: string): Promise<ServiceObservation> {
   const outcome = await run(["systemctl", "is-active", `${name}.service`], SERVICE_TIMEOUT_MS, {
     env: SYSTEM_ENVIRONMENT,
   });

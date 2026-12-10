@@ -279,6 +279,14 @@ operation of that activator and lock
 sudo -n /usr/local/libexec/fffactory-activate work inspect
 ```
 
+Apply's verification reads what the foreman reads with one more, read-only
+command, run over SSH unprivileged as `fffactory-admin`, as `host inspect` is,
+never through the activator ([foreman inspect](#foreman-inspect)):
+
+```text
+/opt/fffactory/current/bin/fffactory host foreman inspect --json
+```
+
 Four subcommands go neither over SSH nor through the activator, each run as
 `factory`: the dispatch skill runs `host dispatch run`, the worker's dispatcher
 ([dispatch run](#dispatch-run)); the Python dispatcher of a release before it
@@ -903,7 +911,8 @@ WantedBy=multi-user.target
   `Requisite`, `BindsTo` or `PartOf`: Paseo's restarts never reach it.
 - Its health is not `host verify`'s, and it is not among the services a worker
   reports (`WORKER_SERVICES`); apply's verification of what it reads is
-  [plan and apply](plan-apply.md)'s.
+  [plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)'s,
+  through [foreman inspect](#foreman-inspect).
 
 Tests: `tests/domain/foreman-installation.test.ts` reads every directive above
 from the unit text, and makes the configuration from the foreman's host's
@@ -1497,6 +1506,88 @@ and it never takes the host-operation lock. It reads
 | As root | 1, nothing: `run it as factory, never root; its service runs it` on standard error |
 | With anything else | 1, nothing |
 
+## foreman inspect
+
+```text
+/opt/fffactory/current/bin/fffactory host foreman inspect --json
+```
+
+What the foreman on this host reads
+([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)).
+Apply's verification runs it on the foreman's host over SSH, unprivileged as
+`fffactory-admin`, with the active release's executable, and not through the
+activator, so it needs no root and never waits on the host-operation lock. It
+reads `/etc/fffactory/foreman.json` (root's, 0644), asks `systemctl is-active
+fffactory-foreman.service` as [inspect](#what-it-reads) asks its services, and
+reads every target the configuration names through the foreman's own reads
+([foreman §Reading every target](foreman.md#reading-every-target)): each
+concurrently, within its own budget, its password read by reference with the
+AWS CLI as `fffactory-admin` with the instance role alone
+(`ADMIN_INSTANCE_ROLE_AWS_ENV`: `HOME=/home/fffactory-admin`, no AWS
+configuration or credentials file), held only in memory. It changes nothing
+(`workerForemanInspector`, `src/host/foreman-inspect.ts`).
+
+`@unverified-intent`: that `fffactory-admin` reads each target's password with
+the instance role (IMDSv2, hop limit 1, which any local account reaches) and
+reaches each target's execution backend over the tailnet as the foreman's
+service does is not yet proven on a live host; its tests run no AWS CLI and
+reach no tailnet. The first apply with a foreman placed is the first to run it.
+
+### Document, protocol version 1
+
+```json
+{
+  "protocol_version": 1,
+  "hostname": "fff-aaaa1111-builder-1",
+  "service": "active",
+  "configuration": { "state": "read" },
+  "targets": [
+    { "key": "builder-1", "state": "readable" },
+    { "key": "builder-2", "state": "unknown", "reason": "Paseo could not be reached" }
+  ]
+}
+```
+
+| Field | Values |
+| --- | --- |
+| `hostname` | The OS hostname, as [inspect](#what-it-reads) reports it: `unknown` when it is not a short token. |
+| `service` | What `systemctl is-active fffactory-foreman.service` prints, among [inspect's service states](#document-protocol-version-1); else `unknown`. |
+| `configuration` | `{"state": "read"}`, or `{"state": "unreadable", "reason"}`: missing, unreadable or invalid, the reason the foreman's own (`/etc/fffactory/foreman.json is missing`), naming a field, never its value. |
+| `targets` | Every target the configuration names, in its order: `{"key", "state": "readable"}` once its runs were listed, or `{"key", "state": "unknown", "reason"}`, fffactory's reason (`Paseo could not be reached`, `reading the target timed out`, `Paseo password: reading its secret failed (AccessDeniedException)`), never an address, a password or a client's message. `null` exactly when the configuration was not read: an unconfigured foreman never reads as one with no targets. |
+
+Keys keep this order (`foremanInspectionJson`, `src/domain/foreman.ts`). It
+carries states and fffactory's words, never an instruction: the next actions
+apply names it builds itself, from factory.json.
+
+| Run | Exit and output |
+| --- | --- |
+| Unprivileged | 0 whatever it found, the document on standard output |
+| As root | 1, nothing: ``run it unprivileged, never as root; `fffactory apply` runs it as fffactory-admin`` on standard error |
+| Without `--json`, or with anything else | 1, nothing |
+
+### The CLI side
+
+`inspectForeman` (`src/application/inspect-foreman.ts`) runs it within 60 s and
+trusts the answer only for the host it asked (its `hostname`, ignoring case);
+anything else is not read, in fffactory's words, the output never quoted:
+
+| Result of running it | Reads as |
+| --- | --- |
+| Exit 0 and a valid document for the host asked | `inspected` |
+| Exit 0 and a document for another host | not read: `its answer is for another host` |
+| Exit 0 and output that is not a valid document | not read: `its answer is not a foreman inspection: PROBLEM` |
+| Another major version | not read: `the foreman's inspection speaks protocol version N` |
+| Any other exit status | not read: `the foreman's inspection exited with status N` |
+| Every transport failure | not read, in [work inspect](#the-cli-side-2)'s words for it |
+
+Tests: `tests/host/foreman-inspect.test.ts` (the service's state, every target
+readable or unknown, a throwing adapter's message never reported, a missing or
+invalid configuration, the password read as `fffactory-admin`),
+`tests/cli/host.test.ts` (the command, its refusals), and the shared fixtures
+`foreman-inspection.json` and `foreman-unconfigured.json` in
+`tests/host/protocol-contract.test.ts`, produced by the worker side byte for
+byte and read back by the CLI side over the transport.
+
 ## Layer mapping
 
 | Layer | Module | Responsibility |
@@ -1516,6 +1607,9 @@ and it never takes the host-operation lock. It reads
 | Application | `src/application/inspect-worker.ts` | `inspectWorker`: runs inspect over the transport and reads the answer. |
 | Application | `src/application/inspect-work.ts` | `inspectWork`: runs `work inspect` through the activator and reads the answer, trusting it only for that worker. |
 | Application | `src/application/inspect-dispatch.ts` | Runs fixed dispatch inspection over the transport and reads the answer. |
+| Domain | `src/domain/foreman.ts` | The foreman inspection's document, `foremanInspectionJson`, `parseForemanInspection`, `FOREMAN_INSPECT_COMMAND`. Pure. |
+| Application | `src/application/inspect-foreman.ts` | `inspectForeman`: runs `host foreman inspect` over the transport and reads the answer, trusting it only for the host asked. |
+| Worker | `src/host/foreman-inspect.ts` | `workerForemanInspector`: the service's state and every target read through the foreman's reads. |
 | Application | `src/application/apply-workers.ts` | `applyWorkers`: the workers stage. |
 | Infrastructure | `src/infrastructure/ssh-transport.ts` | `sshTransport`: the private known_hosts file, the ssh command and environment, streamed standard input, outcome classification. |
 | Infrastructure | `src/infrastructure/tailscale-peers.ts` | `tailscalePeers` over `tailscale status --json`. |

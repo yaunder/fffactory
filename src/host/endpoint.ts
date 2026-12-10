@@ -11,7 +11,9 @@ import { type HostDispatch, workerDispatch } from "./dispatch";
 import { type DispatchCaller, type HostDispatcher, workerDispatcher } from "./dispatcher";
 import { type HostWork, workerWork } from "./work";
 import type { HostCollector } from "./collection";
-import { type HostForeman, workerForeman } from "./foreman-server";
+import { foremanSeams, type HostForeman, workerForeman } from "./foreman-server";
+import { type ForemanInspector, workerForemanInspector } from "./foreman-inspect";
+import { ADMIN_INSTANCE_ROLE_AWS_ENV } from "./secret-value";
 
 export interface WorkerEndpoint
   extends HostInspector,
@@ -23,7 +25,8 @@ export interface WorkerEndpoint
     HostDispatcher,
     HostWork,
     HostCollector,
-    HostForeman {
+    HostForeman,
+    ForemanInspector {
   /** Whether this process runs as root, as `host apply` and `host verify` need. */
   isRoot(): boolean;
 }
@@ -46,6 +49,10 @@ export function workerEndpoint(
   const dispatcher = workerDispatcher(system, caller);
   const work = workerWork(system);
   const foreman = workerForeman(system);
+  const foremanInspector = workerForemanInspector(
+    system,
+    foremanSeams(system, ADMIN_INSTANCE_ROLE_AWS_ENV),
+  );
   return {
     inspect: () => inspector.inspect(),
     apply: () => applier.apply(),
@@ -64,6 +71,7 @@ export function workerEndpoint(
     inspectWork: () => work.inspectWork(),
     collect: () => collector.collect(),
     serveForeman: () => foreman.serveForeman(),
+    inspectForeman: () => foremanInspector.inspectForeman(),
     isRoot: system.isRoot,
   };
 }

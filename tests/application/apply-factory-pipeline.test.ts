@@ -1004,3 +1004,100 @@ describe("a factory with the log archive (host protocol §The host projection, w
     expect(await status(plain)).toMatchObject({ status: "not_ready" });
   });
 });
+
+describe("verifying the foreman's reach (plan-apply §Verifying the foreman)", () => {
+  /** builder-1, the foreman's host, whose foreman reads its targets as `unreadable` says. */
+  function foremanFleet(unreadableTargets: Readonly<Record<string, string>> = {}) {
+    const name = `${FACTORY}-builder-1`;
+    const worker = installableWorker(
+      appliedRecord(name, "0.3.0", { verification: verification(name, "enrolled") }),
+      { inspection: currentWorker("builder-1"), unreadableTargets },
+    );
+    return workerFleet(["builder-1"], { [name]: worker });
+  }
+
+  test("runs host foreman inspect on the foreman's host after dispatch, and records its verdict", async () => {
+    const fleet = foremanFleet();
+    const {
+      deps,
+      request,
+      world: { lockStore },
+    } = pipeline(
+      requestingDispatch(),
+      {
+        controlPlane: fakeControlPlane("healthy", agentsIn()).controlPlane,
+        workflowQueue: fakeQueue({ changed: true }).queue,
+      },
+      fleet,
+    );
+    const result = await applyFactory(deps, request);
+    if (result.kind !== "applied") throw new Error(`expected applied, got ${result.kind}`);
+    expect(result.verification?.foreman).toMatchObject({
+      key: "builder-1",
+      state: "inspected",
+      ready: true,
+      targets: [{ key: "builder-1", reach: "readable" }],
+    });
+    expect(result.verification?.ready).toBe(true);
+    const inspections = fleet.transport.calls.filter(({ command }) => command.includes("foreman"));
+    expect(inspections.map(({ worker, command }) => [worker.hostname, command])).toEqual([
+      [B1, ["/opt/fffactory/current/bin/fffactory", "host", "foreman", "inspect", "--json"]],
+    ]);
+    // Every target read: EC2 was read once, for the stopped workers, never again.
+    expect(fleet.machines.reads).toBe(1);
+    expect(lockStore.operationWrites.at(-1)).toMatchObject({
+      status: "succeeded",
+      verification: { ready: true, foreman: { key: "builder-1", ready: true } },
+    });
+  });
+
+  test("a running, online worker it cannot read leaves the apply partial, naming the grant", async () => {
+    const fleet = foremanFleet({ "builder-1": "Paseo could not be reached" });
+    fleet.machines.inventory = { kind: "machines", machines: [machine("builder-1", "running")] };
+    const {
+      deps,
+      request,
+      world: { lockStore },
+    } = pipeline(
+      requestingDispatch(),
+      {
+        controlPlane: fakeControlPlane("healthy", agentsIn()).controlPlane,
+        workflowQueue: fakeQueue({ changed: true }).queue,
+      },
+      fleet,
+    );
+    const result = await applyFactory(deps, request);
+    if (result.kind !== "applied") throw new Error(`expected applied, got ${result.kind}`);
+    expect(result.verification).toMatchObject({
+      ready: false,
+      summary: "The factory is not ready: the foreman needs attention",
+      foreman: {
+        ready: false,
+        targets: [{ key: "builder-1", reach: "unreadable", reason: "Paseo could not be reached" }],
+        nextActions: [{ keys: ["builder-1"], action: expect.stringContaining("tcp:6767") }],
+      },
+    });
+    // Once for the stopped workers, once more for the target it did not read.
+    expect(fleet.machines.reads).toBe(2);
+    expect(lockStore.operationWrites.at(-1)).toMatchObject({
+      status: "partial",
+      stages: expect.arrayContaining([{ name: "verification", status: "pending" }]),
+    });
+  });
+
+  test("without a foreman placed, nothing of it is checked", async () => {
+    const fleet = foremanFleet();
+    const { deps, request } = pipeline(
+      declaring("builder-1"),
+      {
+        controlPlane: fakeControlPlane("healthy", agentsIn()).controlPlane,
+        workflowQueue: fakeQueue({ changed: true }).queue,
+      },
+      fleet,
+    );
+    const result = await applyFactory(deps, request);
+    if (result.kind !== "applied") throw new Error(`expected applied, got ${result.kind}`);
+    expect(result.verification?.foreman).toBeUndefined();
+    expect(fleet.transport.calls.some(({ command }) => command.includes("foreman"))).toBe(false);
+  });
+});

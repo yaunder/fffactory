@@ -36,6 +36,7 @@ import {
   dispatchState,
   describeDispatch,
 } from "../../../src/domain/dispatch-readiness";
+import type { ForemanVerification } from "../../../src/domain/foreman";
 import type { FactoryId, HostKey, Release } from "../../../src/domain/instance";
 import type { FactoryPlanReview, PlanReview } from "../../../src/domain/plan";
 import { HOST_PROTOCOL_VERSION } from "../../../src/domain/protocol-fields";
@@ -1437,5 +1438,111 @@ describe("a run that applied nothing (plan-apply §Apply, §Upgrade)", () => {
       "  Then upgrade again:",
       `    $ fffactory upgrade ${FLAGS}`,
     ]);
+  });
+});
+
+describe("the foreman's verification in the Result (plan-apply §Verifying the foreman)", () => {
+  const GRANT =
+    "Grant the factory's tag (tailscale.tag in factory.json) access to its own hosts on tcp:6767 in the tailnet policy, so the foreman on fff-abcd1234-builder-1 can read their agents, then rerun `fffactory apply`.";
+  const stages = {
+    workers: [installed("builder-1"), installed("builder-2")],
+    repositories: [synchronized("builder-1"), synchronized("builder-2")],
+    controlPlane: [appliedPlane("builder-1"), appliedPlane("builder-2")],
+    dispatch: [
+      { ...worker("builder-1"), kind: "active", changed: false, gates: [] },
+      { ...worker("builder-2"), kind: "not_requested" },
+    ] as DispatchOutcome[],
+  };
+  function withForeman(foreman: ForemanVerification): Applied {
+    return applied({
+      ...stages,
+      verification: verifyFactory({ ...stages, foreman }),
+    });
+  }
+  const base = { ...worker("builder-1"), service: "active" } as const;
+
+  test("one it reads every worker with: a ready row, no Next block", () => {
+    const { out } = streams(
+      appliedLines(
+        withForeman({
+          ...base,
+          state: "inspected",
+          targets: [
+            { key: "builder-1" as HostKey, reach: "readable" },
+            { key: "builder-2" as HostKey, reach: "readable" },
+          ],
+          ready: true,
+          summary: "The foreman on builder-1 reads every worker",
+          details: [],
+          nextActions: [],
+        }),
+        APPLY,
+        PLAIN,
+      ),
+    );
+    expect(out.slice(out.indexOf(RESULT) + 10, out.indexOf(RESULT) + 12)).toEqual([
+      "  ✔ Foreman            The foreman on builder-1 reads every worker",
+      "  ✔ Verification       The factory is ready: every worker is verified end to end",
+    ]);
+    expect(out).not.toContain(NEXT);
+  });
+
+  test("a worker it cannot read: the row, each target under it, and the grant in the Next block", () => {
+    const { out, err } = streams(
+      appliedLines(
+        withForeman({
+          ...base,
+          state: "inspected",
+          targets: [
+            { key: "builder-1" as HostKey, reach: "readable" },
+            {
+              key: "builder-2" as HostKey,
+              reach: "unreadable",
+              reason: "Paseo could not be reached",
+              presence: { running: true, online: true },
+            },
+          ],
+          ready: false,
+          summary: "The foreman on builder-1 cannot read 1 of 2 workers",
+          details: ["builder-2 cannot be read: Paseo could not be reached"],
+          nextActions: [{ keys: ["builder-2" as HostKey], action: GRANT }],
+        }),
+        APPLY,
+        PLAIN,
+      ),
+    );
+    expect(err).toEqual([]);
+    expect(out.slice(out.indexOf(RESULT) + 10)).toEqual([
+      "  ! Foreman            The foreman on builder-1 cannot read 1 of 2 workers",
+      "    builder-2 cannot be read: Paseo could not be reached",
+      "  ! Verification       The factory is not ready: the foreman needs attention",
+      `    Operation record   ${RECORD}`,
+      "",
+      NEXT,
+      `  builder-2: ${GRANT}`,
+      PASEO,
+    ]);
+  });
+
+  test("its host stopped: a row without a status, saying nothing was checked", () => {
+    const { out } = streams(
+      appliedLines(
+        withForeman({
+          ...worker("builder-1"),
+          state: "stopped",
+          service: null,
+          targets: null,
+          ready: true,
+          summary: "The foreman's host builder-1 is stopped: nothing was checked",
+          details: [],
+          nextActions: [],
+        }),
+        APPLY,
+        PLAIN,
+      ),
+    );
+    expect(out).toContain(
+      "    Foreman            The foreman's host builder-1 is stopped: nothing was checked",
+    );
   });
 });

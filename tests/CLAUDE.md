@@ -147,7 +147,10 @@ text's SHA-256 as its configuration (and, as `host inspect` does for one carryin
 references, its control-plane part's SHA-256 apart), so a plan or `status` after an apply sees exactly
 the drift, or the clean rerun, a real worker would. `status`'s unit tests
 (`application/status.test.ts`) do not: they still digest with `FAKE_SHA256`, which gives
-every text the same constant, so they cannot see a projection that drifted. `declaring`
+every text the same constant, so they cannot see a projection that drifted. An
+`installableWorker` answers `host foreman inspect` from its last projection too
+(`foremanAnswer`): every target its foreman is told of readable but those
+`unreadableTargets` names, or, without the foreman, its configuration missing. `declaring`
 gives every host lanes, one slot each, and its own Paseo password reference, as completeness
 requires (`paseoPasswordArn`, builder-1's `PASEO_PASSWORD_ARN`), unless given another;
 `withoutLanes` takes a host's lanes away (a schema-1 host, or an incomplete one),

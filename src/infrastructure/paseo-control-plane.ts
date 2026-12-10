@@ -61,6 +61,7 @@ export function paseoControlPlane(transport: HostTransport): ControlPlane {
       ...(stdin ? { stdin } : {}),
     });
   return {
+    tailnetPort: PASEO_PORT,
     async health(worker): Promise<ControlPlaneHealth> {
       const outcome = await run(worker, healthCommand(worker));
       if (outcome.kind !== "completed") return "unreachable";

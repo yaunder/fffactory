@@ -237,6 +237,14 @@ configuration's order:
 No target's failure empties or delays another's answer, and an unknown target
 is never an empty list.
 
+Apply verifies this reach on every run: [`host foreman
+inspect`](host-protocol.md#foreman-inspect) reads every target the same way,
+`listed` read as `readable`, and a target the tailnet reports online, and EC2
+running unless its inventory cannot be read, that it cannot read fails apply's
+verification, its next action naming
+the tailnet grant
+([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)).
+
 ### The three reads
 
 `foremanReads(configuration, options)` answers the foreman's three reads:
@@ -381,7 +389,10 @@ the first to run it on a host.
 | tailscaled: a peer's identity and the host's tailnet address | host (driven adapter) | `src/host/tailscaled.ts` |
 | A target's adapter chosen in one place (`dispatchTarget`) | host | `src/host/dispatch-target.ts` |
 | The password read as `factory` with the instance role alone (`INSTANCE_ROLE_AWS_ENV`) | host | `src/host/secret-value.ts` |
-| `host foreman serve` | cli | `src/cli/commands/host.ts` |
+| `host foreman serve` and `host foreman inspect` | cli | `src/cli/commands/host.ts` |
+| The inspection: the service's state and every target read (`workerForemanInspector`), its password read as `fffactory-admin` (`ADMIN_INSTANCE_ROLE_AWS_ENV`) | host | `src/host/foreman-inspect.ts`, `src/host/secret-value.ts` |
+| The inspection's document and apply's rule over it (`foremanInspectionJson`, `parseForemanInspection`, `targetReach`, `foremanVerdict`) | domain (pure) | `src/domain/foreman.ts` |
+| Running it and judging it in apply's verification (`inspectForeman`, `verifyForeman`) | application | `src/application/inspect-foreman.ts`, `src/application/verify-factory.ts` |
 | The foreman's service and its configuration from the projection (`FOREMAN_SERVICE_UNIT`, `foremanConfigurationOf`) | domain (pure) | `src/domain/foreman-installation.ts` |
 | The `foreman` install step: configuration, unit, restart and health, or removal (`workerForemanStep`) | host | `src/host/foreman-step.ts` |
 
