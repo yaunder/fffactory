@@ -8,12 +8,14 @@ import {
   type ConfiguredTarget,
   dispatchStatus,
   FOREMAN_CONFIGURATION,
+  FOREMAN_PORT,
   type ForemanConfiguration,
   foremanConfigurationText,
   parseForemanConfiguration,
   runsAcrossWorkers,
   stuckAgents,
   type TargetRead,
+  tailnetListenAddress,
 } from "../../src/domain/foreman";
 import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
 import type { Run, WorkerRuns } from "../../src/domain/run";
@@ -315,5 +317,35 @@ describe("dispatch status (foreman §Reading the factory)", () => {
     expect(dispatchStatus({ ...CONFIGURATION, dispatch: {} }, reads()).dispatch).toEqual({
       enabled: false,
     });
+  });
+});
+
+describe("where the foreman listens (foreman §The MCP surface)", () => {
+  test("on port 6768", () => {
+    expect(FOREMAN_PORT).toBe(6768);
+  });
+
+  test("on the one tailnet IPv4 address tailscaled reports", () => {
+    expect(tailnetListenAddress("100.64.0.7\n")).toBe("100.64.0.7");
+    expect(tailnetListenAddress("100.127.255.254")).toBe("100.127.255.254");
+  });
+
+  test.each([
+    ["every address", "0.0.0.0\n"],
+    ["loopback", "127.0.0.1\n"],
+    ["another loopback", "127.1.2.3\n"],
+    ["an IPv6 wildcard", "::\n"],
+    ["IPv6 loopback", "::1\n"],
+    ["a tailnet IPv6", "fd7a:115c:a1e0::1\n"],
+    ["a private LAN", "10.0.0.5\n"],
+    ["below the tailnet's range", "100.63.255.255\n"],
+    ["above the tailnet's range", "100.128.0.1\n"],
+    ["a malformed octet", "100.64.0.256\n"],
+    ["a leading zero", "100.064.0.7\n"],
+    ["two addresses", "100.64.0.7\n100.64.0.8\n"],
+    ["nothing", ""],
+    ["a hostname", "fff-aaaa1111-builder-1\n"],
+  ])("never %s", (_, text) => {
+    expect(tailnetListenAddress(text)).toBeUndefined();
   });
 });

@@ -13,7 +13,10 @@ exactly as a worker whose host requested dispatch did under schema version 1
 ([§What the foreman is told](#what-the-foreman-is-told)), an addition to its
 host projection; no bootstrap change comes with either. On its host, the
 foreman can read every target's runs
-([§Reading the factory](#reading-the-factory)); nothing runs those reads yet.
+([§Reading the factory](#reading-the-factory)) and serve them to the operator
+as read-only MCP tools ([§The MCP surface](#the-mcp-surface)), to a user's
+device on the tailnet alone ([§Authorization](#authorization)); nothing
+installs or starts its service yet.
 
 ## Placement
 
@@ -143,7 +146,8 @@ the foreman's host alone.
 
 On its host, the foreman reads every target's runs through the dispatch-target
 port ([execution backend §Reading a remote target](execution-backend.md#reading-a-remote-target)),
-and answers three reads from them. No command runs them yet.
+and answers three reads from them, which its MCP tools serve
+([§The MCP surface](#the-mcp-surface)).
 
 ### Its configuration
 
@@ -238,6 +242,106 @@ is never an empty list.
   run or one launched before lanes takes no slot. An unreadable target shows
   its slots and its reason, its busy runs unknown.
 
+## The MCP surface
+
+`fffactory host foreman serve`
+([host protocol §foreman serve](host-protocol.md#foreman-serve)), run as
+`factory` on the foreman's host, never as root, serves the foreman's reads
+over MCP: fastmcp (npm `fastmcp`, pinned exactly) over streamable HTTP, the
+MCP endpoint at `/mcp`. It reads its configuration first, missing or invalid an
+error ([§Its configuration](#its-configuration)), then asks the host's
+tailscaled for its tailnet IPv4 address (`tailscale ip -4`) and listens there
+on port 6768 (`FOREMAN_PORT`) and nowhere else: never every address, never
+loopback. tailscaled must report exactly one address in Tailscale's range,
+100.64.0.0/10 (`tailnetListenAddress`); anything else is an error, and nothing
+listens. A port already taken is an error too: `the foreman could not listen
+on ADDRESS:6768 (EADDRINUSE)`. Each failure is one line on standard error,
+exit 1. Serving, it prints one line, `fffactory host foreman serve: serving the
+foreman's MCP at http://ADDRESS:6768/mcp`, and runs until it is stopped.
+
+It serves three tools, each read-only (`readOnlyHint`, and no open world),
+taking no arguments, and answering its read
+([§The three reads](#the-three-reads)) as indented JSON text, in exactly that
+read's shape, reading every target afresh at each call:
+
+| Tool | Answers |
+| --- | --- |
+| `runs_across_workers` | `runsAcrossWorkers` |
+| `stuck_agents` | `stuckAgents` |
+| `dispatch_status` | `dispatchStatus` |
+
+No tool acts: none answers a prompt, launches, pauses or ticks.
+
+Each target is read through the one selection point,
+`dispatchTarget` ([execution backend §Reading a remote target](execution-backend.md#reading-a-remote-target)),
+within 10 seconds, its password's read included, and the foreman's read of it
+within 12. The password is read with the AWS CLI run as `factory`, the
+service's account, with the instance role alone (`INSTANCE_ROLE_AWS_ENV`):
+`factory`'s own home, root's being unreadable to it, and no AWS configuration
+or credentials file (`AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` at
+`/dev/null`), so nothing in that home redirects the call. The other secret
+readers on a host run as root (`AWS_ENV`).
+
+`/health` answers `200` with `ok` to anyone who reaches the port, with no
+identity asked: the service's own health check runs on the host, a tagged
+node. It reads nothing. mcp-proxy's own `/ping` likewise answers `pong`. These
+two are the only paths answered without identity. `/health` is the server's
+own route, not fastmcp's health endpoint, which would also serve `/ready`
+telling any peer how many MCP sessions are open; `/ready` answers `404`.
+
+fastmcp is imported only once the server starts, so no other command loads it,
+and is given a logger that logs nothing. Its HTTP transport, mcp-proxy, is not
+given that logger (fastmcp 4.30.18) and writes its own lines, a session's log
+ID (the first 8 hex characters of the SHA-256 of its session ID), a reconnecting
+client's `Last-Event-ID`, and its own errors, which can quote part of a
+malformed request body, to standard output and error, the service's journal
+(`TODO(re-evaluate when fastmcp hands its logger to mcp-proxy's HTTP server)`).
+No password passes through the server. Cross-origin headers are off and
+mcp-proxy's legacy SSE endpoint is disabled. fastmcp implements MCP revisions
+up to 2025-11-25, so a client negotiates one of those.
+
+Every compiled executable leaves out fastmcp's optional schema converters'
+peers ([release §Targets](release.md#targets)): the tools take no parameters,
+so they are never loaded.
+
+## Authorization
+
+Every MCP request is authorized afresh, before anything is read, by the
+authorization seam (`tailnetAuthorization` in `src/host/peer-identity.ts`), so
+a peer refused mid-session reads nothing more. The seam is tailnet identity:
+
+- a request carrying an `Origin` header, a browser page's, is refused before
+  any identity is asked: `the foreman's MCP answers no browser page`, which
+  also keeps a page rebinding a name to the foreman's address out;
+- the peer, by the address its connection comes from, is resolved through the
+  host's tailscaled, `tailscale whois --json ADDRESS` (`PeerIdentities`, its
+  adapter `src/host/tailscaled.ts`), as `factory`;
+- a user's device (a node without tags whose user tailscaled names) is
+  accepted;
+- a tagged node is refused, whatever user it reports: every worker is tagged,
+  so no agent on one reads the foreman, even under a broad tailnet grant;
+- a peer tailscaled cannot resolve is refused: an address that is not IPv4,
+  whois failing, timing out after 5 seconds or answering what cannot be read,
+  or the identity source failing.
+
+A refusal is HTTP 403 with a JSON-RPC error, code `-32001`, its message
+fffactory's words: `a tagged node is refused; the foreman answers a user's
+device only`, or `the peer could not be identified (REASON)`, never tailscaled's
+output or an error's message. Which users reach port 6768 at all is the
+operator's tailnet grant; fffactory never manages tailnet policy.
+
+The seam is interim and replaceable whole:
+`TODO(re-evaluate when the foreman's MCP gains a tool that acts, or a client
+off the operator's tailnet needs it): replace tailnet identity with a proper
+auth system`.
+
+`@unverified-intent`: that `factory` may ask tailscaled for whois and its own
+address is not yet proven on a live host. Both are LocalAPI reads, which
+tailscaled grants any local account over its socket on Linux (mode `0666`, as
+observed on a factory host); this task's tests run no `tailscale`. The foreman's
+install step, which checks the service's health, and apply's verification are
+the first to run it on a host.
+
 ## Layer mapping
 
 | Concern | Layer | Where |
@@ -252,6 +356,13 @@ is never an empty list.
 | The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host | domain (pure) | `src/domain/host-projection.ts` |
 | The foreman's configuration and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
 | Reading the configuration and every target within its budget (`readForemanConfiguration`, `readTargets`, `foremanReads`) | host | `src/host/foreman-read.ts` |
+| Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
+| The MCP server, its tools, health and refusals (`startForemanServer`), and `host foreman serve`'s composition (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
+| The authorization seam (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts` |
+| tailscaled: a peer's identity and the host's tailnet address | host (driven adapter) | `src/host/tailscaled.ts` |
+| A target's adapter chosen in one place (`dispatchTarget`) | host | `src/host/dispatch-target.ts` |
+| The password read as `factory` with the instance role alone (`INSTANCE_ROLE_AWS_ENV`) | host | `src/host/secret-value.ts` |
+| `host foreman serve` | cli | `src/cli/commands/host.ts` |
 
 Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
 `hosts[].dispatch` unknown, completeness, `dispatchSettingsOf`, and
@@ -291,7 +402,27 @@ rule against the configured slots) and `tests/host/foreman-read.test.ts` (the
 configuration read under the worker's root, missing, unreadable or invalid an
 error; every target read concurrently over fake ports, one slow, one failing,
 one unknown, the others answered, each within its own budget on a fake clock
-and the system's; each read reading every target afresh).
+and the system's; each read reading every target afresh),
+`tests/domain/foreman.test.ts` (port 6768; the one tailnet IPv4 address, never
+every address, loopback, IPv6, another range or several),
+`tests/host/foreman-server.test.ts` (through the MCP SDK's client, on loopback
+and a free port: the three tools listed, read-only, each answering its read's
+shape afresh; a user accepted, a tagged node and an unresolved peer refused
+with 403 before anything is read, a peer refused mid-session reading nothing
+more, a browser page refused asking nothing; health and `/ping` answering without
+identity, `/ready` not served; listening on the address given alone and a taken port refused;
+`host foreman serve`'s composition over fake seams, its configuration missing
+or invalid and no tailnet address each listening nowhere; the production
+seams' port, tailscaled call and the password's read as `factory` with the
+instance role alone; and the server compiled as `scripts/build.ts` compiles,
+`tests/support/foreman-server-main.ts`, answering there),
+`tests/host/peer-identity.test.ts` (the authorization rule over a fake identity
+source, never an error's words), `tests/host/tailscaled.test.ts` (whois and
+`ip -4` over a scripted runner: each command, environment and timeout, a tagged
+node, a user, each unresolved reason, an address that is not IPv4 asking
+nothing), `tests/host/endpoint.test.ts` (`serveForeman` wired) and
+`tests/cli/host.test.ts` (`host foreman serve`'s line, exit statuses and
+refusals).
 
 Introduced by [#181](https://github.com/yaunder/fffactory/issues/181), the
 migration's placement by [#182](https://github.com/yaunder/fffactory/issues/182),
@@ -301,5 +432,7 @@ terminate's removal of the foreman with its host by
 the projection by [#189](https://github.com/yaunder/fffactory/issues/189)
 ([phase 3](../roadmap/factory-foreman/phases/phase-3.md)); what the foreman is
 told by [#195](https://github.com/yaunder/fffactory/issues/195), reading the
-factory by [#197](https://github.com/yaunder/fffactory/issues/197)
+factory by [#197](https://github.com/yaunder/fffactory/issues/197), the MCP
+surface and its authorization by
+[#198](https://github.com/yaunder/fffactory/issues/198)
 ([phase 4](../roadmap/factory-foreman/phases/phase-4.md)).

@@ -157,6 +157,30 @@ Rules:
   in its own words, never the error's; `foremanReads` answers the three reads, each reading every
   target afresh, by `domain/foreman.ts`'s rules. It names no backend and takes the port for each
   target as a parameter, so its tests give fakes.
+- `dispatch-target.ts` also holds `dispatchTarget(target, options)`, the one place a target's
+  adapter is chosen, hardwired to `paseoRemote` until a second adapter exists (its TODO); the
+  foreman's server reaches every target through it, never `paseo-remote.ts` directly.
+- `foreman-server.ts` is the foreman's MCP server (`docs/specs/foreman.md` §The MCP surface),
+  `host foreman serve`, run as `factory` by its service, never through the activator; it never
+  takes the install lock. `workerForeman` reads the configuration, then the tailnet IPv4 address
+  (`tailscaled.ts`'s `ipv4`, by `domain/foreman.ts`'s `tailnetListenAddress`), each missing an
+  error and nothing listening, then `startForemanServer` listens on that address and
+  `FOREMAN_PORT` alone, never every address or loopback. fastmcp is imported only once a server
+  starts and given a silent logger; cross-origin headers are off and the legacy SSE endpoint
+  disabled. Its tools are read-only, take no arguments and answer `foreman-read.ts`'s reads as
+  JSON text; add no tool that acts without replacing the authorization seam (its TODO).
+  `foremanSeams` is a host's wiring: tailscaled, `dispatchTarget`, `systemClock`, and each
+  target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`
+  (`secret-value.ts`), never `AWS_ENV`, whose home is root's; tests give their own seams.
+- `peer-identity.ts` is the foreman's authorization seam (`docs/specs/foreman.md`
+  §Authorization): `tailnetAuthorization` over the `PeerIdentities` port, asked for every
+  request, accepts a user's device and refuses a tagged node, an unresolved peer and a failing
+  source, in fffactory's words, never an error's. The server refuses a browser page (an `Origin`
+  header) before asking it. Replace it whole, never branch inside it (its TODO).
+- `tailscaled.ts` is the host's tailscaled as the foreman asks it: `tailscale whois --json` for a
+  peer (IPv4 addresses only, anything else unresolved without running anything) and `tailscale
+  ip -4` for the host's address, `/usr/bin/tailscale` through the injected runner with a fixed
+  environment and `TAILSCALED_TIMEOUT_MS`; its output never reaches a reason.
 - `dispatch-trigger.ts` is the worker's `DispatchTrigger` (`docs/specs/dispatch-trigger.md`), a
   worker-side seam beside `ExecutionBackend`, not an `application/` port: `reconcile(projection)`
   to the projection the endpoint persisted first, and `inspect()` against it, each answering a
@@ -171,8 +195,10 @@ Rules:
   projection's host and declared state; anything else is `unknown`. No other reconciler output
   reaches an inspection.
 - `secret-value.ts` reads a delivered secret by its ARN with `/usr/bin/aws` as root, for the
-  `credentials` step and the control-plane install: a `SecretMaterial`, or why not in
-  fffactory's words (the AWS error's name at most).
+  `credentials` step and the control-plane install (`AWS_ENV`), and as `factory` for the
+  foreman's targets (`INSTANCE_ROLE_AWS_ENV`: `factory`'s home, no AWS configuration or
+  credentials file, so only the instance role): a `SecretMaterial`, or why not in fffactory's
+  words (the AWS error's name at most).
 - `failures.ts` is how a failure is said in fffactory's words, shared rather than copied: a
   system error's code at most (`systemCode`, `errorCode`, else `unexpected error`), and how a
   command ended (`ended`), never its output.

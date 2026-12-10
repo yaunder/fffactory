@@ -36,6 +36,15 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   one never answering, one rejecting with an address and a password in its message, one
   unknown, one empty) on a fake clock whose deadlines a test expires, and on the system's with a
   short budget; its configuration under a temporary worker root.
+- `foreman-server.test.ts` runs the foreman's MCP server on loopback and a free port, never a
+  tailnet address or 6768, against fake reads and a fake identity source, through
+  `@modelcontextprotocol/sdk`'s client (a dev dependency pinned to the version fastmcp resolves)
+  and raw `fetch` for refusals and health. It runs `host foreman serve`'s composition over fake
+  seams and a temporary worker root, the production seams over a scripted runner, and compiles
+  `support/foreman-server-main.ts` with `Bun.build` and `scripts/unbundled.ts`'s externals, as
+  `scripts/build.ts` compiles, answering there. `peer-identity.test.ts` runs the authorization
+  seam over a fake identity source; `tailscaled.test.ts` the tailscaled adapter over a scripted
+  runner, never the host's `tailscale`.
 - `apply.test.ts` runs `host apply` over fake steps: real bash scripts written into the
   temporary release and run by the real process runner, or a scripted runner. It holds the
   real install lock (`install-lock.test.ts`) under the temporary root's `/run`.

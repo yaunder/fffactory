@@ -19,6 +19,7 @@ import { parseArgs } from "node:util";
 import { RELEASE } from "../src/cli/release";
 import { EMBEDDED_BUNDLE_NAME, packAssetsDirectory } from "../src/infrastructure/asset-bundle";
 import { sha256Hex } from "../src/infrastructure/release-tarball";
+import { UNBUNDLED } from "./unbundled";
 
 const ROOT = resolve(import.meta.dir, "..");
 const TARGETS = { "darwin-arm64": "bun-darwin-arm64", "linux-x64": "bun-linux-x64" } as const;
@@ -42,6 +43,7 @@ async function compileWorker(outdir: string): Promise<Uint8Array> {
   const result = await Bun.build({
     entrypoints: [join(ROOT, "src/cli/main.ts")],
     compile: { target: TARGETS["linux-x64"], outfile },
+    external: [...UNBUNDLED],
   });
   if (!result.success) {
     for (const log of result.logs) console.error(log);
@@ -57,6 +59,7 @@ async function compile(target: Target, bundle: string, sha256: string, outdir: s
     // The bundle is a second entry point, so Bun embeds it; `Bun.embeddedFiles` finds it by name.
     entrypoints: [join(ROOT, "src/cli/main.ts"), bundle],
     compile: { target: TARGETS[target], outfile },
+    external: [...UNBUNDLED],
     define: { FFFACTORY_ASSETS_SHA256: JSON.stringify(sha256) },
     naming: { asset: "[name].[ext]" },
   });

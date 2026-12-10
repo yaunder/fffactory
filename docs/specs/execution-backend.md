@@ -368,6 +368,12 @@ port is a host-side seam, as `ExecutionBackend` is: the foreman runs on a
 host as `fffactory host foreman …`, and host code never imports
 `application/`.
 
+`dispatchTarget(target, options)` in the same file is the one place a
+target's adapter is chosen, given its budget and its password's reader,
+hardwired to Paseo's until a second adapter exists
+(`TODO(re-evaluate when a second dispatch target adapter is built)`); the
+foreman's server reaches every target through it.
+
 Its Paseo adapter, `paseoRemote(target, options)`
 (`src/host/paseo-remote.ts`), reads a `ForemanTarget` (its key, tailnet
 hostname and Paseo password reference) with `@getpaseo/client`, pinned
@@ -376,9 +382,11 @@ exactly to `PASEO_VERSION`, the Paseo the worker installs
 reading host. Each `runs()`:
 
 1. reads the target's password by its reference (`paseo_password_secret`)
-   through the reader it was given, `secret-value.ts`'s on a host, at that
-   call, and holds it only in memory for that one connection, its final line
-   endings dropped as `paseo-auth.sh` sends it;
+   through the reader it was given, at that call, and holds it only in memory
+   for that one connection, its final line endings dropped as `paseo-auth.sh`
+   sends it. On a host the reader is `secret-value.ts`'s, run as the
+   foreman's service account, `factory`
+   ([foreman §The MCP surface](foreman.md#the-mcp-surface));
 2. connects to `ws://<hostname>:6767/ws` (`paseoDaemonUrl`), authenticated by
    that password, the client never reconnecting and logging nothing;
 3. lists every agent as `paseo ls --global --background` does: background
@@ -541,7 +549,7 @@ in another, and stale entries.
 | The Paseo adapter: its layout, the Paseo CLI as `factory` (`paseoCli`), in its caller's environment when given, projects, the run adapter (`paseoRuns`, a work's or a lane's runs by their labels), the one mapping of Paseo's statuses both Paseo adapters call (`paseoAgentState`, `pendingDecides`) and the launch labels' names the remote one reads (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`), the launch (its flags, labels, the lane's among them, and the environment it drops), setup with the bcrypt hash, reload and the unit's restart; the Python dispatcher's lock in Paseo's home (`RETIRED_DISPATCH_LOCK`), which the dispatcher also takes until no worker runs a release from before #142 | host | `src/host/paseo-backend.ts` |
 | The worker endpoints calling the seam: the control-plane actions and `host agents`, dispatch reconcile's registration, `host work inspect`'s workspace roots, and the `collector` step's private files | host | `src/host/control-plane.ts`, `src/host/dispatch.ts`, `src/host/work.ts`, `src/host/apply.ts` with `src/host/collector-step.ts`, `src/host/endpoint.ts` |
 | The dispatcher's calls: `runs` for each lane's capacity and the duplicate check, `startRun` for the launch | host | `src/host/dispatcher.ts` |
-| The foreman's port to one dispatch target, `DispatchTarget` (`runs`) | host | `src/host/dispatch-target.ts` |
+| The foreman's port to one dispatch target, `DispatchTarget` (`runs`), and the one place its adapter is chosen (`dispatchTarget`, hardwired to Paseo's) | host | `src/host/dispatch-target.ts` |
 | The remote Paseo adapter: the target's password read by reference at each call, `@getpaseo/client` over the tailnet (`paseoDaemonUrl`), every page of agents, their labels and pending permissions as runs, every failure unknown in fffactory's words | host (driven adapter) | `src/host/paseo-remote.ts` |
 | The boundary | check | `tests/execution-backend-boundary.test.ts` |
 
@@ -564,7 +572,9 @@ the backend's layout as data, `layout`:
 its `factory-issue` label:
 [#166](https://github.com/yaunder/fffactory/issues/166); reading a remote
 target, `DispatchTarget` and the remote Paseo adapter, the status mapping
-shared: [#196](https://github.com/yaunder/fffactory/issues/196) (epic
+shared: [#196](https://github.com/yaunder/fffactory/issues/196), its
+selection point and reader on a host:
+[#198](https://github.com/yaunder/fffactory/issues/198) (epic
 [#194](https://github.com/yaunder/fffactory/issues/194)).
 The `ExecutionBackend` contract:
 [#133](https://github.com/yaunder/fffactory/issues/133).

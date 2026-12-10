@@ -20,6 +20,7 @@ import type { DispatchTick } from "../../src/host/dispatcher";
 import { type WorkInspection, workInspectionJson } from "../../src/domain/work-inspection";
 import type { CollectionReport } from "../../src/host/collect";
 import type { HostCollection } from "../../src/host/collection";
+import type { ForemanServing } from "../../src/host/foreman-server";
 import { harness } from "../support/cli-harness";
 import { fakeWorker, inspection, verification } from "../support/fake-workers";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
@@ -55,6 +56,9 @@ describe("fffactory host inspect", () => {
       ["host", "work"],
       ["host", "work", "inspect", "extra"],
       ["host", "remove"],
+      ["host", "foreman"],
+      ["host", "foreman", "arbitrary"],
+      ["host", "foreman", "serve", "extra"],
     ]) {
       const { context, out } = harness(new MemoryInstanceStore());
       expect(await run(args, context)).toBe(1);
@@ -82,6 +86,7 @@ describe("fffactory host inspect", () => {
     expect(out).toContain("       fffactory host work inspect");
     expect(out).toContain("       fffactory host agents --json");
     expect(out).toContain("       fffactory host collect --once");
+    expect(out).toContain("       fffactory host foreman serve");
     const dispatchRun = out.findIndex((line) => line.startsWith("  dispatch run "));
     expect(out[dispatchRun + 1]).toContain("the ready FFFlow epics and standalone issues");
   });
@@ -555,5 +560,63 @@ describe("fffactory host verify (readiness §Verification)", () => {
     expect(err).toEqual([
       "fffactory host verify: run it as root; `fffactory apply` runs it on every install, within host apply",
     ]);
+  });
+});
+
+describe("fffactory host foreman serve (foreman §The MCP surface)", () => {
+  function serving(result: ForemanServing, root = false) {
+    let ran = false;
+    const worker = fakeWorker(inspection(HOST), {
+      isRoot: () => root,
+      serveForeman: async () => {
+        ran = true;
+        return result;
+      },
+    });
+    return { cli: harness(new MemoryInstanceStore(), {}, { worker }), ran: () => ran };
+  }
+
+  test("says where it serves, then serves until the server closes", async () => {
+    let close = (): void => undefined;
+    const closed = new Promise<void>((resolve) => {
+      close = resolve;
+    });
+    const { cli } = serving({
+      kind: "serving",
+      url: "http://100.64.0.7:6768/mcp",
+      closed,
+      stop: async () => undefined,
+    });
+    let exited: number | undefined;
+    const running = run(["host", "foreman", "serve"], cli.context).then((code) => {
+      exited = code;
+    });
+    await Bun.sleep(0);
+    expect(cli.out).toEqual([
+      "fffactory host foreman serve: serving the foreman's MCP at http://100.64.0.7:6768/mcp",
+    ]);
+    expect(exited).toBeUndefined();
+    close();
+    await running;
+    expect(exited).toBe(0);
+    expect(cli.err).toEqual([]);
+  });
+
+  test("a failure to start is one line on standard error, exit 1", async () => {
+    const { cli } = serving({ kind: "failed", reason: "/etc/fffactory/foreman.json is missing" });
+    expect(await run(["host", "foreman", "serve"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host foreman serve: /etc/fffactory/foreman.json is missing",
+    ]);
+  });
+
+  test("refuses root: its service runs it as factory", async () => {
+    const { cli, ran } = serving({ kind: "failed", reason: "unused" }, true);
+    expect(await run(["host", "foreman", "serve"], cli.context)).toBe(1);
+    expect(cli.err).toEqual([
+      "fffactory host foreman serve: run it as factory, never root; its service runs it",
+    ]);
+    expect(ran()).toBe(false);
   });
 });

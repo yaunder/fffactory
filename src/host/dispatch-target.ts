@@ -5,7 +5,9 @@
  * host foreman …`. It reads the target's runs; phase 5 adds `startRun`. Its answers are in
  * fffactory's states and words, never the backend's own.
  */
+import type { ForemanTarget } from "../domain/host-projection";
 import type { WorkerRuns } from "../domain/run";
+import { paseoRemote, type RemoteOptions } from "./paseo-remote";
 
 export interface DispatchTarget {
   /**
@@ -16,3 +18,13 @@ export interface DispatchTarget {
    */
   runs(): Promise<WorkerRuns>;
 }
+
+/** What a dispatch target's adapter is given: its budget, and how to read its password. */
+export type TargetOptions = Pick<RemoteOptions, "budgetMs" | "secret">;
+
+/** Chooses the adapter for one target. */
+export type TargetSelection = (target: ForemanTarget, options: TargetOptions) => DispatchTarget;
+
+/** The one place a dispatch target's adapter is chosen. */
+// TODO(re-evaluate when a second dispatch target adapter is built): select the adapter from factory.json's hosts[].execution_backend
+export const dispatchTarget: TargetSelection = (target, options) => paseoRemote(target, options);

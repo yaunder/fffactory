@@ -51,10 +51,11 @@ describe("the composed worker endpoint", () => {
       endpoint.agents(),
       endpoint.collect(),
       endpoint.runDispatch(false),
+      endpoint.serveForeman(),
     ]);
 
     expect(endpoint.isRoot()).toBe(false);
-    expect(results).toHaveLength(16);
+    expect(results).toHaveLength(17);
     expect(results.slice(0, 4).every(({ status }) => status === "fulfilled")).toBe(true);
     expect(results[4]?.status).toBe("rejected");
     expect(results.slice(5, 9).every(({ status }) => status === "fulfilled")).toBe(true);
@@ -68,5 +69,10 @@ describe("the composed worker endpoint", () => {
     expect(results[14]).toEqual({ status: "fulfilled", value: { kind: "not_configured" } });
     // As factory, the dispatcher: no repository manifest under this root, so the tick fails.
     expect(results[15]).toMatchObject({ status: "fulfilled", value: { kind: "failed" } });
+    // No foreman.json under this root: the foreman serves nothing, an error.
+    expect(results[16]).toEqual({
+      status: "fulfilled",
+      value: { kind: "failed", reason: "/etc/fffactory/foreman.json is missing" },
+    });
   });
 });

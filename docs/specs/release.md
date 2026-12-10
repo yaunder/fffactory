@@ -31,6 +31,13 @@ compiled in one run from one asset bundle, so they embed byte-identical
 bundles with the same digest. Each executable carries the Bun runtime and runs
 with no checkout, Node or Bun installed. `linux-x64` needs glibc.
 
+Every compilation leaves out the modules `scripts/unbundled.ts` lists
+(`UNBUNDLED`): the optional peers of fastmcp's schema converter
+(`@valibot/to-json-schema`, `effect`, `sury`), which are not installed and are
+loaded only to convert a tool's parameters written in those libraries' schemas.
+The foreman's tools take none, so none is ever loaded
+([foreman §The MCP surface](foreman.md#the-mcp-surface)).
+
 The darwin-arm64 executable is ad-hoc code-signed on macOS by
 `scripts/sign-macos.sh` (`codesign --force --sign -`) with the JavaScript
 engine entitlements Bun documents, in `scripts/entitlements.plist`:

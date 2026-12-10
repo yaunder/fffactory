@@ -279,11 +279,12 @@ operation of that activator and lock
 sudo -n /usr/local/libexec/fffactory-activate work inspect
 ```
 
-Three subcommands go neither over SSH nor through the activator, each run as
+Four subcommands go neither over SSH nor through the activator, each run as
 `factory`: the dispatch skill runs `host dispatch run`, the worker's dispatcher
 ([dispatch run](#dispatch-run)); the Python dispatcher of a release before it
-runs `host agents` ([agents](#agents)); and the log archive's timer runs `host
-collect --once` ([collect](#collect)).
+runs `host agents` ([agents](#agents)); the log archive's timer runs `host
+collect --once` ([collect](#collect)); and the foreman's service runs `host
+foreman serve` ([foreman serve](#foreman-serve)).
 
 ## Versioning
 
@@ -1340,6 +1341,26 @@ reads `/etc/fffactory/collector.json`; without it, it does nothing. The
 Its failures are visible in the heartbeat and in the journal (these lines),
 never elsewhere: it prints no path, no AWS or SDK message and no credential.
 
+## foreman serve
+
+```text
+/opt/fffactory/current/bin/fffactory host foreman serve
+```
+
+The foreman's MCP server on the foreman's host
+([foreman §The MCP surface](foreman.md#the-mcp-surface)). The operator's
+fffactory never runs it, and it is not run through the activator: the
+foreman's service runs it as `factory`, with the active release's executable,
+and it never takes the host-operation lock. It reads
+`/etc/fffactory/foreman.json`, then serves until it is stopped.
+
+| Run | Exit and output |
+| --- | --- |
+| As `factory`, serving | One line on standard output, `fffactory host foreman serve: serving the foreman's MCP at http://<tailnet IPv4>:6768/mcp`; it then runs until it is stopped |
+| As `factory`, it could not start (its configuration missing, unreadable or invalid; no tailnet IPv4 address; the port taken) | 1; `fffactory host foreman serve: <reason>` on standard error, nothing listening |
+| As root | 1, nothing: `run it as factory, never root; its service runs it` on standard error |
+| With anything else | 1, nothing |
+
 ## Layer mapping
 
 | Layer | Module | Responsibility |
@@ -1377,9 +1398,10 @@ never elsewhere: it prints no path, no AWS or SDK message and no credential.
 | Worker | `src/host/collect.ts` | `collectOnce`: one collection run under the collector's own lock, through an `ArchiveWriter` ([collector §Run](collector.md#run)). |
 | Worker | `src/host/collection.ts` | `workerCollection`: `host collect --once`, its configuration, the run and its heartbeat; `localCollectionSystem`, this worker's, checking open sources in `/proc/self/fd` (`OPEN_FILES`). |
 | Worker | `src/host/s3-archive-writer.ts` | `openInstanceArchive`: the `ArchiveWriter` over S3 with the instance role's IMDSv2 credentials, its incarnation and account from STS. |
+| Worker | `src/host/foreman-server.ts` | `workerForeman`: `host foreman serve`, the foreman's MCP server ([foreman §The MCP surface](foreman.md#the-mcp-surface)). |
 | Worker | `src/host/endpoint.ts` | `workerEndpoint`: all worker endpoints together. |
 | Worker | `assets/steps/` | The wrapped install steps, the pins and the plugin manifest. |
-| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch run, work, agents and collect operations. |
+| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch run, work, agents, collect and foreman serve operations. |
 
 Tests: `tests/host/protocol-contract.test.ts` is the contract: four worker
 filesystems (`tests/host/worker-scenarios.ts`: installed with enrollment
@@ -1407,7 +1429,9 @@ backend's runs over a scripted Paseo (the auth wrapper run as itself, in
 and `tests/cli/host.test.ts` its exit statuses and refusals, `host dispatch
 run`'s (its summary, its adoption report and exit 2, a failed tick's one line,
 root refused), and `host collect`'s
-lines, exit statuses and refusals (root, no `--once`); `tests/host/collection.test.ts`
+lines, exit statuses and refusals (root, no `--once`), and `host foreman
+serve`'s (its line, serving until its server closes, a failure's one line, root
+refused); `tests/host/collection.test.ts`
 runs `host collect --once` itself against a loopback instance metadata service
 and stub STS and S3 ([collector §Credentials and publishing](collector.md#credentials-and-publishing)). The other direction, a document the CLI sends, is
 `tests/host/fixtures/dispatch-not-requested.json`, the projection that stops

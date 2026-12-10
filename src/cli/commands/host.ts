@@ -26,6 +26,7 @@ const USAGE = [
   "       fffactory host work inspect",
   "       fffactory host agents --json",
   "       fffactory host collect --once",
+  "       fffactory host foreman serve",
   "",
   "The worker side of the host protocol. The operator's fffactory runs these on a",
   "worker over SSH as fffactory-admin, and the dispatch skill runs dispatch run as",
@@ -57,6 +58,10 @@ const USAGE = [
   "                  session evidence into the log archive once, as the instance",
   "                  role, and write a heartbeat; one line for the journal. Does",
   "                  nothing without /etc/fffactory/collector.json.",
+  "  foreman serve   As factory, run by the foreman's service on the foreman's host:",
+  "                  serve the foreman's read-only MCP tools on the host's tailnet",
+  "                  address, port 6768, to a user's device on the tailnet. Reads",
+  "                  /etc/fffactory/foreman.json; runs until it is stopped.",
 ];
 
 function jsonOnly(args: readonly string[]): boolean {
@@ -284,6 +289,29 @@ async function collect(args: readonly string[], context: CliContext): Promise<nu
   return 1;
 }
 
+/**
+ * The foreman's MCP server, run as `factory` by its service, never through the activator: one line
+ * saying where it serves, then it serves until it is stopped; a failure to start is one line on
+ * standard error, exit 1.
+ */
+async function foreman(args: readonly string[], context: CliContext): Promise<number> {
+  const [action, ...rest] = args;
+  parseArgs({ args: rest, options: {}, strict: true, allowPositionals: false });
+  if (action !== "serve") throw new Error("name a foreman action: serve");
+  if (context.worker.isRoot()) {
+    context.err("fffactory host foreman serve: run it as factory, never root; its service runs it");
+    return 1;
+  }
+  const serving = await context.worker.serveForeman();
+  if (serving.kind === "failed") {
+    context.err(`fffactory host foreman serve: ${serving.reason}`);
+    return 1;
+  }
+  context.out(`fffactory host foreman serve: serving the foreman's MCP at ${serving.url}`);
+  await serving.closed;
+  return 0;
+}
+
 const SUBCOMMANDS: Readonly<
   Record<string, (args: readonly string[], context: CliContext) => Promise<number>>
 > = {
@@ -296,6 +324,7 @@ const SUBCOMMANDS: Readonly<
   work,
   agents,
   collect,
+  foreman,
 };
 
 async function host(args: readonly string[], context: CliContext): Promise<number> {

@@ -563,6 +563,9 @@ export function fakeWorker(
       throw new Error("host work inspect was not expected");
     },
     collect: async () => ({ kind: "not_configured" }),
+    serveForeman: async () => {
+      throw new Error("host foreman serve was not expected");
+    },
     isRoot: () => false,
     ...overrides,
   };

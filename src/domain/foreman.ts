@@ -257,3 +257,30 @@ export function dispatchStatus(
     }),
   };
 }
+
+/** The port the foreman's MCP listens on, on its host's tailnet IPv4 address alone. */
+export const FOREMAN_PORT = 6768;
+
+/** Tailscale's IPv4 range, 100.64.0.0/10: the only addresses the foreman ever listens on. */
+const TAILNET_FIRST = 100;
+const TAILNET_SECOND_MIN = 64;
+const TAILNET_SECOND_MAX = 127;
+const OCTET = /^(?:0|[1-9][0-9]{0,2})$/;
+
+/**
+ * The address the foreman listens on, from what tailscaled reports as its tailnet IPv4 address
+ * (`tailscale ip -4`): exactly one address in Tailscale's range, 100.64.0.0/10. Anything else,
+ * every address (`0.0.0.0`), loopback, an IPv6 address, another network's or several, is none:
+ * the foreman never listens there.
+ */
+export function tailnetListenAddress(text: string): string | undefined {
+  const lines = text.split("\n").filter((line) => line.trim() !== "");
+  if (lines.length !== 1) return undefined;
+  const address = (lines[0] ?? "").trim();
+  const parts = address.split(".");
+  if (parts.length !== 4 || !parts.every((part) => OCTET.test(part))) return undefined;
+  const [first, second, third, fourth] = parts.map(Number);
+  if ([third, fourth].some((octet) => octet === undefined || octet > 255)) return undefined;
+  if (first !== TAILNET_FIRST || second === undefined) return undefined;
+  return second >= TAILNET_SECOND_MIN && second <= TAILNET_SECOND_MAX ? address : undefined;
+}

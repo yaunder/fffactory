@@ -4,7 +4,9 @@
   `build-all`, `smoke`) call it and nothing else builds executables. It compiles the
   linux-x64 worker executable first, without a bundle, packs it into the bundle as
   `bin/fffactory`, then compiles each target with that bundle
-  ([docs/specs/release.md](../docs/specs/release.md) §Worker executable).
+  ([docs/specs/release.md](../docs/specs/release.md) §Worker executable). Every compilation
+  leaves out `unbundled.ts`'s `UNBUNDLED` (fastmcp's schema converter's optional peers, not
+  installed and never loaded); a test compiling as `build.ts` does passes the same list.
 - `terraform-check.ts` (`just terraform-check`, CI's Terraform job) checks `assets/terraform`
   with the managed Terraform only: `fmt`, `validate` against the shipped lockfiles, and plans
   of every root module (`factory`, `backend`, `archive`) for two factory IDs whose JSON must
