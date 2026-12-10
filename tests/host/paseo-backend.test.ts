@@ -15,7 +15,7 @@ import type { FactoryId, HostKey, Release, SecretReference } from "../../src/dom
 import { SecretMaterial } from "../../src/domain/secrets";
 import type { ApplySystem } from "../../src/host/apply";
 import { executionBackend } from "../../src/host/execution-backend";
-import { paseoBackend } from "../../src/host/paseo-backend";
+import { paseoAgentState, paseoBackend, pendingDecides } from "../../src/host/paseo-backend";
 import type {
   ProcessOptions,
   ProcessOutcome,
@@ -364,6 +364,35 @@ function agents(answers: {
 
 const LIST = ["ls", "--global", "--background", "--json"];
 const DISPATCHED = ["ls", "--global", "--background", "--label", "factory-dispatch=true", "--json"];
+
+describe("Paseo's statuses as fffactory's states, shared by both Paseo adapters (docs/specs/control-plane.md §Agent states)", () => {
+  test.each([
+    ["initializing", 0, "working"],
+    ["running", 0, "working"],
+    ["running", 2, "needs_input"],
+    ["idle", 0, "finished"],
+    ["error", 0, "failed"],
+    ["closed", 0, "stopped"],
+  ] as const)("%s with %d pending permissions is %s", (status, pending, state) => {
+    expect(paseoAgentState(status, pending)).toBe(state);
+  });
+
+  test("pending permissions decide only a running agent's state", () => {
+    expect(["initializing", "running", "idle", "error", "closed"].filter(pendingDecides)).toEqual([
+      "running",
+    ]);
+    expect(paseoAgentState("idle", 1)).toBe("finished");
+    expect(paseoAgentState("closed", 1)).toBe("stopped");
+  });
+
+  test.each([["permission"], ["Running"], ["constructor"], [""]])(
+    "a status fffactory does not know, %j, has no state",
+    (status) => {
+      expect(paseoAgentState(status, 0)).toBeUndefined();
+      expect(pendingDecides(status)).toBe(false);
+    },
+  );
+});
 
 describe("the worker's runs in fffactory's states (docs/specs/control-plane.md §Agent states)", () => {
   test("from root, drops to factory and runs the active release's auth wrapper", async () => {

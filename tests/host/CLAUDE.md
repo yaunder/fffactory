@@ -26,6 +26,12 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   (`dispatcher.test.ts`) gives its agents as the backend's answer to the capacity check.
   Change a document, its fixture and the CLI-side parser together.
 - Biome leaves `**/fixtures/**/*.json` alone: the fixtures are `JSON.stringify`'s output.
+- `paseo-remote.test.ts` runs the remote Paseo adapter through the pinned `@getpaseo/client`
+  against `support/fake-paseo-daemon.ts`, a loopback stand-in for a 0.20.3 daemon on a free port
+  (its password check at the upgrade and in the hello, `server_info`, paged agent lists, and
+  misbehaviors: silent, hanging, malformed, refusing), never a real daemon or port 6767. It also
+  compiles `support/paseo-remote-main.ts` with `Bun.build`, as `scripts/build.ts` compiles, and
+  reads the fake daemon from that executable, the password on its standard input.
 - `apply.test.ts` runs `host apply` over fake steps: real bash scripts written into the
   temporary release and run by the real process runner, or a scripted runner. It holds the
   real install lock (`install-lock.test.ts`) under the temporary root's `/run`.

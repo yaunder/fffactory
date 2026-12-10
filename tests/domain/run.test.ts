@@ -10,6 +10,7 @@ import {
   type LaunchIdentity,
   laneOf,
   launchedFor,
+  PENDING_KINDS,
   type Run,
   sameWork,
   WORK_KINDS,
@@ -75,12 +76,19 @@ describe("a lane's runs (dispatch §Capacity)", () => {
 });
 
 describe("a worker's runs as its agents (control plane §Agent states)", () => {
-  test("each run is an agent: its ID, state and whether dispatch launched it, nothing else, no lane", () => {
+  test("each run is an agent: its ID, state and whether dispatch launched it, nothing else, no lane or wait", () => {
     expect(
       workerAgents({
         kind: "listed",
         runs: [
-          { id: "a", state: "needs_input", dispatched: true, work: PRODUCT_101, lane: "epic" },
+          {
+            id: "a",
+            state: "needs_input",
+            dispatched: true,
+            work: PRODUCT_101,
+            lane: "epic",
+            waiting: [{ kind: "tool", name: "Bash", detail: "make test" }],
+          },
           { id: "b", state: "working", dispatched: false },
         ],
       }),
@@ -96,5 +104,11 @@ describe("a worker's runs as its agents (control plane §Agent states)", () => {
   test("runs that could not be read are unknown agents, for the same reason", () => {
     const unknown = { kind: "unknown", reason: "Paseo activity could not be read" } as const;
     expect(workerAgents(unknown)).toEqual(unknown);
+  });
+});
+
+describe("what a waiting run waits on (execution backend §Reading a remote target)", () => {
+  test("a pending request is a tool it asks to use or a question it asks, and nothing else", () => {
+    expect(PENDING_KINDS).toEqual(["tool", "question"]);
   });
 });

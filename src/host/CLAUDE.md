@@ -89,8 +89,9 @@ Rules:
   comment and the hold take any work (`LaunchedWork`), an epic or a standalone issue. It never
   edits or deletes a comment.
 - The worker reaches its execution backend only through `ExecutionBackend` and its trigger only
-  through `DispatchTrigger`, each chosen in one place; `paseo-backend.ts` and `paseo-trigger.ts`
-  are the only code here naming Paseo's behavior (`tests/execution-backend-boundary.test.ts`;
+  through `DispatchTrigger`, each chosen in one place, and the foreman another host's only through
+  `DispatchTarget`; `paseo-backend.ts`, `paseo-remote.ts` and `paseo-trigger.ts` are the only code
+  here naming Paseo's behavior (`tests/execution-backend-boundary.test.ts`;
   #93's quarantined names aside). A second backend or trigger is another adapter, never a branch
   in an endpoint.
 - `execution-backend.ts` is the worker's one execution-backend interface, `ExecutionBackend`
@@ -114,12 +115,15 @@ Rules:
   root by `runuser` and `env -i` with `FACTORY_ENV`, otherwise the wrapper itself in the caller's
   environment its selection was given, or `FACTORY_ENV`; `RETIRED_DISPATCH_LOCK` names the Python
   dispatcher's lock in Paseo's home, which the dispatcher also takes until no worker runs a
-  release from before #142. `paseoRuns` is the one place Paseo's agent statuses are known: it
-  translates them into `domain/control-plane.ts`'s `AgentState`, inspects only `running` agents,
-  and answers `unknown` for anything it cannot read; no Paseo status, field or label reaches a
+  release from before #142. `paseoAgentState` is the one place Paseo's agent statuses are
+  known: it translates a status and its count of pending permissions into
+  `domain/control-plane.ts`'s `AgentState`, for this adapter and the remote one alike; `paseoRuns`
+  inspects only the agents whose state those decide (`pendingDecides`), and answers `unknown` for
+  anything it cannot read; no Paseo status, field or label reaches a
   result. A launch identity is Paseo labels (`factory-dispatch`, `factory-repository`, its
-  number by its kind, `factory-epic` or `factory-issue` (`WORK_ITEM_LABEL`), `factory-lane`,
-  `factory-dispatched-at`), never seen by a caller: a work's runs are the list labelled for it,
+  number by its kind, `factory-epic` or `factory-issue`, `factory-lane`, `factory-dispatched-at`),
+  named once (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`), never seen by a caller: a work's runs are the
+  list labelled for it,
   its lane left out so a run launched before lanes still counts, and never an epic's for an
   issue, whatever its number, and a lane's the list labelled `factory-lane=<lane>`, never a
   row's labels (Paseo's list prints them only from 0.20). `startRun` is `run --no-wait --json` in
@@ -130,6 +134,21 @@ Rules:
   at Paseo's cost) and invokes only the active release's setup program, the reference and the
   hash on its standard input; the password reaches only the hash function. Reload is `daemon
   reload`; restart is the fixed Paseo systemd action.
+- `dispatch-target.ts` is the foreman's port to one dispatch target over the tailnet,
+  `DispatchTarget` (`docs/specs/execution-backend.md` §Reading a remote target), a host-side seam
+  beside `ExecutionBackend`, not on it: `runs()`, the target's runs with what each `needs_input`
+  run waits on, or `unknown` with fffactory's reason, never an empty list. Phase 5 adds
+  `startRun`.
+- `paseo-remote.ts`, its Paseo adapter (`paseoRemote(target, options)`), is the only code naming
+  Paseo's client package and daemon port: `@getpaseo/client`, pinned exactly to `PASEO_VERSION`
+  (`tests/host/paseo-remote.test.ts` fails otherwise) and imported at a read's start, so a command
+  that reads no target never loads it. Each read, within the budget it was made with, reads the
+  target's password by its reference through the reader it is given, holds it only in memory for
+  its one connection to `ws://<hostname>:6767/ws`, lists every agent's page, background ones
+  included, and closes; the client never reconnects and logs nothing. It translates statuses
+  only through `paseoAgentState` and reads a launch's labels by `paseo-backend.ts`'s names
+  (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`), never its own copy. Its reasons are fffactory's words,
+  never the client's message, which names the daemon's address, and never the password.
 - `dispatch-trigger.ts` is the worker's `DispatchTrigger` (`docs/specs/dispatch-trigger.md`), a
   worker-side seam beside `ExecutionBackend`, not an `application/` port: `reconcile(projection)`
   to the projection the endpoint persisted first, and `inspect()` against it, each answering a
