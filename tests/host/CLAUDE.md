@@ -32,6 +32,10 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   misbehaviors: silent, hanging, malformed, refusing), never a real daemon or port 6767. It also
   compiles `support/paseo-remote-main.ts` with `Bun.build`, as `scripts/build.ts` compiles, and
   reads the fake daemon from that executable, the password on its standard input.
+- `foreman-read.test.ts` runs the foreman's reads over fake `DispatchTarget`s (one answering,
+  one never answering, one rejecting with an address and a password in its message, one
+  unknown, one empty) on a fake clock whose deadlines a test expires, and on the system's with a
+  short budget; its configuration under a temporary worker root.
 - `apply.test.ts` runs `host apply` over fake steps: real bash scripts written into the
   temporary release and run by the real process runner, or a scripted runner. It holds the
   real install lock (`install-lock.test.ts`) under the temporary root's `/run`.

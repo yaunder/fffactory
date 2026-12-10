@@ -11,7 +11,9 @@ a worker is today's dispatcher, so the foreman's host dispatches for itself,
 exactly as a worker whose host requested dispatch did under schema version 1
 ([dispatch](dispatch.md)). Its host is also told which hosts the factory has
 ([§What the foreman is told](#what-the-foreman-is-told)), an addition to its
-host projection; no bootstrap change comes with either.
+host projection; no bootstrap change comes with either. On its host, the
+foreman can read every target's runs
+([§Reading the factory](#reading-the-factory)); nothing runs those reads yet.
 
 ## Placement
 
@@ -129,11 +131,112 @@ It changes only the foreman's host's projection, every other host's staying
 byte for byte the same: the plan's workers stage installs it as that host's
 configuration, and `status` reports the host's configuration not current until
 apply has delivered it. The host protocol keeps its version: `foreman` is an
-added optional field. Nothing on the host reads it yet.
+added optional field. Nothing on the host reads the projection's `foreman`
+yet; the foreman reads its configuration
+([§Reading the factory](#reading-the-factory)).
 
 `foremanTargetsOf(instance, factoryId)` in `src/domain/host-projection.ts` is
 the one statement of the target rule, and `projectHost` places its result on
 the foreman's host alone.
+
+## Reading the factory
+
+On its host, the foreman reads every target's runs through the dispatch-target
+port ([execution backend §Reading a remote target](execution-backend.md#reading-a-remote-target)),
+and answers three reads from them. No command runs them yet.
+
+### Its configuration
+
+The foreman reads `/etc/fffactory/foreman.json` (`FOREMAN_CONFIGURATION`),
+under the worker's root (`WorkerSystem`): root's, readable by `factory`,
+holding no secret value.
+
+```json
+{
+  "protocol_version": 1,
+  "factory_id": "fff-aaaa1111",
+  "host_key": "builder-1",
+  "dispatch": {
+    "enabled": true,
+    "cron": "*/15 * * * *",
+    "timezone": "UTC",
+    "provider": "claude",
+    "model": "claude-sonnet-5",
+    "mode": "default",
+    "cwd": "/home/factory"
+  },
+  "targets": [
+    {
+      "key": "builder-1",
+      "hostname": "fff-aaaa1111-builder-1",
+      "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
+      "lanes": { "epic": 1, "issue": 1 }
+    }
+  ]
+}
+```
+
+- `host_key` is the foreman's placement, `foreman.host`, and must name one of
+  its targets.
+- `dispatch` is `foreman.dispatch` as factory.json declares it, read by
+  factory.json's own rule, its fields kept as declared and none defaulted
+  (`{}` when factory.json declares none), and written in factory.json's field
+  order whatever order it was given, so the file's text is canonical.
+- `targets` are the host projection's
+  ([§What the foreman is told](#what-the-foreman-is-told)), read by the same
+  rule, each named for this factory, no key twice, and each with its `lanes`:
+  the foreman cannot show a lane's slots it was not told.
+- `protocol_version` is the host protocol's; another is refused.
+
+A configuration that is missing, unreadable or invalid is an error, never a
+default: `/etc/fffactory/foreman.json is missing`, `… could not be read (CODE)`
+(the system's error code alone), or `… is invalid: PROBLEM`, which names the
+field and quotes no value. `foremanConfigurationText` writes it, one final
+newline, and `parseForemanConfiguration` reads it back exactly. Nothing
+writes it on a host yet.
+
+### Reading every target
+
+Each read reads every target afresh, concurrently, each within its own time
+budget on the foreman's clock, both given to it (`ReadOptions`: `budgetMs`,
+`clock`, and the port for each target). Every target is reported, in the
+configuration's order:
+
+- a target the port lists is `listed` with its runs, which may be none;
+- one the port answers `unknown` keeps the port's reason;
+- one whose read outlasts its budget is `unknown`, `reading the target timed
+  out`, and is not waited for, so it never delays another's answer past its
+  own budget;
+- one whose port throws or rejects, at any time, is `unknown`, `reading the
+  target failed`, never in the error's words, which could name an address or
+  a password.
+
+No target's failure empties or delays another's answer, and an unknown target
+is never an empty list.
+
+### The three reads
+
+`foremanReads(configuration, options)` answers the foreman's three reads:
+
+- **Runs across workers** (`runsAcrossWorkers`): per target its runs, each with
+  its ID, state, and the work it was launched for and its lane when reported;
+  or `unknown` with its reason.
+- **Stuck agents** (`stuckAgents`): per target each agent in `needs_input`,
+  with the work it was launched for when reported and what it waits on
+  (`waiting`, each request's kind, name, title and detail); an agent whose
+  requests were not reported waits on none known and is still listed. An
+  unreadable target is `unknown` with its reason, never no stuck agents.
+  Plain-text questions are not among them: Paseo reports such an agent
+  `finished`
+  ([research §#169's six questions](../research/paseo-0.20.x.md#169s-six-questions)).
+- **Dispatch status** (`dispatchStatus`): the host the foreman is placed on;
+  its dispatch settings, `enabled` only while they say `true`, with `cron`,
+  `timezone`, `provider` and `model` as declared and left out when not; and per
+  target its `slots` per lane, from its `lanes`, against `busy`, its
+  dispatched runs in that lane the busy rule counts (`busyDispatched`, the
+  dispatcher's own, [dispatch §Capacity](dispatch.md#capacity)), so a finished
+  run or one launched before lanes takes no slot. An unreadable target shows
+  its slots and its reason, its busy runs unknown.
 
 ## Layer mapping
 
@@ -147,9 +250,12 @@ the foreman's host alone.
 | The foreman removed with its host (`foremanGoesWith`, `withoutHost`) | domain (pure) | `src/domain/host-removal.ts` |
 | The removal plan's foreman line | cli | `src/cli/presentation/plan.ts` (`describeRemovalPlan`) |
 | The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host | domain (pure) | `src/domain/host-projection.ts` |
+| The foreman's configuration and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
+| Reading the configuration and every target within its budget (`readForemanConfiguration`, `readTargets`, `foremanReads`) | host | `src/host/foreman-read.ts` |
 
 Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
-`hosts[].dispatch` unknown, completeness and `dispatchSettingsOf`),
+`hosts[].dispatch` unknown, completeness, `dispatchSettingsOf`, and
+`readDispatchSettings` keeping every field the rule accepts, in its order),
 `tests/domain/instance-schema.test.ts` (the JSON Schema agrees, and
 `examples/factory.json` places its foreman), `tests/domain/plan.test.ts`
 (dispatch requested on the foreman's host alone, with its lanes),
@@ -176,7 +282,16 @@ it), `tests/application/plan-control-plane.test.ts` (a host added or removed
 planning no Paseo change), `tests/application/status.test.ts` (status digesting
 the foreman's host's projection with its targets) and
 `tests/application/apply-factory-pipeline.test.ts` (a lane change reaching the
-foreman's host's projection in its targets alone).
+foreman's host's projection in its targets alone), `tests/domain/foreman.test.ts`
+(the configuration read back exactly, its text canonical whatever the dispatch
+settings' order, dispatch settings never defaulted, each
+missing or malformed field invalid without quoting a value; each read's shape,
+every target listed or unknown with its reason; lane occupancy by the busy
+rule against the configured slots) and `tests/host/foreman-read.test.ts` (the
+configuration read under the worker's root, missing, unreadable or invalid an
+error; every target read concurrently over fake ports, one slow, one failing,
+one unknown, the others answered, each within its own budget on a fake clock
+and the system's; each read reading every target afresh).
 
 Introduced by [#181](https://github.com/yaunder/fffactory/issues/181), the
 migration's placement by [#182](https://github.com/yaunder/fffactory/issues/182),
@@ -185,5 +300,6 @@ terminate's removal of the foreman with its host by
 ([phase 2](../roadmap/factory-foreman/phases/phase-2.md)); its host's lanes in
 the projection by [#189](https://github.com/yaunder/fffactory/issues/189)
 ([phase 3](../roadmap/factory-foreman/phases/phase-3.md)); what the foreman is
-told by [#195](https://github.com/yaunder/fffactory/issues/195)
+told by [#195](https://github.com/yaunder/fffactory/issues/195), reading the
+factory by [#197](https://github.com/yaunder/fffactory/issues/197)
 ([phase 4](../roadmap/factory-foreman/phases/phase-4.md)).

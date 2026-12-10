@@ -149,6 +149,14 @@ Rules:
   only through `paseoAgentState` and reads a launch's labels by `paseo-backend.ts`'s names
   (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`), never its own copy. Its reasons are fffactory's words,
   never the client's message, which names the daemon's address, and never the password.
+- `foreman-read.ts` is the foreman's reads of the factory (`docs/specs/foreman.md` §Reading the
+  factory): `readForemanConfiguration` reads `/etc/fffactory/foreman.json` under the
+  `WorkerSystem`'s root, missing, unreadable or invalid an error in fffactory's words, never a
+  default; `readTargets` reads every target through `DispatchTarget` concurrently, each within its
+  own budget on the injected `Clock`, never waiting past it, a port that throws or rejects unknown
+  in its own words, never the error's; `foremanReads` answers the three reads, each reading every
+  target afresh, by `domain/foreman.ts`'s rules. It names no backend and takes the port for each
+  target as a parameter, so its tests give fakes.
 - `dispatch-trigger.ts` is the worker's `DispatchTrigger` (`docs/specs/dispatch-trigger.md`), a
   worker-side seam beside `ExecutionBackend`, not an `application/` port: `reconcile(projection)`
   to the projection the endpoint persisted first, and `inspect()` against it, each answering a

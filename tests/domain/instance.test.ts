@@ -8,6 +8,7 @@ import {
   parseFactoryId,
   parseFactoryInstance,
   parseHostKey,
+  readDispatchSettings,
 } from "../../src/domain/instance";
 
 const SECRET_ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:factory/tailscale-AbCdEf";
@@ -944,5 +945,27 @@ describe("dispatchSettingsOf (foreman §Placement)", () => {
 
   test("a foreman without dispatch settings gives its host none", () => {
     expect(dispatchSettingsOf(two({ host: "builder-1" }), key("builder-1"))).toBeUndefined();
+  });
+});
+
+describe("readDispatchSettings (foreman §Reading the factory)", () => {
+  test("fully populated settings valid under factory.json's rule are kept unchanged", () => {
+    expect(readDispatchSettings(DISPATCH)).toEqual(DISPATCH);
+  });
+
+  test("every field factory.json's rule accepts is kept on its own", () => {
+    for (const [field, value] of Object.entries(DISPATCH)) {
+      expect(readDispatchSettings({ [field]: value })).toEqual({ [field]: value });
+    }
+  });
+
+  test("its fields come out in factory.json's order, whatever order they came in", () => {
+    const reversed = Object.fromEntries(Object.entries(DISPATCH).reverse());
+    expect(Object.keys(readDispatchSettings(reversed) ?? {})).toEqual(Object.keys(DISPATCH));
+  });
+
+  test("settings factory.json's rule refuses are not read", () => {
+    expect(readDispatchSettings({ ...DISPATCH, extra: true })).toBeUndefined();
+    expect(readDispatchSettings({ enabled: "yes" })).toBeUndefined();
   });
 });

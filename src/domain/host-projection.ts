@@ -86,12 +86,17 @@ export interface HostForeman {
  */
 export function foremanTargetsOf(instance: FactoryInstance, factoryId: FactoryId): ForemanTarget[] {
   return (instance.hosts ?? []).map(({ key, paseo_password_secret, lanes }) =>
-    canonicalTarget({ key, hostname: hostName(factoryId, key), paseo_password_secret, lanes }),
+    canonicalForemanTarget({
+      key,
+      hostname: hostName(factoryId, key),
+      paseo_password_secret,
+      lanes,
+    }),
   );
 }
 
 /** A target's fields in canonical order, absent ones left out, and nothing else. */
-function canonicalTarget({
+export function canonicalForemanTarget({
   key,
   hostname,
   paseo_password_secret,
@@ -163,7 +168,7 @@ export function hostProjection(
 
 /** The foreman's targets, each with its fields in canonical order, and nothing else. */
 function canonicalForeman({ targets }: HostForeman): HostForeman {
-  return { targets: targets.map(canonicalTarget) };
+  return { targets: targets.map(canonicalForemanTarget) };
 }
 
 /** The archive's fields in canonical order, and nothing else. */
@@ -365,17 +370,25 @@ function readForeman(value: unknown, factoryId: FactoryId): HostForeman {
   const targets = array(record(value, "foreman").targets, "foreman.targets");
   return {
     targets: targets.map((target, index) =>
-      readTarget(target, factoryId, `foreman.targets[${index}]`),
+      readForemanTarget(target, factoryId, `foreman.targets[${index}]`),
     ),
   };
 }
 
-function readTarget(value: unknown, factoryId: FactoryId, path: string): ForemanTarget {
+/**
+ * One foreman target at `path`, in the formats factory.json's validation gives it and named for
+ * this factory, canonical: the projection's reader, and the foreman's configuration's.
+ */
+export function readForemanTarget(
+  value: unknown,
+  factoryId: FactoryId,
+  path: string,
+): ForemanTarget {
   const fields = record(value, path);
   const key = parsed(parseHostKey(text(fields.key)), `${path}.key`);
   if (fields.hostname !== hostName(factoryId, key))
     throw new Invalid(`${path}.hostname is not the factory ID and host key`);
-  return canonicalTarget({
+  return canonicalForemanTarget({
     key,
     hostname: hostName(factoryId, key),
     paseo_password_secret:
