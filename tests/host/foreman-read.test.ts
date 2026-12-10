@@ -48,6 +48,7 @@ const CONFIGURATION: ForemanConfiguration = {
   factory_id: FACTORY,
   host_key: ANSWERED.key,
   dispatch: { enabled: false },
+  repositories: [],
   targets: [ANSWERED, SLOW, FAILING, UNREADABLE, EMPTY],
 };
 

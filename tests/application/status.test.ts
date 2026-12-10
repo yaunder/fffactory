@@ -274,10 +274,11 @@ describe("factory status", () => {
       release: "0.1.0",
       paseo_password_secret: passwordOf("builder-1"),
       log_archive: { bucket: "example-logs-123456789012-us-east-1-an", region: "us-east-1" },
-      // builder-1 is the foreman's host: it is told every declared host.
+      // builder-1 is the foreman's host: it is told every placed repository and every declared host.
       foreman: {
         dispatch: EXAMPLE.foreman.dispatch,
-        targets: [target("builder-1"), target("builder-2")],
+        repositories: EXAMPLE.repositories,
+        targets: [{ ...target("builder-1"), repositories: ["factory"] }, target("builder-2")],
       },
     });
     const { "builder-1": one, "builder-2": two } = byKey(outcome.report.workers);

@@ -355,6 +355,7 @@ const CONFIGURATION: ForemanConfiguration = {
   factory_id: FACTORY,
   host_key: BUILDER,
   dispatch: { enabled: false },
+  repositories: [],
   targets: [configuredTarget(BUILDER)],
 };
 

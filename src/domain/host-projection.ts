@@ -29,7 +29,10 @@ import {
   parseHostKey,
   parseRelease,
   readDispatchSettings,
+  readPlacement,
+  readRepository,
   type Release,
+  type Repository,
   S3_BUCKET_NAME,
   type SecretReference,
 } from "./instance";
@@ -44,6 +47,7 @@ import {
   record,
   string,
 } from "./protocol-fields";
+import { placedRepositories } from "./repository-placement";
 import { archiveBucketName, hostName } from "./resource-naming";
 
 /** A SHA-256 of text, as 64 lowercase hexadecimal digits; injected where the domain needs one. */
@@ -64,7 +68,10 @@ export interface HostLogArchive {
   readonly region: string;
 }
 
-/** One host the foreman reads: its key, tailnet hostname, Paseo password reference and lanes. */
+/**
+ * One host the foreman reads: its key, tailnet hostname, Paseo password reference, lanes, and the
+ * keys of the repositories it places.
+ */
 export interface ForemanTarget {
   readonly key: HostKey;
   /** `<factory ID>-<host key>`: the host's Tailscale hostname. */
@@ -72,33 +79,56 @@ export interface ForemanTarget {
   /** The reference of the host's Paseo password, never the password. */
   readonly paseo_password_secret?: SecretReference;
   readonly lanes?: Lanes;
+  /** The keys of the repositories the host places, in `hosts[].repositories` order. */
+  readonly repositories?: readonly string[];
 }
 
 /**
  * What the foreman is told (`docs/specs/foreman.md` §What the foreman is told): its dispatch
- * settings as factory.json declares them, and every host factory.json declares, as its targets.
- * Only on the foreman's host.
+ * settings as factory.json declares them, every repository factory.json places on some host, and
+ * every host factory.json declares, as its targets. Only on the foreman's host.
  */
 export interface HostForeman {
   /** `foreman.dispatch` in factory.json's field order, `{}` when it declares none; never defaulted. */
   readonly dispatch: DispatchSettings;
+  /** Every repository some host places, in `repositories[]` order; `[]` when none is placed. */
+  readonly repositories: readonly Repository[];
   readonly targets: readonly ForemanTarget[];
 }
 
 /**
- * Every host factory.json declares, in its order, as a target: the foreman's own host among them.
- * A field a host does not declare is left out, never defaulted; completeness requires both on
- * every host before anything is planned.
+ * Every host factory.json declares, in its order, as a target: the foreman's own host among them,
+ * each with the keys of the repositories it places (`placedRepositories`). A field a host does not
+ * declare is left out, never defaulted; completeness requires a password and lanes on every host
+ * before anything is planned, and a host that declares no placement places nothing.
  */
 export function foremanTargetsOf(instance: FactoryInstance, factoryId: FactoryId): ForemanTarget[] {
-  return (instance.hosts ?? []).map(({ key, paseo_password_secret, lanes }) =>
+  return (instance.hosts ?? []).map((host) =>
     canonicalForemanTarget({
-      key,
-      hostname: hostName(factoryId, key),
-      paseo_password_secret,
-      lanes,
+      key: host.key,
+      hostname: hostName(factoryId, host.key),
+      paseo_password_secret: host.paseo_password_secret,
+      lanes: host.lanes,
+      repositories:
+        host.repositories === undefined
+          ? undefined
+          : placedRepositories(instance.repositories ?? [], host).map(({ key }) => key),
     }),
   );
+}
+
+/**
+ * Every repository factory.json places on some host, once, in `repositories[]` order: what the
+ * foreman is told of placement beside each target's keys. One placed nowhere is left out.
+ */
+function foremanRepositoriesOf(instance: FactoryInstance): Repository[] {
+  const repositories = instance.repositories ?? [];
+  const placed = new Set(
+    (instance.hosts ?? []).flatMap((host) =>
+      placedRepositories(repositories, host).map(({ key }) => key),
+    ),
+  );
+  return repositories.filter(({ key }) => placed.has(key)).map(canonicalRepository);
 }
 
 /** A target's fields in canonical order, absent ones left out, and nothing else. */
@@ -107,13 +137,20 @@ export function canonicalForemanTarget({
   hostname,
   paseo_password_secret,
   lanes,
+  repositories,
 }: ForemanTarget): ForemanTarget {
   return {
     key,
     hostname,
     ...(paseo_password_secret === undefined ? {} : { paseo_password_secret }),
     ...(lanes === undefined ? {} : { lanes: { epic: lanes.epic, issue: lanes.issue } }),
+    ...(repositories === undefined ? {} : { repositories: [...repositories] }),
   };
+}
+
+/** A repository's fields in factory.json's order, and nothing else. */
+export function canonicalRepository({ key, remote, path, branch }: Repository): Repository {
+  return { key, remote, path, branch };
 }
 
 /** The canonical order of `credentials`' fields: factory.json's. */
@@ -174,12 +211,13 @@ export function hostProjection(
 }
 
 /**
- * The foreman's dispatch settings in factory.json's field order, then its targets, each with its
- * fields in canonical order, and nothing else.
+ * The foreman's dispatch settings in factory.json's field order, then its repositories and its
+ * targets, each with its fields in canonical order, and nothing else.
  */
-function canonicalForeman({ dispatch, targets }: HostForeman): HostForeman {
+function canonicalForeman({ dispatch, repositories, targets }: HostForeman): HostForeman {
   return {
     dispatch: canonicalDispatchSettings(dispatch),
+    repositories: repositories.map(canonicalRepository),
     targets: targets.map(canonicalForemanTarget),
   };
 }
@@ -208,9 +246,9 @@ function canonicalCredentials(credentials: HostCredentials): HostCredentials | u
 /**
  * The part of a projection the control plane installs Paseo from: all of it but `credentials`
  * (D3), `log_archive` and `foreman`. The control-plane plan digests only this part, so adding,
- * changing or removing a credential reference, turning the log archive on or off, or adding or
- * removing a host the foreman reads, or changing the foreman's dispatch settings, plans no Paseo
- * change; it is what a worker without any of them keeps.
+ * changing or removing a credential reference, turning the log archive on or off, adding or
+ * removing a host the foreman reads, changing the foreman's dispatch settings, or placing a
+ * repository elsewhere, plans no Paseo change; it is what a worker without any of them keeps.
  */
 export function controlPlaneProjection(projection: HostProjection): HostProjection {
   return hostProjection(
@@ -227,8 +265,8 @@ export function controlPlaneProjection(projection: HostProjection): HostProjecti
  * itself: any value with a `key` type-checks, and a narrower one, such as a planned worker,
  * silently drops the Paseo secret reference (#132). The credential references are those
  * `deliveredAccounts` delivers to the host, the log archive is the factory's while factory.json
- * enables it, and what the foreman is told (its dispatch settings and every declared host as a
- * target) is on the foreman's host alone.
+ * enables it, and what the foreman is told (its dispatch settings, every placed repository, and
+ * every declared host as a target) is on the foreman's host alone.
  */
 export function projectHost(
   instance: FactoryInstance,
@@ -255,7 +293,8 @@ export function projectHost(
 
 /**
  * What the foreman is told, on the host factory.json places it on; nothing on any other. Its
- * dispatch settings are `foreman.dispatch` as declared, `{}` when it declares none.
+ * dispatch settings are `foreman.dispatch` as declared, `{}` when it declares none; its
+ * repositories every one some host places, and its targets every declared host.
  */
 function projectedForeman(
   instance: FactoryInstance,
@@ -265,6 +304,7 @@ function projectedForeman(
   if (instance.foreman?.host !== key) return undefined;
   return {
     dispatch: canonicalDispatchSettings(instance.foreman.dispatch ?? {}),
+    repositories: foremanRepositoriesOf(instance),
     targets: foremanTargetsOf(instance, factoryId),
   };
 }
@@ -383,21 +423,37 @@ function readArchive(value: unknown): HostLogArchive {
 }
 
 /**
- * The foreman's dispatch settings by factory.json's own rule (`readDispatchSettings`), and its
- * targets, each in the formats factory.json's validation gives it and named for this factory; any
- * other field fails the canonical check.
+ * The foreman's dispatch settings by factory.json's own rule (`readDispatchSettings`), its
+ * repositories by the same rule (`readRepository`), and its targets, each in the formats
+ * factory.json's validation gives it and named for this factory; any other field fails the
+ * canonical check.
  */
 function readForeman(value: unknown, factoryId: FactoryId): HostForeman {
   const fields = record(value, "foreman");
   const dispatch = readDispatchSettings(fields.dispatch);
   if (dispatch === undefined) throw new Invalid("foreman.dispatch is missing or malformed");
+  const repositories = readForemanRepositories(fields.repositories, "foreman.repositories");
   const targets = array(fields.targets, "foreman.targets");
   return {
     dispatch,
+    repositories,
     targets: targets.map((target, index) =>
       readForemanTarget(target, factoryId, `foreman.targets[${index}]`),
     ),
   };
+}
+
+/**
+ * The foreman's repositories at `path`, each by factory.json's own rule (`readRepository`),
+ * canonical: the projection's reader, and the foreman's configuration's. A malformed one is named
+ * by its index alone, never quoted.
+ */
+export function readForemanRepositories(value: unknown, path: string): Repository[] {
+  return array(value, path).map((entry, index) => {
+    const repository = readRepository(entry);
+    if (repository === undefined) throw new Invalid(`${path}[${index}] is missing or malformed`);
+    return repository;
+  });
 }
 
 /**
@@ -424,7 +480,16 @@ export function readForemanTarget(
             `${path}.paseo_password_secret`,
           ),
     lanes: readTargetLanes(fields.lanes, `${path}.lanes`),
+    repositories: readTargetPlacement(fields.repositories, `${path}.repositories`),
   });
+}
+
+/** A target's placed keys by factory.json's own rule (`readPlacement`), when it has any. */
+function readTargetPlacement(value: unknown, path: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  const placement = readPlacement(value);
+  if (placement === undefined) throw new Invalid(`${path} is missing or malformed`);
+  return placement;
 }
 
 /** A target's lanes by factory.json's own rule (`readLanes`), when it has any. */

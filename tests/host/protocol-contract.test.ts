@@ -721,19 +721,29 @@ describe("the foreman's host's projection with its targets, both sides (host pro
   // also declares builder-2; `host apply` keeps it, and `host inspect` reports it.
   const password = (key: string) =>
     `arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-${key}-AbCdEf` as SecretReference;
+  const repository = (key: string) => ({
+    key,
+    remote: `https://github.com/example/${key}`,
+    path: key,
+    branch: "main",
+  });
   const placed: FactoryInstance = {
     schema_version: 2,
     factory_id: "fff-aaaa1111" as FactoryId,
+    // A repository placed nowhere is not told; each placed one is told once.
+    repositories: [repository("product"), repository("unplaced"), repository("tools")],
     hosts: [
       {
         key: "builder-1" as HostKey,
         lanes: { epic: 1, issue: 1 },
         paseo_password_secret: password("builder-1"),
+        repositories: ["product"],
       },
       {
         key: "builder-2" as HostKey,
         lanes: { epic: 2, issue: 0 },
         paseo_password_secret: password("builder-2"),
+        repositories: ["tools", "product"],
       },
     ],
     foreman: {
@@ -772,6 +782,14 @@ describe("the foreman's host's projection with its targets, both sides (host pro
       "builder-1" as HostKey,
       "builder-2" as HostKey,
     ]);
+    expect(parsed.document.foreman?.repositories).toEqual([
+      repository("product"),
+      repository("tools"),
+    ]);
+    expect(parsed.document.foreman?.targets.map(({ repositories }) => repositories)).toEqual([
+      ["product"],
+      ["tools", "product"],
+    ]);
     expect(Object.keys(parsed.document.foreman?.dispatch ?? {})).toEqual([
       "enabled",
       "cron",
@@ -806,6 +824,7 @@ describe("host foreman inspect, both sides (host protocol §foreman inspect)", (
     factory_id: FACTORY_ID,
     host_key: "builder-1" as HostKey,
     dispatch: { enabled: true },
+    repositories: [],
     targets: [target("builder-1"), target("builder-2")],
   };
   /** builder-1 read, builder-2's Paseo unreachable. */

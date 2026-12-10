@@ -18,7 +18,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   the CLI side projects it byte for byte, the worker side parses it unchanged, and `host
   inspect` reports its control-plane part's digest apart. `projection-foreman.json`, the
   foreman's host's projection with its dispatch settings (declared out of factory.json's order,
-  projected in it) and its targets, goes the same way.
+  projected in it), the repositories placed (one placed nowhere left out) and its targets, each
+  with the keys it places, goes the same way.
   `foreman-inspection.json` and `foreman-unconfigured.json`, `host foreman inspect`'s answers
   (one target readable and one unknown; the configuration missing), are produced by the worker
   side over fake targets and read back by the CLI side over the transport.

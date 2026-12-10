@@ -9,6 +9,8 @@ import {
   parseFactoryInstance,
   parseHostKey,
   readDispatchSettings,
+  readPlacement,
+  readRepository,
 } from "../../src/domain/instance";
 
 const SECRET_ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:factory/tailscale-AbCdEf";
@@ -967,5 +969,43 @@ describe("readDispatchSettings (foreman §Reading the factory)", () => {
   test("settings factory.json's rule refuses are not read", () => {
     expect(readDispatchSettings({ ...DISPATCH, extra: true })).toBeUndefined();
     expect(readDispatchSettings({ enabled: "yes" })).toBeUndefined();
+  });
+});
+
+describe("readRepository and readPlacement (foreman §Its configuration)", () => {
+  const REPOSITORY = {
+    key: "product",
+    remote: "https://github.com/example/product",
+    path: "checkouts/product",
+    branch: "main",
+  };
+
+  test("a repository factory.json's rule accepts is kept, its fields in factory.json's order", () => {
+    const { branch, path, remote, key } = REPOSITORY;
+    const reordered = { branch, path, remote, key };
+    expect(readRepository(reordered)).toEqual(REPOSITORY);
+    expect(Object.keys(readRepository(reordered) ?? {})).toEqual(Object.keys(REPOSITORY));
+  });
+
+  test("a repository factory.json's rule refuses is not read", () => {
+    const { branch: _, ...withoutBranch } = REPOSITORY;
+    for (const value of [
+      withoutBranch,
+      { ...REPOSITORY, extra: true },
+      { ...REPOSITORY, key: "-product" },
+      { ...REPOSITORY, remote: "https://example.com/example/product" },
+      { ...REPOSITORY, path: "../product" },
+      { ...REPOSITORY, branch: "" },
+      "product",
+    ])
+      expect(readRepository(value)).toBeUndefined();
+  });
+
+  test("a placement is its repository keys in order, and a malformed one is not read", () => {
+    expect(readPlacement(["tools", "product"])).toEqual(["tools", "product"]);
+    expect(readPlacement([])).toEqual([]);
+    expect(readPlacement("product")).toBeUndefined();
+    expect(readPlacement(["-product"])).toBeUndefined();
+    expect(readPlacement([1])).toBeUndefined();
   });
 });

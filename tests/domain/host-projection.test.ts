@@ -318,8 +318,162 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       expect(worker !== undefined && "foreman" in worker).toBe(false);
       expect(foreman?.foreman).toEqual({
         dispatch: {},
+        repositories: [],
         targets: [target("builder-1", 1, 1), target("builder-2", 2, 0)],
       });
+    });
+
+    const repository = (key: string) => ({
+      key,
+      remote: `https://github.com/example/${key}`,
+      path: `checkouts/${key}`,
+      branch: "main",
+    });
+    const placing: FactoryInstance = {
+      ...placed,
+      repositories: [
+        repository("alpha"),
+        repository("beta"),
+        repository("gamma"),
+        repository("delta"),
+      ],
+      hosts: [
+        { ...host("builder-1", 1, 1), repositories: ["gamma", "alpha"] },
+        { ...host("builder-2", 2, 0), repositories: [] },
+        host("builder-3", 1, 1),
+        { ...host("builder-4", 1, 1), repositories: ["gamma", "beta"] },
+      ],
+    };
+
+    test("carries every repository placed on some host, in factory.json's order, and each target's keys in its placement order", () => {
+      const projections = projectHosts(placing, factoryId, release);
+      const foreman = projections[1]?.foreman;
+      // delta is placed nowhere; gamma, placed twice, is carried once.
+      expect(foreman?.repositories).toEqual([
+        repository("alpha"),
+        repository("beta"),
+        repository("gamma"),
+      ]);
+      expect(foreman?.targets).toEqual([
+        { ...target("builder-1", 1, 1), repositories: ["gamma", "alpha"] },
+        { ...target("builder-2", 2, 0), repositories: [] },
+        // A host that declares no placement has none, never a default.
+        target("builder-3", 1, 1),
+        { ...target("builder-4", 1, 1), repositories: ["gamma", "beta"] },
+      ]);
+      for (const [index, projection] of projections.entries())
+        if (index !== 1) expect("foreman" in projection).toBe(false);
+      const document = JSON.parse(hostProjectionJson(projections[1] as HostProjection));
+      expect(Object.keys(document.foreman)).toEqual(["dispatch", "repositories", "targets"]);
+      expect(Object.keys(document.foreman.repositories[0])).toEqual([
+        "key",
+        "remote",
+        "path",
+        "branch",
+      ]);
+      expect(Object.keys(document.foreman.targets[0])).toEqual([
+        "key",
+        "hostname",
+        "paseo_password_secret",
+        "lanes",
+        "repositories",
+      ]);
+      const told = projections[1] as HostProjection;
+      expect(parseHostProjection(hostProjectionJson(told))).toEqual({ ok: true, document: told });
+    });
+
+    test("is never the control plane's: a placement change alters the foreman's host's projection alone", () => {
+      const moved: FactoryInstance = {
+        ...placing,
+        hosts: [
+          { ...host("builder-1", 1, 1), repositories: ["alpha"] },
+          { ...host("builder-2", 2, 0), repositories: ["delta"] },
+          host("builder-3", 1, 1),
+          { ...host("builder-4", 1, 1), repositories: ["gamma", "beta"] },
+        ],
+      };
+      const before = projectHosts(placing, factoryId, release);
+      const after = projectHosts(moved, factoryId, release);
+      for (const index of [0, 2, 3]) expect(digest(after[index])).toBe(digest(before[index]));
+      expect(digest(after[1])).not.toBe(digest(before[1]));
+      const [foremanBefore, foremanAfter] = [before[1], after[1]];
+      if (foremanBefore === undefined || foremanAfter === undefined)
+        throw new Error("expected the foreman's projections");
+      expect(foremanAfter.foreman?.repositories.map(({ key }) => key)).toEqual([
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+      ]);
+      expect(controlPlaneProjection(foremanAfter)).toEqual(controlPlaneProjection(foremanBefore));
+    });
+
+    test("refuses repositories that are missing or malformed, without quoting a value", () => {
+      const [, foreman] = projectHosts(placing, factoryId, release);
+      const document = JSON.parse(hostProjectionJson(foreman as HostProjection));
+      const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+      const withForeman = (fields: Record<string, unknown>) =>
+        json({ ...document, foreman: { ...document.foreman, ...fields } });
+      const withRepository = (fields: Record<string, unknown>) =>
+        withForeman({ repositories: [{ ...repository("alpha"), ...fields }] });
+      const withPlacement = (repositories: unknown) =>
+        withForeman({
+          targets: [{ ...document.foreman.targets[0], repositories }],
+        });
+      expect(parseHostProjection(withRepository({})).ok).toBe(true);
+      expect(parseHostProjection(withPlacement(["alpha"])).ok).toBe(true);
+      const { repositories: _, ...unplaced } = document.foreman;
+      const cases: [string, string][] = [
+        [json({ ...document, foreman: unplaced }), "foreman.repositories must be an array"],
+        [withForeman({ repositories: {} }), "foreman.repositories must be an array"],
+        [
+          withForeman({ repositories: ["alpha"] }),
+          "foreman.repositories[0] is missing or malformed",
+        ],
+        [withRepository({ key: "-secret-x" }), "foreman.repositories[0] is missing or malformed"],
+        [
+          withRepository({ remote: "https://secret.example/x" }),
+          "foreman.repositories[0] is missing or malformed",
+        ],
+        [withRepository({ path: "../secret" }), "foreman.repositories[0] is missing or malformed"],
+        [withRepository({ branch: "" }), "foreman.repositories[0] is missing or malformed"],
+        [withRepository({ branch: undefined }), "foreman.repositories[0] is missing or malformed"],
+        [withRepository({ token: "secret" }), "foreman.repositories[0] is missing or malformed"],
+        [
+          withForeman({ repositories: [{ ...repository("alpha"), key: undefined, key2: 1 }] }),
+          "foreman.repositories[0] is missing or malformed",
+        ],
+        [
+          withForeman({
+            repositories: [
+              {
+                remote: "https://github.com/example/alpha",
+                key: "alpha",
+                path: "checkouts/alpha",
+                branch: "main",
+              },
+            ],
+          }),
+          "the document is not in its canonical form",
+        ],
+        [withPlacement("alpha"), "foreman.targets[0].repositories is missing or malformed"],
+        [withPlacement(["-secret"]), "foreman.targets[0].repositories is missing or malformed"],
+        [
+          json({
+            ...document,
+            foreman: {
+              dispatch: document.foreman.dispatch,
+              targets: document.foreman.targets,
+              repositories: document.foreman.repositories,
+            },
+          }),
+          "the document is not in its canonical form",
+        ],
+      ];
+      for (const [text, problem] of cases) {
+        expect(parseHostProjection(text)).toEqual({ ok: false, kind: "invalid", problem });
+        expect(problem).not.toContain("secret");
+      }
     });
 
     test("carries the foreman's dispatch settings as declared, in factory.json's order, never defaulted", () => {
@@ -340,7 +494,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       });
       expect(Object.keys(foreman?.foreman?.dispatch ?? {})).toEqual(["enabled", "cron", "model"]);
       const document = JSON.parse(hostProjectionJson(foreman as HostProjection));
-      expect(Object.keys(document.foreman)).toEqual(["dispatch", "targets"]);
+      expect(Object.keys(document.foreman)).toEqual(["dispatch", "repositories", "targets"]);
       expect(Object.keys(document.foreman.dispatch)).toEqual(["enabled", "cron", "model"]);
     });
 
@@ -365,6 +519,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
             paseo_password_secret: arn("paseo-password-builder-2"),
             foreman: {
               dispatch: {},
+              repositories: [],
               targets: [target("builder-1", 1, 1), target("builder-2", 2, 0)],
             },
           },
@@ -433,11 +588,14 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       const document = JSON.parse(hostProjectionJson(foreman as HostProjection));
       const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
       const withDispatch = (dispatch: unknown) =>
-        json({ ...document, foreman: { dispatch, targets: document.foreman.targets } });
+        json({ ...document, foreman: { ...document.foreman, dispatch } });
       expect(parseHostProjection(withDispatch({ enabled: true, cron: "0 * * * *" })).ok).toBe(true);
       const cases: [string, string][] = [
         [
-          json({ ...document, foreman: { targets: document.foreman.targets } }),
+          json({
+            ...document,
+            foreman: { repositories: [], targets: document.foreman.targets },
+          }),
           "foreman.dispatch is missing or malformed",
         ],
         [withDispatch({ enabled: "yes" }), "foreman.dispatch is missing or malformed"],
@@ -448,7 +606,10 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
           "the document is not in its canonical form",
         ],
         [
-          json({ ...document, foreman: { targets: document.foreman.targets, dispatch: {} } }),
+          json({
+            ...document,
+            foreman: { repositories: [], targets: document.foreman.targets, dispatch: {} },
+          }),
           "the document is not in its canonical form",
         ],
       ];
@@ -463,14 +624,24 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       const withTarget = (fields: Record<string, unknown>) =>
         json({
           ...document,
-          foreman: { dispatch: {}, targets: [{ ...target("builder-1", 1, 1), ...fields }] },
+          foreman: {
+            dispatch: {},
+            repositories: [],
+            targets: [{ ...target("builder-1", 1, 1), ...fields }],
+          },
         });
       expect(parseHostProjection(withTarget({})).ok).toBe(true);
       const cases: [string, string][] = [
         [json({ ...document, foreman: "builder-2" }), "foreman must be an object"],
-        [json({ ...document, foreman: { dispatch: {} } }), "foreman.targets must be an array"],
         [
-          json({ ...document, foreman: { dispatch: {}, targets: ["builder-1"] } }),
+          json({ ...document, foreman: { dispatch: {}, repositories: [] } }),
+          "foreman.targets must be an array",
+        ],
+        [
+          json({
+            ...document,
+            foreman: { dispatch: {}, repositories: [], targets: ["builder-1"] },
+          }),
           "foreman.targets[0] must be an object",
         ],
         [withTarget({ key: "-x" }), "foreman.targets[0].key is missing or malformed"],
@@ -608,9 +779,17 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
 const FACTORY_ID = "fff-abcd1234" as FactoryId;
 
 describe("the foreman's targets, every declared host (foreman §What the foreman is told)", () => {
-  test("every host factory.json declares, in its order, with its hostname, password ARN and lanes", () => {
+  test("every host factory.json declares, in its order, with its hostname, password ARN, lanes and placed keys", () => {
     const instance: FactoryInstance = {
       schema_version: 2,
+      repositories: [
+        {
+          key: "product",
+          remote: "https://github.com/example/product",
+          path: "product",
+          branch: "main",
+        },
+      ],
       hosts: [
         {
           key: "builder-2" as HostKey,
@@ -633,6 +812,7 @@ describe("the foreman's targets, every declared host (foreman §What the foreman
         hostname: "fff-abcd1234-builder-2",
         paseo_password_secret: arn("paseo-password-builder-2"),
         lanes: { epic: 2, issue: 0 },
+        repositories: ["product"],
       },
       {
         key: "builder-1" as HostKey,

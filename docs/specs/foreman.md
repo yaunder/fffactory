@@ -105,7 +105,8 @@ none for every other. The plan (`plannedDispatch`), apply's dispatch stage and
 ## What the foreman is told
 
 The foreman's host's [host projection](host-protocol.md#the-host-projection)
-carries a `foreman` object: its `dispatch` settings, and `targets`, every host
+carries a `foreman` object: its `dispatch` settings, `repositories`, every
+repository factory.json places on some host, and `targets`, every host
 factory.json declares, in `hosts[]`'s order, the foreman's own host among
 them:
 
@@ -120,12 +121,21 @@ them:
     "mode": "default",
     "cwd": "/home/factory"
   },
+  "repositories": [
+    {
+      "key": "product",
+      "remote": "https://github.com/example/product",
+      "path": "product",
+      "branch": "main"
+    }
+  ],
   "targets": [
     {
       "key": "builder-1",
       "hostname": "fff-aaaa1111-builder-1",
       "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
-      "lanes": { "epic": 1, "issue": 1 }
+      "lanes": { "epic": 1, "issue": 1 },
+      "repositories": ["product"]
     }
   ]
 }
@@ -135,20 +145,29 @@ them:
   factory.json's order (`canonicalDispatchSettings`), `{}` when it declares
   none, never defaulted: what the foreman's configuration carries
   ([§Its configuration](#its-configuration)).
+- `repositories` is every entry of factory.json's `repositories[]` that some
+  host's `hosts[].repositories` places, once, in `repositories[]`'s order:
+  `key`, `remote`, `path` and `branch`, in this order. One placed nowhere is
+  left out; `[]` when none is placed.
 - `key` is the host's key and `hostname` its tailnet name, `<factory ID>-<key>`.
 - `paseo_password_secret` is the ARN `hosts[].paseo_password_secret` holds,
   never the password: the projection carries no secret value.
 - `lanes` are the host's `hosts[].lanes`, its slots per lane.
+- `repositories` are the keys the host places, `hosts[].repositories`, in its
+  order (`placedRepositories`): each one `repositories` carries.
 - A field the host does not declare is left out, never defaulted; completeness
-  requires both on every host before anything is planned.
+  requires a password and lanes on every host before anything is planned, and
+  a host that declares no `repositories` places nothing.
 
 Every other host's projection has no `foreman`, and none has it while
-factory.json places no foreman. Everything comes from `hosts[]` and
-`foreman.host`: no factory.json field is added for it.
+factory.json places no foreman. Everything comes from `repositories[]`,
+`hosts[]` and `foreman.host`: no factory.json field is added for it. Neither
+`repositories` nor `targets` carries a secret.
 
 `foreman` is not part of the projection's control-plane part
-(`controlPlaneProjection`), so adding or removing a host, or changing the
-foreman's dispatch settings, plans no Paseo change.
+(`controlPlaneProjection`), so adding or removing a host, changing the
+foreman's dispatch settings, or placing a repository elsewhere, plans no
+Paseo change.
 It changes only the foreman's host's projection, every other host's staying
 byte for byte the same: the plan's workers stage installs it as that host's
 configuration, and `status` reports the host's configuration not current until
@@ -161,7 +180,8 @@ foreman reads that configuration
 
 `foremanTargetsOf(instance, factoryId)` in `src/domain/host-projection.ts` is
 the one statement of the target rule, and `projectHost` places its result,
-with the foreman's dispatch settings, on the foreman's host alone.
+with the foreman's dispatch settings and the placed repositories
+(`projectedForeman`), on the foreman's host alone.
 
 ## Reading the factory
 
@@ -190,12 +210,21 @@ holding no secret value.
     "mode": "default",
     "cwd": "/home/factory"
   },
+  "repositories": [
+    {
+      "key": "product",
+      "remote": "https://github.com/example/product",
+      "path": "product",
+      "branch": "main"
+    }
+  ],
   "targets": [
     {
       "key": "builder-1",
       "hostname": "fff-aaaa1111-builder-1",
       "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
-      "lanes": { "epic": 1, "issue": 1 }
+      "lanes": { "epic": 1, "issue": 1 },
+      "repositories": ["product"]
     }
   ]
 }
@@ -207,10 +236,18 @@ holding no secret value.
   factory.json's own rule, its fields kept as declared and none defaulted
   (`{}` when factory.json declares none), and written in factory.json's field
   order whatever order it was given, so the file's text is canonical.
+- `repositories` are the host projection's, each read by factory.json's own
+  rule (`readRepository`), in its field order, and no key twice
+  (`repositories name a repository twice`).
 - `targets` are the host projection's
   ([§What the foreman is told](#what-the-foreman-is-told)), read by the same
   rule, each named for this factory, no key twice, and each with its `lanes`:
-  the foreman cannot show a lane's slots it was not told.
+  the foreman cannot show a lane's slots it was not told. A target's
+  `repositories`, when present, are keys by factory.json's own rule
+  (`readPlacement`), none twice (`targets[N].repositories name a repository
+  twice`), each one `repositories` carries (`targets[N].repositories name a
+  repository the configuration does not carry`); absent, the host places
+  nothing.
 - `protocol_version` is the host protocol's; another is refused.
 
 A configuration that is missing, unreadable or invalid is an error, never a
@@ -425,22 +462,28 @@ it), `tests/application/worker-lifecycle.test.ts` and `tests/cli/worker.test.ts`
 (terminate's removal plan saying the foreman goes, the document written without
 it, and `--keep` writing nothing), `tests/cli/presentation/plan.test.ts` (the
 removal plan's foreman line), `tests/domain/host-projection.test.ts` (the
-targets, every declared host in order with its hostname, ARN and lanes;
+targets, every declared host in order with its hostname, ARN, lanes and placed
+keys, none for a host declaring no placement; every placed repository once, in
+factory.json's order, one placed nowhere left out;
 `foreman` on the foreman's host's projection alone, none without a foreman;
 its dispatch settings as declared, in factory.json's order, `{}` when none;
 its canonical text read back exactly; a host added, or the dispatch settings
-changed, changing the foreman's host's projection alone and never its
-control-plane part; malformed targets and dispatch settings refused),
+changed, or a repository placed elsewhere, changing the foreman's host's
+projection alone and never its control-plane part; malformed targets, dispatch
+settings, repositories and placements refused without quoting a value),
 `tests/host/protocol-contract.test.ts` and
 `tests/host/fixtures/projection-foreman.json` (the CLI and the worker agree on
 it), `tests/application/plan-control-plane.test.ts` (a host added or removed,
-or the foreman's dispatch settings changed, planning no Paseo change), `tests/application/status.test.ts` (status digesting
+the foreman's dispatch settings changed, or a placement changed, planning no
+Paseo change), `tests/application/status.test.ts` (status digesting
 the foreman's host's projection with its targets) and
 `tests/application/apply-factory-pipeline.test.ts` (a lane change reaching the
 foreman's host's projection in its targets alone), `tests/domain/foreman.test.ts`
 (the configuration read back exactly, its text canonical whatever the dispatch
-settings' order, dispatch settings never defaulted, each
-missing or malformed field invalid without quoting a value; each read's shape,
+settings' order, dispatch settings never defaulted, each placed repository
+and each target's keys carried in order, each missing or malformed field, a
+repository twice, and a target naming one twice or one not carried invalid
+without quoting a value; each read's shape,
 every target listed or unknown with its reason; lane occupancy by the busy
 rule against the configured slots) and `tests/host/foreman-read.test.ts` (the
 configuration read under the worker's root, missing, unreadable or invalid an
@@ -467,7 +510,8 @@ node, a user, each unresolved reason, an address that is not IPv4 asking
 nothing), `tests/host/endpoint.test.ts` (`serveForeman` wired) and
 `tests/cli/host.test.ts` (`host foreman serve`'s line, exit statuses and
 refusals), `tests/domain/foreman-installation.test.ts` and
-`tests/host/foreman-step.test.ts` (its service and configuration installed on
+`tests/host/foreman-step.test.ts` (its service and configuration, the placed
+repositories and each target's keys carried through, installed on
 the foreman's host alone, restarted and healthy, or removed:
 [host protocol §The foreman step](host-protocol.md#the-foreman-step)).
 
@@ -484,4 +528,6 @@ surface and its authorization by
 [#198](https://github.com/yaunder/fffactory/issues/198), its dispatch settings
 in the projection and its install step by
 [#199](https://github.com/yaunder/fffactory/issues/199)
-([phase 4](../roadmap/factory-foreman/phases/phase-4.md)).
+([phase 4](../roadmap/factory-foreman/phases/phase-4.md)); where every
+repository is placed by [#205](https://github.com/yaunder/fffactory/issues/205)
+([phase 5](../roadmap/factory-foreman/phases/phase-5.md)).

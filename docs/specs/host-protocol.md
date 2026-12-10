@@ -443,18 +443,34 @@ on standard input and kept as `/var/lib/fffactory/host.json`:
       "mode": "default",
       "cwd": "/home/factory"
     },
+    "repositories": [
+      {
+        "key": "product",
+        "remote": "https://github.com/example/product",
+        "path": "product",
+        "branch": "main"
+      },
+      {
+        "key": "tools",
+        "remote": "https://github.com/example/tools",
+        "path": "tools",
+        "branch": "main"
+      }
+    ],
     "targets": [
       {
         "key": "builder-1",
         "hostname": "fff-aaaa1111-builder-1",
         "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
-        "lanes": { "epic": 1, "issue": 1 }
+        "lanes": { "epic": 1, "issue": 1 },
+        "repositories": ["product"]
       },
       {
         "key": "builder-2",
         "hostname": "fff-aaaa1111-builder-2",
         "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-2-AbCdEf",
-        "lanes": { "epic": 2, "issue": 0 }
+        "lanes": { "epic": 2, "issue": 0 },
+        "repositories": ["tools", "product"]
       }
     ]
   }
@@ -491,15 +507,21 @@ in factory.json's order (`canonicalDispatchSettings`), `{}` when it declares
 none, never defaulted; the worker reads it by factory.json's own rule
 (`readDispatchSettings`) and refuses it missing or malformed
 (`foreman.dispatch is missing or malformed`), or out of order.
+Its `repositories` are every entry of `repositories[]` some host places, once,
+in `repositories[]`'s order: `key`, `remote`, `path` and `branch`, in this
+order, `[]` when none is placed. The worker reads each by factory.json's own
+rule (`readRepository`) and refuses one missing or malformed by its index
+alone (`foreman.repositories[N] is missing or malformed`), never quoting it.
 Its `targets` are every host `hosts[]` declares, in its order, the foreman's
 own host among them (`foremanTargetsOf`): `key`, `hostname`
 (`<factory ID>-<key>`, its tailnet name), `paseo_password_secret` (that
-host's ARN, never the password) and `lanes` (`epic`, `issue`), each target's
-fields in this order, a field the host does not declare left out, never
-defaulted. The worker reads each target's key, ARN and lanes in the formats
-factory.json's validation gives them, and refuses a `hostname` that is not
-the projection's factory ID and the target's key. It is an addition, so the
-protocol version is kept. On the worker, the `foreman` step reads it, to
+host's ARN, never the password), `lanes` (`epic`, `issue`) and
+`repositories` (the keys the host places, in `hosts[].repositories` order),
+each target's fields in this order, a field the host does not declare left
+out, never defaulted. The worker reads each target's key, ARN, lanes and
+placed keys in the formats factory.json's validation gives them, and refuses a
+`hostname` that is not the projection's factory ID and the target's key. Both
+are additions, so the protocol version is kept. On the worker, the `foreman` step reads it, to
 install the foreman ([§The foreman step](#the-foreman-step)).
 The projection holds no secret material, and never appears in an argument, a
 plan or a log.
@@ -509,8 +531,9 @@ reads its Tailscale key only at first boot, through Terraform, and the
 operator's Tailscale admin client, `tailscale.admin_client_secret`, never
 reaches a worker
 ([secrets §The Tailscale admin client](secrets.md#the-tailscale-admin-client)).
-Repositories and dispatch travel in their own documents
-([repositories](repositories.md), [dispatch](dispatch.md)).
+A worker's own repository manifest and dispatch travel in their own documents
+([repositories](repositories.md), [dispatch](dispatch.md)); the foreman's
+`repositories` only tell it where each is placed.
 
 Its text is canonical: keys in this order, two-space indented, one final
 newline. `host apply` refuses any other text, so the file it keeps has exactly
@@ -523,12 +546,12 @@ control-plane plan digests only that part
 ([control plane §Planned state](control-plane.md#planned-state)), and `host
 inspect` reports its digest apart from the file's, so adding, changing or
 removing a credential reference, turning the log archive on or off, adding,
-removing or changing a host the foreman reads, or changing the foreman's
-dispatch settings, plans no Paseo change. `status`
-still compares the whole file's digest: a changed reference, the archive
-turned on or off, or a host added or removed or the foreman's dispatch
-settings changed (which changes the foreman's host's projection alone, every
-other host's staying byte for byte the same) is
+removing or changing a host the foreman reads, changing the foreman's
+dispatch settings, or placing a repository elsewhere, plans no Paseo change.
+`status` still compares the whole file's digest: a changed reference, the
+archive turned on or off, or a host added or removed, the foreman's dispatch
+settings changed or a placement changed (which changes the foreman's host's
+projection alone, every other host's staying byte for byte the same) is
 a configuration apply has not delivered yet, which the workers stage installs.
 
 There is one projection per host, built from factory.json's host as it
@@ -826,11 +849,13 @@ With `foreman` in the projection, in order:
 1. `/etc/fffactory/foreman.json` (`FOREMAN_CONFIGURATION`): the foreman's
    configuration ([foreman §Its configuration](foreman.md#its-configuration)),
    from the projection alone (`foremanConfigurationOf`): its `factory_id` and
-   `host_key`, `foreman.dispatch` as the projection carries it, and
-   `foreman.targets`, written by `foremanConfigurationText`, one final newline.
-   It is made only as the foreman reads it back (`parseForemanConfiguration`):
-   a target without `lanes`, the foreman's own host not among its targets, or
-   a host named twice fails the step before anything changes (`the foreman's
+   `host_key`, `foreman.dispatch` as the projection carries it,
+   `foreman.repositories` and `foreman.targets`, written by
+   `foremanConfigurationText`, one final newline. It is made only as the
+   foreman reads it back (`parseForemanConfiguration`): a target without
+   `lanes`, the foreman's own host not among its targets, a host named twice, a
+   repository carried twice, or a target placing one twice or one not carried
+   fails the step before anything changes (`the foreman's
    target KEY has no lanes`, `the foreman's configuration would be invalid:
    PROBLEM`). It holds ARNs, never a secret value.
 2. `/etc/systemd/system/fffactory-foreman.service`, the text below.
@@ -917,8 +942,10 @@ WantedBy=multi-user.target
 
 Tests: `tests/domain/foreman-installation.test.ts` reads every directive above
 from the unit text, and makes the configuration from the foreman's host's
-projection, read back by the foreman's own parser, none on another host and
-none from targets the foreman could not read; `tests/host/foreman-step.test.ts`
+projection, its placed repositories and each target's keys with it, read back
+by the foreman's own parser, none on another host and none from targets the
+foreman could not read, nor from a target naming a repository not carried or
+one carried twice; `tests/host/foreman-step.test.ts`
 runs the step over a worker in a temporary directory with a scripted
 `systemctl`, `tailscale` and `curl` (installing, a rerun restarting, the health
 wait within the budget, removing, a host that never had it, every failure, the
@@ -1682,13 +1709,15 @@ a factory with the log archive: the CLI side projects it byte for byte, and the
 worker side parses it without loss and `host inspect` reports its control-plane
 part's digest apart, that of the projection without the archive.
 So is `tests/host/fixtures/projection-foreman.json`, the foreman's host's
-projection with its targets, the same way, its control-plane part that of the
-projection without them; `tests/domain/host-projection.test.ts` holds the rest
-of `foreman`'s rule (the foreman's host alone, none without a foreman, every
-declared host as a target, a host added changing the foreman's host's
-projection alone and never its control-plane part, each malformed target
-refused), and `tests/application/plan-control-plane.test.ts` a host added or
-removed planning no Paseo change.
+projection with its placed repositories and its targets, each with the keys it
+places, the same way, its control-plane part that of the projection without
+them; `tests/domain/host-projection.test.ts` holds the rest of `foreman`'s rule
+(the foreman's host alone, none without a foreman, every declared host as a
+target, every placed repository once in `repositories[]`'s order, a host added
+or a placement changed changing the foreman's host's projection alone and never
+its control-plane part, each malformed target, repository or placement refused
+without quoting a value), and `tests/application/plan-control-plane.test.ts` a
+host added or removed, or a placement changed, planning no Paseo change.
 `tests/host/fixtures/dispatch-registered.json`, a reconcile's inspection with
 its repository registration, goes the first way: the worker's `dispatch
 reconcile` produces it byte for byte from a scripted schedule and Paseo, and the

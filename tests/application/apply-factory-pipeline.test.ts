@@ -787,6 +787,7 @@ describe("a lane change on the foreman's host (dispatch §Capacity, foreman §Pl
       ...held,
       foreman: {
         dispatch: held.foreman.dispatch,
+        repositories: held.foreman.repositories,
         targets: held.foreman.targets.map((target) => ({
           ...target,
           lanes: { epic: 2, issue: 1 },
