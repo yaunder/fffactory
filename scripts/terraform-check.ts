@@ -168,11 +168,13 @@ async function exampleVariables(
 ) {
   const example = JSON.parse(await readFile(join(ROOT, "examples/factory.json"), "utf8"));
   const bucket = `${factoryId}-${example.state_backend.bucket.slice(example.factory_id.length + 1)}`;
+  // The foreman goes with its host: factory.json may not place it on an undeclared one.
+  const { foreman, ...rest } = example;
   const parsed = parseFactoryInstance({
-    ...example,
+    ...rest,
     factory_id: factoryId,
     state_backend: { bucket },
-    ...(empty ? { hosts: [] } : {}),
+    ...(empty ? { hosts: [] } : { foreman }),
     ...(credentials === undefined ? {} : { credentials }),
     ...(withoutArchive ? { log_archive: { enabled: false } } : {}),
   });
