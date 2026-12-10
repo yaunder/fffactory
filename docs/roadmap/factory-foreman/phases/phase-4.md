@@ -19,3 +19,13 @@ When ready to execute this phase:
   /plan-chat
 
 The handoff skill will read this file as its starting point. Direction-level decisions: docs/roadmap/factory-foreman/direction/decisions.md
+
+## Captured tasks
+Epic: #194 — Foreman phase 4 — the foreman service and the MCP read surface
+- #195 — T1 — The foreman's host projection lists the factory's hosts
+- #196 — T2 — The dispatch-target read port and its remote Paseo adapter
+- #197 — T3 — The foreman reads every worker
+- #198 — T4 — The foreman's MCP server
+- #199 — T5 — The foreman install step
+- #200 — T6 — Apply verifies the foreman reads every worker
+- #201 — T7 — Status shows the foreman; the operator's setup
