@@ -186,7 +186,7 @@ Fill in the fields `init` listed, except the secret references, which
 | `state_backend.bucket` | A globally unique S3 bucket name starting with `FACTORY_ID-`, such as `FACTORY_ID-state-<account ID>`. The first apply creates it. |
 | `network.vpc_cidr`, `network.public_subnet_cidr`, `network.availability_zone` | The factory's own VPC, a subnet inside it, and an Availability Zone in the Region, such as `10.78.0.0/16`, `10.78.1.0/24` and `us-east-1a`. |
 | `tailscale.tag` | The tag workers advertise, such as `tag:software-factory`. Step 5 makes it assignable. |
-| `hosts[]` | One host: `key` (permanent, never renamed), `instance_type` and `root_volume_gib`, such as `builder-1`, `m7i.xlarge` and `200`. |
+| `hosts[]` | One host: `key` (permanent, never renamed), `instance_type`, `root_volume_gib` and `lanes`, its dispatch slots, such as `builder-1`, `m7i.xlarge`, `200` and `{ "epic": 1, "issue": 1 }`. |
 
 Leave `repositories` and `foreman` out for now;
 [step 11](#11-place-repositories-and-request-dispatch) adds them once the
@@ -616,6 +616,7 @@ until every placed repository passes the adoption check.
     "key": "builder-1",
     "instance_type": "m7i.xlarge",
     "root_volume_gib": 200,
+    "lanes": { "epic": 1, "issue": 1 },
     "paseo_password_secret": "arn:aws:secretsmanager:…",
     "repositories": ["app"]
   }

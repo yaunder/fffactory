@@ -33,6 +33,7 @@ import {
   fleetView,
   requestingDispatch,
   WORKER_TAG,
+  withoutLanes,
   workerFleet,
 } from "../support/factory-world";
 import {
@@ -478,6 +479,26 @@ describe("fffactory plan (plan-apply §Plan)", () => {
       "  network.availability_zone: is required to plan",
     ]);
   });
+
+  test.each([["plan"], ["apply"]])(
+    "a host without lanes is incomplete: %s refuses, naming hosts[i].lanes (instance-configuration §Completeness)",
+    async (command) => {
+      const declared = declaring("builder-1", "builder-2");
+      const hosts = (declared.hosts ?? []).map((host) =>
+        host.key === "builder-2" ? withoutLanes(host) : host,
+      );
+      const document = `${JSON.stringify({ ...declared, hosts }, null, 2)}\n`;
+      const { context, err, terraform, lockStore } = cli({ document, interactive: true });
+      expect(await run([command], context)).toBe(1);
+      expect(err).toEqual([
+        "",
+        `✖ Refusing to ${command}: factory.json is not ready:`,
+        "  hosts[1].lanes: is required to plan",
+      ]);
+      expect(terraform.calls).toEqual([]);
+      expect(lockStore.locks.size).toBe(0);
+    },
+  );
 
   test("log_archive.enabled in a Region without the account-regional namespace is refused before AWS (instance-configuration §Log archive)", async () => {
     const document = text(["builder-1"], { log_archive: { enabled: true } }).replaceAll(

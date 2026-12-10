@@ -39,11 +39,19 @@ function completeDocument(): Record<string, unknown> {
         key: "builder-1",
         instance_type: "m7i.xlarge",
         root_volume_gib: 200,
+        lanes: { epic: 1, issue: 1 },
         paseo_password_secret: SECRET_ARN,
         repositories: ["factory"],
       },
     ],
   };
+}
+
+/** The complete document with its one host's `lanes` set to `lanes`. */
+function withLanes(lanes: unknown): Record<string, unknown> {
+  const complete = completeDocument();
+  const [host] = complete.hosts as Record<string, unknown>[];
+  return { ...complete, hosts: [{ ...host, lanes }] };
 }
 
 const DISPATCH = {
@@ -443,6 +451,51 @@ describe("parseFactoryInstance", () => {
     });
   });
 
+  describe("a host's dispatch lanes (instance-configuration §Document, hosts[].lanes)", () => {
+    test("accepts integer slots per lane, 0 keeping the worker off that kind of work", () => {
+      expect(parseFactoryInstance(withLanes({ epic: 2, issue: 0 })).valid).toBe(true);
+      expect(parseFactoryInstance(withLanes({ epic: 0, issue: 16 })).valid).toBe(true);
+      expect(parseFactoryInstance(withLanes({ issue: 16, epic: 0 })).valid).toBe(true);
+    });
+
+    test("refuses a value outside 0-16, naming the field without echoing the value", () => {
+      for (const value of [17, -1, 1024])
+        expect(issuesFor(withLanes({ epic: value, issue: 1 }))).toEqual([
+          { path: "hosts[0].lanes.epic", message: "must be an integer from 0 to 16" },
+        ]);
+    });
+
+    test("refuses a slot count that is not an integer", () => {
+      for (const value of [1.5, "2", null, true])
+        expect(issuesFor(withLanes({ epic: 1, issue: value }))).toEqual([
+          { path: "hosts[0].lanes.issue", message: "must be an integer from 0 to 16" },
+        ]);
+    });
+
+    test("requires both lanes once lanes is declared", () => {
+      expect(issuesFor(withLanes({ epic: 1 }))).toEqual([
+        { path: "hosts[0].lanes.issue", message: "is required" },
+      ]);
+      expect(issuesFor(withLanes({}))).toEqual([
+        { path: "hosts[0].lanes.epic", message: "is required" },
+        { path: "hosts[0].lanes.issue", message: "is required" },
+      ]);
+    });
+
+    test("refuses any lane other than epic and issue", () => {
+      expect(issuesFor(withLanes({ epic: 1, issue: 1, review: 1 }))).toEqual([
+        { path: "hosts[0].lanes.review", message: "is not a recognized field" },
+      ]);
+    });
+
+    test("refuses lanes that are not an object", () => {
+      for (const value of [1, "epic", [1, 1], null])
+        expect(issuesFor(withLanes(value))).toEqual([
+          { path: "hosts[0].lanes", message: "must be an object" },
+        ]);
+    });
+  });
+
   describe("host keys", () => {
     test("rejects duplicate host keys", () => {
       const issues = issuesFor({
@@ -801,13 +854,32 @@ describe("assessCompleteness", () => {
     });
   });
 
-  test("lists machine fields and the Paseo password missing from a declared host", () => {
+  test("lists machine fields, lanes and the Paseo password missing from a declared host", () => {
     const document = { ...completeDocument(), hosts: [{ key: "a" }] };
     expect(assessCompleteness(parsed(document)).missing).toEqual([
       "hosts[0].instance_type",
       "hosts[0].root_volume_gib",
+      "hosts[0].lanes",
       "hosts[0].paseo_password_secret",
     ]);
+  });
+
+  test("every host needs its lanes: no runtime default, the foreman's host or not", () => {
+    const complete = completeDocument();
+    const [host] = complete.hosts as Record<string, unknown>[];
+    const { lanes: _lanes, ...laneless } = host ?? {};
+    const document = { ...complete, hosts: [host, { ...laneless, key: "builder-2" }] };
+    expect(assessCompleteness(parsed(document))).toEqual({
+      complete: false,
+      missing: ["hosts[1].lanes"],
+      commands: {},
+    });
+    const foremanOn = { ...withForeman(), hosts: [laneless] };
+    expect(assessCompleteness(parsed(foremanOn)).missing).toEqual(["hosts[0].lanes"]);
+  });
+
+  test("lanes with no slot at all are complete: the worker takes no dispatched work", () => {
+    expect(assessCompleteness(parsed(withLanes({ epic: 0, issue: 0 }))).complete).toBe(true);
   });
 
   test("every host needs a Paseo password, named with the command that stores it", () => {

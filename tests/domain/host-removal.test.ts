@@ -107,6 +107,19 @@ describe("removing one host from factory.json (worker-lifecycle §Terminate (rem
     expect(instance.hosts).toHaveLength(2);
   });
 
+  test("the host's lanes go with its entry; every other host keeps its own", () => {
+    const instance = {
+      schema_version: 2,
+      hosts: [
+        { key: KEY, lanes: { epic: 2, issue: 0 } },
+        { key: "builder-2", lanes: { epic: 1, issue: 1 } },
+      ],
+    } as unknown as FactoryInstance;
+    const removed = withoutHost(instance, KEY);
+    expect(removed.hosts as unknown).toEqual([{ key: "builder-2", lanes: { epic: 1, issue: 1 } }]);
+    expect(serializeInstance(removed)).not.toContain('"epic": 2');
+  });
+
   test("the last host leaves an empty factory: valid, complete, its repositories still declared", () => {
     const instance = {
       schema_version: 2,
@@ -129,6 +142,7 @@ describe("removing one host from factory.json (worker-lifecycle §Terminate (rem
           key: KEY,
           instance_type: "t3.large",
           root_volume_gib: 64,
+          lanes: { epic: 1, issue: 1 },
           paseo_password_secret: PASEO_1,
           repositories: ["product"],
         },
@@ -174,6 +188,7 @@ describe("removing the foreman's host (worker-lifecycle §Terminate (remove), fo
         key,
         instance_type: "t3.large",
         root_volume_gib: 64,
+        lanes: { epic: 1, issue: 1 },
         paseo_password_secret: key === KEY ? PASEO_1 : PASEO_2,
       })),
       foreman: { host: foremanHost, dispatch: DISPATCH },

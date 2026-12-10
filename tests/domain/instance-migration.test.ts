@@ -111,6 +111,14 @@ describe("schema version 1, read only to migrate it (plan-apply §Upgrade)", () 
     expect(parsed.issues).toHaveLength(2);
   });
 
+  test("refuses hosts[].lanes, which schema version 1 never had", () => {
+    const document = v1Document(host("builder-1", { lanes: { epic: 1, issue: 1 } }));
+    expect(parseSchemaV1(document)).toEqual({
+      valid: false,
+      issues: [{ path: "hosts[0].lanes", message: "is not a recognized field" }],
+    });
+  });
+
   test("allows a repository a host places twice, as schema version 1 did", () => {
     const document = v1Document(host("builder-1", { repositories: ["factory", "factory"] }));
     expect(parseSchemaV1(document).valid).toBe(true);

@@ -1,8 +1,8 @@
 /**
  * factory.json's migration from schema version 1 to 2, which `fffactory upgrade` alone runs
  * (`docs/specs/plan-apply.md` §Upgrade). The release reads version 1 only to migrate it: version 1
- * is version 2 with each host's `hosts[].dispatch` in place of the one `foreman`, and with a
- * repository a host may place more than once.
+ * is version 2 with each host's `hosts[].dispatch` in place of the one `foreman`, without
+ * `hosts[].lanes`, and with a repository a host may place more than once.
  *
  * `migrateToV2` places the foreman on the host whose dispatch is enabled, or on the one host
  * declaring dispatch when none is enabled, and refuses, naming the hosts, when that is ambiguous.
@@ -22,8 +22,8 @@ import {
   type SchemaRule,
 } from "./instance";
 
-/** A schema-1 host: a schema-2 host that may declare its own dispatch settings. */
-export interface HostV1 extends Host {
+/** A schema-1 host: a schema-2 host without lanes that may declare its own dispatch settings. */
+export interface HostV1 extends Omit<Host, "lanes"> {
   readonly dispatch?: DispatchSettings;
 }
 
@@ -34,7 +34,10 @@ export interface FactoryInstanceV1
   readonly hosts?: readonly HostV1[];
 }
 
-/** Version 1's rule: version 2's, with `hosts[].dispatch`, without `foreman`, repeats allowed. */
+/**
+ * Version 1's rule: version 2's, with `hosts[].dispatch`, without `foreman` or `hosts[].lanes`,
+ * repeats allowed.
+ */
 const SCHEMA_VERSION_1: SchemaRule = {
   version: MIGRATED_SCHEMA_VERSION,
   hostFields: { dispatch: dispatchRule },

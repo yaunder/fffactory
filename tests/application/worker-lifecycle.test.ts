@@ -2381,6 +2381,7 @@ describe("fffactory worker terminate (worker-lifecycle §Terminate (remove))", (
             key: key as HostKey,
             instance_type: "m7i.2xlarge",
             root_volume_gib: 128,
+            lanes: { epic: 1, issue: 1 },
             paseo_password_secret: paseoPasswordArn(key),
           },
         ],

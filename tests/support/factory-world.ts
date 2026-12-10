@@ -9,6 +9,7 @@ import type { AllowedAccount } from "../../src/application/require-expected-acco
 import type {
   FactoryId,
   FactoryInstance,
+  Host,
   HostKey,
   Release,
   SecretReference,
@@ -82,10 +83,20 @@ export function declaring(...hosts: DeclaredHost[]): FactoryInstance {
         key: key as HostKey,
         instance_type: "t3.large",
         root_volume_gib: 64,
+        lanes: { epic: 1, issue: 1 },
         paseo_password_secret,
       };
     }),
   };
+}
+
+/**
+ * A host without `lanes`: as schema version 1 declared it, before version 2 added them, or a
+ * schema-2 host not yet complete.
+ */
+export function withoutLanes(host: Host): Omit<Host, "lanes"> {
+  const { lanes: _lanes, ...rest } = host;
+  return rest;
 }
 
 /** `declaring(...hosts)` with the log archive enabled, named `ARCHIVE`. */

@@ -37,6 +37,7 @@ const BUILDER_2 = {
   key: "builder-2",
   instance_type: "m7i.large",
   root_volume_gib: 100,
+  lanes: { epic: 1, issue: 1 },
   paseo_password_secret: B2_PASEO_SECRET,
 };
 const schemaAccepts = new Ajv2020({ allErrors: true, strict: true }).compile(schema);

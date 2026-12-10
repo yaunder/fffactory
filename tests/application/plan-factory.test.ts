@@ -16,6 +16,7 @@ import {
   NOW,
   planRequest,
   TERRAFORM,
+  withoutLanes,
   workerFleet,
 } from "../support/factory-world";
 import { appliedRecord, installableWorker, machine } from "../support/fake-workers";
@@ -202,6 +203,17 @@ describe("fffactory plan (plan-apply §Plan)", () => {
         { path: "network.public_subnet_cidr", message: "is required to plan" },
         { path: "network.availability_zone", message: "is required to plan" },
       ],
+    });
+    expect(terraform.calls).toEqual([]);
+  });
+
+  test("a host without lanes is refused, naming hosts[i].lanes: no runtime default (instance-configuration §Completeness)", async () => {
+    const { deps, terraform } = factory();
+    const declared = declaring("builder-1");
+    const laneless = { ...declared, hosts: (declared.hosts ?? []).map(withoutLanes) };
+    expect(await planFactory(deps, planRequest({ instance: laneless }))).toEqual({
+      kind: "refused",
+      issues: [{ path: "hosts[0].lanes", message: "is required to plan" }],
     });
     expect(terraform.calls).toEqual([]);
   });

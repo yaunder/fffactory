@@ -118,7 +118,7 @@ the ID printed by `init`; keep that ID and the generated `release` unchanged.
 | `network.vpc_cidr`, `network.public_subnet_cidr` | `10.78.0.0/16` and `10.78.1.0/24` |
 | `network.availability_zone` | An Availability Zone in your Region, such as `us-east-1a` |
 | `tailscale.tag` | `tag:software-factory` |
-| `hosts` | `[{ "key": "builder-1", "instance_type": "m7i.xlarge", "root_volume_gib": 200 }]` |
+| `hosts` | `[{ "key": "builder-1", "instance_type": "m7i.xlarge", "root_volume_gib": 200, "lanes": { "epic": 1, "issue": 1 } }]` |
 
 Leave repositories and the foreman out until the worker is enrolled. The
 [example configuration](examples/factory.json) shows the document's full
