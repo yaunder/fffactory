@@ -13,6 +13,11 @@ export type { AgentsObservation, ControlPlaneAction } from "../domain/control-pl
  * no raw password passes through here: the worker reads it by its reference.
  */
 export interface ControlPlane {
+  /**
+   * The tailnet port the execution backend listens on, where another of the factory's hosts, the
+   * foreman's, reads it: what tailnet policy must let the factory's tag reach.
+   */
+  readonly tailnetPort: string;
   /** Whether the worker's execution backend answers its health check. */
   health(worker: WorkerAddress): Promise<ControlPlaneHealth>;
   /**

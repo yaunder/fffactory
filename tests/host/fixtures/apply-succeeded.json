@@ -41,6 +41,11 @@
       "name": "collector",
       "status": "succeeded",
       "reason": null
+    },
+    {
+      "name": "foreman",
+      "status": "succeeded",
+      "reason": null
     }
   ],
   "verification": {

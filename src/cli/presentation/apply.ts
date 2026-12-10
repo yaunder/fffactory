@@ -10,6 +10,7 @@ import { type DispatchOutcome, registrationGap } from "../../application/apply-d
 import type { FactoryApply } from "../../application/apply-factory";
 import type { WorkerProgress } from "../../application/apply-workers";
 import { type DispatchGate, dispatchNextActions } from "../../domain/dispatch-readiness";
+import type { ForemanVerification } from "../../domain/foreman";
 import type { HostKey } from "../../domain/instance";
 import { changeTally, type PlanReview } from "../../domain/plan";
 import { PASEO_CLIENTS, pendingCount } from "../../domain/readiness";
@@ -337,6 +338,7 @@ function appliedRows(result: Applied, reporting: ApplyReporting): Routed[] {
       value: result.infrastructure === "applied" ? "applied: matches factory.json" : "no changes",
     }),
     ...workers,
+    ...(verification?.foreman === undefined ? [] : [out(foremanRow(verification.foreman))]),
     ...(verification === undefined
       ? []
       : [out(verificationRow(verification, enrollmentPending(result)))]),
@@ -370,6 +372,23 @@ function verificationRow(verification: NonNullable<Applied["verification"]>, pen
         ? []
         : [{ text: ` · enrollment pending on ${pending} ${workers}`, tone: "attention" } as const]),
     ],
+  };
+}
+
+/**
+ * The foreman's verdict, as its verification words it: `✔` once it reads what it must, `!` while
+ * it does not, no status while its host is stopped; each target it did not read, and anything
+ * else keeping it from ready, under it.
+ */
+function foremanRow(foreman: ForemanVerification): Row {
+  const status = foreman.state === "stopped" ? undefined : foreman.ready ? "ready" : "attention";
+  return {
+    ...(status === undefined ? {} : { status }),
+    label: "Foreman",
+    value: [verbatim(foreman.summary)],
+    ...(foreman.details.length === 0
+      ? {}
+      : { details: [{ kind: "text", lines: foreman.details.map((line) => [verbatim(line)]) }] }),
   };
 }
 
@@ -494,6 +513,9 @@ function stageActions(result: Applied): Actions {
       laterStage(key, nextAction),
     ),
     ...dispatchActions(result),
+    ...(result.verification?.foreman?.nextActions ?? []).flatMap(({ keys, action }) =>
+      keys.map((key) => laterStage(key, action)),
+    ),
   ];
   for (const left of named) addAction(actions, left);
   return actions;

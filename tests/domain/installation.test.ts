@@ -57,7 +57,7 @@ function record(overrides: Partial<HostApplyRecord> = {}): HostApplyRecord {
 }
 
 describe("the install steps (host protocol §apply)", () => {
-  test("run packages, user, systemd, harness, plugins, credentials, then collector", () => {
+  test("run packages, user, systemd, harness, plugins, credentials, collector, then foreman", () => {
     expect(succeeded()).toEqual([
       "packages",
       "user",
@@ -66,6 +66,7 @@ describe("the install steps (host protocol §apply)", () => {
       "plugins",
       "credentials",
       "collector",
+      "foreman",
     ]);
     expect(pendingSteps().every((step) => step.status === "not_run")).toBe(true);
   });

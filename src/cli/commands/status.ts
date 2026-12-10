@@ -9,10 +9,11 @@ import type { CheckStatus } from "../../domain/check-result";
 import { exitCodeFor } from "../../domain/check-result";
 import type { Release } from "../../domain/instance";
 import { nextActionFields } from "../../domain/readiness";
-import type { StatusReport, WorkerState, WorkerStatus } from "../../domain/status";
+import type { ForemanStatus, StatusReport, WorkerState, WorkerStatus } from "../../domain/status";
 import { sha256Text } from "../../infrastructure/release-tarball";
 import type { CliContext, Command } from "../context";
 import { agentsSummary } from "../presentation/agents";
+import { foremanLines } from "../presentation/foreman";
 import { checkJson, checkLines } from "./doctor";
 import { loadInstance, printAccountRefusal } from "./selected-instance";
 
@@ -54,6 +55,24 @@ function workerJson(worker: WorkerStatus) {
   };
 }
 
+/** The foreman as the JSON report carries it; null when factory.json places none. */
+function foremanJson(foreman: ForemanStatus | null) {
+  if (foreman === null) return null;
+  return {
+    key: foreman.key,
+    hostname: foreman.hostname,
+    state: foreman.state,
+    service: foreman.service,
+    reason: foreman.reason,
+    targets:
+      foreman.targets?.map((target) => ({
+        key: target.key,
+        state: target.state,
+        reason: target.state === "readable" ? null : target.reason,
+      })) ?? null,
+  };
+}
+
 /** The factory a report is about, as status's and `worker inspect`'s JSON reports name it. */
 export function factoryJson(target: StatusTarget) {
   return {
@@ -73,6 +92,7 @@ export function statusJson(target: StatusTarget, report: StatusReport, release: 
     factory: factoryJson(target),
     inventories: report.inventories.map(checkJson),
     workers: report.workers.map(workerJson),
+    foreman: foremanJson(report.foreman),
   };
 }
 
@@ -144,6 +164,8 @@ export function statusText(target: StatusTarget, report: StatusReport, release: 
     "",
     "Workers:",
     ...(report.workers.length === 0 ? NO_WORKERS : report.workers.flatMap(workerLines)),
+    "",
+    ...foremanLines(report.foreman),
     "",
     resultLine(report),
   ];
@@ -230,6 +252,11 @@ export const statusCommand: Command = {
     "missing from the peer view, or that more than one device carries, is refused",
     "with the next step: fffactory never guesses. A worker it cannot reach has an",
     "unknown release: status keeps no record of earlier results.",
+    "",
+    "With a foreman placed, it also shows the foreman: its service and which",
+    "workers it reads, from `fffactory host foreman inspect` on its host. A",
+    "foreman status cannot ask is unknown. The foreman is shown, never judged:",
+    "apply verifies it.",
     "",
     "status changes nothing and takes no lock. It first checks that the",
     "credentials belong to the factory's account, then calls EC2",

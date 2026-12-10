@@ -144,8 +144,10 @@ until both are supplied. Resolve any other findings.
 ### 2. Prepare access and store secrets
 
 Follow [Prepare the tailnet](MACHINE_ONBOARDING.md#5-prepare-the-tailnet)
-to add the tag ownership, network grant and SSH rule. The policy must allow
-SSH as `fffactory-admin` and `factory`, and Paseo access on port 6767. Create
+to add the tag ownership, network grants and SSH rule. The policy must allow
+SSH as `fffactory-admin` and `factory`, Paseo access on port 6767, the
+foreman's MCP on port 6768, and the factory's tag access to its own hosts on
+port 6767, so the foreman reads every worker. Create
 a reusable, pre-approved, non-ephemeral auth key with your factory's tag.
 
 Then store that key and a password you choose for Paseo:
@@ -314,7 +316,7 @@ standalone `ffflow-task` issue, under no epic, is dispatched the same way with
 | `fffactory doctor` | Check workstation prerequisites and configuration. |
 | `fffactory plan` | Review proposed changes without applying them. |
 | `fffactory apply` | Review and apply a plan under the factory-wide lock. |
-| `fffactory status` | Read worker readiness, dispatch state and each worker's agents (working, needing input, finished, failed, stopped). |
+| `fffactory status` | Read worker readiness, dispatch state, each worker's agents (working, needing input, finished, failed, stopped), and the foreman: its service and which workers it reads. |
 | `fffactory worker inspect [KEY]` | See, changing nothing, whether `fffactory worker terminate` would remove each worker without `--force`: its verdict, what terminate would refuse it for, and every agent a removal would end. `--json` prints a versioned document; exits 2 when any worker would be refused. |
 | `fffactory worker stop\|start KEY` | Stop an idle worker's instance to save compute, or start it again. |
 | `fffactory worker terminate KEY` | Remove a worker: a reviewed Terraform plan destroys its instance, factory.json no longer declares it (nor the foreman, when placed on it: the review says so, and the factory has no foreman until you place one), and its Tailscale devices are deleted. The last worker too: the factory keeps its network and state until `fffactory teardown`, and a replacement of another size is declared and created with `fffactory apply`. With `--keep`, destroy only the instance and devices, keeping the host so the next `fffactory apply` creates it afresh. Needs the Tailscale admin client (`fffactory secret set tailscale-admin-client`). |

@@ -5,10 +5,12 @@
  */
 import { type CheckResult, type CheckStatus, failed, ready, worstStatus } from "./check-result";
 import type { AgentActivity } from "./control-plane";
+import type { ForemanRead, InspectedTarget } from "./foreman";
 import {
   HOST_PROTOCOL_VERSION,
   type HostInspection,
   INSPECT_COMMAND,
+  type ServiceState,
   WORKER_ADMIN,
   WORKER_PATHS,
 } from "./host-protocol";
@@ -133,6 +135,62 @@ export interface StatusReport {
   /** The EC2 and tailnet inventories, as checks. */
   readonly inventories: readonly CheckResult[];
   readonly workers: readonly WorkerStatus[];
+  /** The foreman as its host's inspection shows it; null when factory.json places none. */
+  readonly foreman: ForemanStatus | null;
+}
+
+/**
+ * The foreman as status reports it (`docs/specs/status.md` §Foreman), from `host foreman
+ * inspect` on its host: its service's state and every target its configuration names, readable
+ * or unknown with why. Not inspected, or its configuration not read, it has no targets and
+ * `reason` says why: unknown, never empty. Reported, never judged.
+ */
+export interface ForemanStatus {
+  readonly key: HostKey;
+  readonly hostname: string;
+  /** `inspected`, its inspection had; `unknown`, not, `reason` saying why. */
+  readonly state: "inspected" | "unknown";
+  /** Its service's state, `unknown` when the foreman was not inspected. */
+  readonly service: ServiceState;
+  /** Why its targets were not read; null exactly when they were. */
+  readonly reason: string | null;
+  readonly targets: readonly InspectedTarget[] | null;
+}
+
+/** The foreman on `host` as status reports it, from what its inspection gave. */
+export function foremanStatus(
+  host: { readonly key: HostKey; readonly hostname: string },
+  read: ForemanRead,
+): ForemanStatus {
+  const { key, hostname } = host;
+  if (read.kind === "not_read")
+    return {
+      key,
+      hostname,
+      state: "unknown",
+      service: "unknown",
+      reason: read.reason,
+      targets: null,
+    };
+  const { service, configuration, targets } = read.inspection;
+  return {
+    key,
+    hostname,
+    state: "inspected",
+    service,
+    reason: configuration.state === "read" ? null : configuration.reason,
+    targets: configuration.state === "read" ? (targets ?? []) : null,
+  };
+}
+
+/**
+ * Why the foreman was not asked, from its host's own status: status asks it only on a host it
+ * inspected with an active release.
+ */
+export function foremanUnread(host: Pick<WorkerStatus, "status" | "summary" | "release">): string {
+  if (host.status === "stopped") return "its host is stopped";
+  if (host.release === "none" || host.release === "broken") return "its host has no active release";
+  return `its host was not inspected: ${host.summary}`;
 }
 
 /** Workers run only this base. */
@@ -689,10 +747,14 @@ function reportedStatus(state: WorkerState): CheckStatus {
   return state === "stopped" ? "ready" : state;
 }
 
-/** The report: its status is the worst of every inventory and worker, a stopped one ready. */
+/**
+ * The report: its status is the worst of every inventory and worker, a stopped one ready. The
+ * foreman is reported, never judged: apply's verification judges it.
+ */
 export function statusReport(
   inventories: readonly CheckResult[],
   workers: readonly WorkerStatus[],
+  foreman: ForemanStatus | null = null,
 ): StatusReport {
   return {
     status: worstStatus([
@@ -701,5 +763,6 @@ export function statusReport(
     ]),
     inventories,
     workers,
+    foreman,
   };
 }

@@ -70,6 +70,7 @@ chain. Every such command first refuses unless the caller is in factory.json's
 | [10. Enroll Paseo clients](#10-enroll-paseo-clients) | Human | Paseo Desktop or iOS | The client connects to `HOSTNAME.TAILNET:6767`. |
 | [11. Place repositories and request dispatch](#11-place-repositories-and-request-dispatch) | Agent, after plan approval | edit factory.json, `plan`, `apply --plan-id ID` | Repositories `synchronized`, dispatch `active`. |
 | [12. Mark an epic or issue ready](#12-mark-an-epic-or-issue-ready) | Human | GitHub | The dispatcher starts a Paseo agent that opens a PR. |
+| [13. Connect an MCP client to the foreman](#13-connect-an-mcp-client-to-the-foreman) | Human | the MCP client's settings | The client lists the foreman's three tools. |
 
 ## 0. Prerequisites
 
@@ -243,7 +244,12 @@ factory.json's `tailscale.tag`:
     {
       "src": ["operator@example.com"],
       "dst": ["tag:software-factory"],
-      "ip": ["tcp:22", "tcp:6767"]
+      "ip": ["tcp:22", "tcp:6767", "tcp:6768"]
+    },
+    {
+      "src": ["tag:software-factory"],
+      "dst": ["tag:software-factory"],
+      "ip": ["tcp:6767"]
     }
   ],
   "ssh": [
@@ -262,10 +268,16 @@ let the admin console validate it before saving.
 
 - **`tagOwners`** lets the operator's auth key assign the tag. A worker whose
   device lacks the factory's tag is refused (`untagged`).
-- **The grant** lets the operator's devices reach tagged workers: port 22 for
-  Tailscale SSH, which fffactory's SSH connection uses, and 6767 for Paseo
-  clients ([step 10](#10-enroll-paseo-clients)). Tailscale authorization is the
-  network boundary; the Paseo password is the application boundary.
+- **The first grant** lets the operator's devices reach tagged workers: port
+  22 for Tailscale SSH, which fffactory's SSH connection uses, 6767 for Paseo
+  clients ([step 10](#10-enroll-paseo-clients)), and 6768 for an MCP client
+  reaching the foreman's host ([step 13](#13-connect-an-mcp-client-to-the-foreman)).
+  Tailscale authorization is the network boundary; the Paseo password is the
+  application boundary.
+- **The second grant** lets the factory's tag reach its own hosts on 6767, so
+  the foreman reads every worker's agents. Without it, `fffactory apply` fails
+  its verification of the foreman for each worker it cannot read, naming this
+  grant ([plan and apply §Verifying the foreman](docs/specs/plan-apply.md#verifying-the-foreman)).
 - **The SSH rule** lets the operator log in as `fffactory-admin`, the account
   every `fffactory` command uses on a worker, and as `factory`, the runtime
   account whose credentials [step 8](#8-enroll-the-workers-accounts) enrolls
@@ -643,7 +655,10 @@ Then `fffactory validate`, `fffactory plan`, and, once the plan is approved,
 `fffactory apply --plan-id ID`.
 
 **Done when** apply exits 0 with the repositories `synchronized` and dispatch
-`active` for the worker, and `fffactory status` exits 0.
+`active` for the worker, its Result's `Foreman` row reading `The foreman on
+KEY reads every worker`, and `fffactory status` exits 0, its `Foreman:` line
+reading `Foreman: KEY · service active · reads N/N workers`
+([status §Foreman](docs/specs/status.md#foreman)).
 
 **Otherwise:** dispatch `pending` names each blocking gate and its next action
 (`github_credential`, `repository_sync`, `ffflow_adoption`, `paseo_health`,
@@ -651,7 +666,12 @@ Then `fffactory validate`, `fffactory plan`, and, once the plan is approved,
 every gate passes. Repositories `unresolved` lists each checkout left untouched
 (a dirty tree, divergence, a wrong branch or an unadopted branch): resolve it
 on the worker as `factory`, then apply again. fffactory never resets, moves or
-deletes a checkout.
+deletes a checkout. A worker the foreman cannot read fails apply's
+verification, naming the tailnet grant of the factory's tag to its own hosts on
+`tcp:6767` ([step 5](#5-prepare-the-tailnet)): add it, then apply again.
+`status` shows each such worker under its `Foreman:` line as `unknown
+(REASON)`, and the foreman `unknown` with why when it cannot ask the foreman's
+host.
 
 ## 12. Mark an epic or issue ready
 
@@ -725,6 +745,61 @@ naming why ([dispatch §Capacity](docs/specs/dispatch.md#capacity)).
 
 Resolve the cause; the next scheduled run considers the work again. Never
 start an agent by hand to work around a skip.
+
+## 13. Connect an MCP client to the foreman
+
+**Actor:** human, on a device signed in to the tailnet as a user, never a
+tagged device. **Spec:**
+[foreman §The MCP surface](docs/specs/foreman.md#the-mcp-surface).
+
+The foreman serves read-only MCP tools from its host, `foreman.host` in
+factory.json: `runs_across_workers`, `stuck_agents` (each waiting agent and
+what it waits on) and `dispatch_status`. A worker the foreman cannot read is
+unknown in their answers, never empty. In the MCP client, add a server using
+the streamable HTTP transport at:
+
+```text
+http://FACTORY_ID-KEY.TAILNET:6768/mcp
+```
+
+where `KEY` is the foreman's host, so `FACTORY_ID-KEY` is its `HOSTNAME`. No
+token or password: Tailscale carries the connection, and the foreman accepts a
+request only from a user's device, by its tailnet identity
+([foreman §Authorization](docs/specs/foreman.md#authorization)). The first
+grant of [step 5](#5-prepare-the-tailnet) decides which users reach port 6768.
+The foreman speaks MCP revisions up to 2025-11-25: a client must negotiate one
+of those.
+
+**Done when** the client lists the three tools and `runs_across_workers`
+answers every worker.
+
+**Otherwise:**
+
+- No connection: check that the device is on the tailnet, that the grant
+  covers `tcp:6768`, and that `fffactory status` shows the foreman's service
+  `active`.
+- HTTP 403 with `a tagged node is refused; the foreman answers a user's device
+  only`: the client runs on a tagged device, such as a worker. Connect from a
+  user's device instead.
+- HTTP 403 with `the peer could not be identified (tailscaled did not identify
+  it (exit status N))`: `tailscale whois`, which the foreman runs as its
+  service account, `factory`, failed, most likely because `factory` could not
+  ask the host's tailscaled who the device is. Apply never asks this, so your
+  client's request is the first to
+  ([foreman §Authorization](docs/specs/foreman.md#authorization)). Check it as
+  that account: on the foreman's host (`tailscale ssh factory@HOSTNAME`), run
+  `tailscale whois ADDRESS` with the device's tailnet address (`tailscale ip
+  -4` on the device). An error reaching tailscaled or its socket means
+  `factory` cannot use it: check that tailscaled is running there and that its
+  socket admits every local account. If it names the device, retry the
+  client.
+- HTTP 403 with `the peer could not be identified` and any other reason in
+  parentheses, or none: the foreman's tailscaled could not name the device;
+  check it is on the tailnet and try again.
+- HTTP 403 with `the foreman's MCP answers no browser page`: the client sent
+  an `Origin` header, as a browser page does; use a client that does not.
+- A worker `unknown` in an answer: grant the factory's tag its own hosts on
+  `tcp:6767` ([step 5](#5-prepare-the-tailnet)); `fffactory apply` names it too.
 
 ## Operating after onboarding
 

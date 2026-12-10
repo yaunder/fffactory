@@ -279,11 +279,21 @@ operation of that activator and lock
 sudo -n /usr/local/libexec/fffactory-activate work inspect
 ```
 
-Three subcommands go neither over SSH nor through the activator, each run as
+Apply's verification and `fffactory status` read what the foreman reads with
+one more, read-only command, run over SSH unprivileged as `fffactory-admin`, as
+`host inspect` is, never through the activator
+([foreman inspect](#foreman-inspect)):
+
+```text
+/opt/fffactory/current/bin/fffactory host foreman inspect --json
+```
+
+Four subcommands go neither over SSH nor through the activator, each run as
 `factory`: the dispatch skill runs `host dispatch run`, the worker's dispatcher
 ([dispatch run](#dispatch-run)); the Python dispatcher of a release before it
-runs `host agents` ([agents](#agents)); and the log archive's timer runs `host
-collect --once` ([collect](#collect)).
+runs `host agents` ([agents](#agents)); the log archive's timer runs `host
+collect --once` ([collect](#collect)); and the foreman's service runs `host
+foreman serve` ([foreman serve](#foreman-serve)).
 
 ## Versioning
 
@@ -314,7 +324,7 @@ indented by two spaces, on standard output. Without `--json` it refuses (exit
 | --- | --- | --- |
 | `/opt/fffactory/current` | `host apply` | A symbolic link `releases/<version>`. Absent: no release. |
 | `/opt/fffactory/releases/<version>/.fffactory-assets.json` | the activator ([worker bootstrap §Activator](worker-bootstrap.md#activator)) | The marker `{"release", "sha256"}`; it must record `<version>` and a SHA-256. |
-| `/var/lib/fffactory/host.json` | `host apply` | The host's configuration; its SHA-256 is reported, and, when it is a host projection carrying `credentials`, that of its control-plane part apart ([§The host projection](#the-host-projection)). |
+| `/var/lib/fffactory/host.json` | `host apply` | The host's configuration; its SHA-256 is reported, and, when it is a host projection carrying `credentials`, `log_archive` or `foreman`, that of its control-plane part apart ([§The host projection](#the-host-projection)). |
 | `/var/lib/fffactory/last-apply.json` | `host apply` | The last install's record ([apply](#apply)), summarized as `installation`. |
 | `/var/lib/fffactory/bootstrap-complete` | bootstrap | Present: bootstrap finished. |
 | `/etc/os-release` | the base image | `ID` and `VERSION_ID`, quoted or not. |
@@ -356,7 +366,7 @@ name (`uname -m`). A value that is not a short token of letters, digits, `.`,
 | Field | Values |
 | --- | --- |
 | `release` | `{"state": "none"}`: no `current` link, the explicit empty state. `{"state": "active", "version", "sha256"}`: the link names a release whose marker records it. `{"state": "broken"}`: anything else (not a link, another target, a missing or mismatched marker). |
-| `configuration` | `{"state": "none"}`: no file. `{"state": "present", "sha256"}`, and `control_plane_sha256` after it when the file is a host projection carrying `credentials` or `log_archive`: the SHA-256 of its control-plane part, the projection without them. Absent, the whole file is that part, as on a worker from before credential references. `{"state": "unreadable"}`: it exists but cannot be read. |
+| `configuration` | `{"state": "none"}`: no file. `{"state": "present", "sha256"}`, and `control_plane_sha256` after it when the file is a host projection carrying `credentials`, `log_archive` or `foreman`: the SHA-256 of its control-plane part, the projection without them. Absent, the whole file is that part, as on a worker from before credential references. `{"state": "unreadable"}`: it exists but cannot be read. |
 | `installation` | `{"state": "none"}`: no record. `{"state": "unreadable"}`: a record that cannot be read as one. Otherwise the record's `state` (`running`, `succeeded` or `failed`), `release`, `configuration_sha256`, `failed_step` (the first failed step's name, or null), `started_at`, `finished_at`, `verification` (the verify document, or null) and `failure` (the record's, below; absent reads as null). A worker that reports no `installation` field, from before E2's worker install stage, reads as `none`. |
 | `services[].state` | What `systemctl is-active` prints: `active`, `reloading`, `refreshing`, `inactive`, `failed`, `activating`, `deactivating`, `maintenance`; else `unknown`, as when it cannot run. |
 | `evidence.os` | `null` when os-release is unreadable or lacks either value. |
@@ -399,7 +409,7 @@ sudo -n /usr/local/libexec/fffactory-activate /home/fffactory-admin/fffactory-re
    ([worker bootstrap §Activator](worker-bootstrap.md#activator)). The host
    projection is streamed on standard input, which the activator passes to
    `host apply`. The CLI waits for every step's timeout plus verification and
-   five minutes (`ACTIVATION_TIMEOUT_MS`, 84 minutes).
+   five minutes (`ACTIVATION_TIMEOUT_MS`, 87 minutes).
 
 ### The host projection
 
@@ -422,6 +432,31 @@ on standard input and kept as `/var/lib/fffactory/host.json`:
   "log_archive": {
     "bucket": "fff-aaaa1111-logs-123456789012-eu-west-2-an",
     "region": "eu-west-2"
+  },
+  "foreman": {
+    "dispatch": {
+      "enabled": true,
+      "cron": "*/15 * * * *",
+      "timezone": "UTC",
+      "provider": "claude",
+      "model": "claude-sonnet-5",
+      "mode": "default",
+      "cwd": "/home/factory"
+    },
+    "targets": [
+      {
+        "key": "builder-1",
+        "hostname": "fff-aaaa1111-builder-1",
+        "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
+        "lanes": { "epic": 1, "issue": 1 }
+      },
+      {
+        "key": "builder-2",
+        "hostname": "fff-aaaa1111-builder-2",
+        "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-2-AbCdEf",
+        "lanes": { "epic": 2, "issue": 0 }
+      }
+    ]
   }
 }
 ```
@@ -448,6 +483,24 @@ is an addition, so the protocol version is kept. On the worker, the
 ([credential delivery §Managed settings](credential-delivery.md#managed-settings)),
 and the `collector` step, to install the collector
 ([§The collector step](#the-collector-step)).
+`foreman` is present exactly on the projection of the host `foreman.host`
+places the foreman on, and on no other host's, nor on any while factory.json
+places no foreman ([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)).
+Its `dispatch` is factory.json's `foreman.dispatch` as declared, its fields
+in factory.json's order (`canonicalDispatchSettings`), `{}` when it declares
+none, never defaulted; the worker reads it by factory.json's own rule
+(`readDispatchSettings`) and refuses it missing or malformed
+(`foreman.dispatch is missing or malformed`), or out of order.
+Its `targets` are every host `hosts[]` declares, in its order, the foreman's
+own host among them (`foremanTargetsOf`): `key`, `hostname`
+(`<factory ID>-<key>`, its tailnet name), `paseo_password_secret` (that
+host's ARN, never the password) and `lanes` (`epic`, `issue`), each target's
+fields in this order, a field the host does not declare left out, never
+defaulted. The worker reads each target's key, ARN and lanes in the formats
+factory.json's validation gives them, and refuses a `hostname` that is not
+the projection's factory ID and the target's key. It is an addition, so the
+protocol version is kept. On the worker, the `foreman` step reads it, to
+install the foreman ([§The foreman step](#the-foreman-step)).
 The projection holds no secret material, and never appears in an argument, a
 plan or a log.
 `release` is the release factory.json pins, which the CLI/pin match guard makes
@@ -464,15 +517,19 @@ newline. `host apply` refuses any other text, so the file it keeps has exactly
 the SHA-256 the CLI computes for it.
 
 Its *control-plane part* (`controlPlaneProjection`) is the projection without
-`credentials` and `log_archive`: what a projection was before credential
-references, and all the control plane installs from. The control-plane plan
-digests only that part
+`credentials`, `log_archive` and `foreman`: what a projection was before
+credential references, and all the control plane installs from. The
+control-plane plan digests only that part
 ([control plane §Planned state](control-plane.md#planned-state)), and `host
 inspect` reports its digest apart from the file's, so adding, changing or
-removing a credential reference, or turning the log archive on or off, plans
-no Paseo change. `status` still compares the whole file's digest: a changed
-reference, or the archive turned on or off, is a configuration apply has not
-delivered yet, which the workers stage installs.
+removing a credential reference, turning the log archive on or off, adding,
+removing or changing a host the foreman reads, or changing the foreman's
+dispatch settings, plans no Paseo change. `status`
+still compares the whole file's digest: a changed reference, the archive
+turned on or off, or a host added or removed or the foreman's dispatch
+settings changed (which changes the foreman's host's projection alone, every
+other host's staying byte for byte the same) is
+a configuration apply has not delivered yet, which the workers stage installs.
 
 There is one projection per host, built from factory.json's host as it
 stands, and its delivered references from the instance's `credentials`: the workers stage sends the ones `projectHosts` builds from the
@@ -525,8 +582,8 @@ No arguments: the activator passes none. In order, it:
    renamed over `/opt/fffactory/current`, so the link is never absent or half
    made. From here the requested release is active, healthy or not.
 5. **Runs the install steps** in order, in this one process: `packages`,
-   `user`, `systemd`, `harness`, `plugins`, `credentials`, `collector`
-   (`INSTALL_STEPS`, `domain/installation.ts`). The first four run `/bin/bash <release>/steps/<name>.sh` as
+   `user`, `systemd`, `harness`, `plugins`, `credentials`, `collector`,
+   `foreman` (`INSTALL_STEPS`, `domain/installation.ts`). The first four run `/bin/bash <release>/steps/<name>.sh` as
    root with their own timeouts and only `PATH`, `HOME=/root`, `LANG` and its
    inputs in the environment: `FFFACTORY_RELEASE`, `FFFACTORY_STEPS` (the
    release's steps directory, holding the pins and plugin manifest),
@@ -540,12 +597,13 @@ No arguments: the activator passes none. In order, it:
    rewritten after each step. It **stops at the first step that fails** (a
    non-zero exit, its timeout, or bash missing or not starting); the later
    steps stay `not_run`. Nothing waits for or polls a marker file: the process
-   orders the steps. The `plugins`, `credentials` and `collector` steps run in
-   TypeScript inside the same install lock and record, each with its own command
-   budget and log: `plugins` as described below, `credentials` as
-   [credential delivery](credential-delivery.md) describes, given the
-   projection's `credentials` references, and `collector` as
-   [below](#the-collector-step), given its `log_archive`.
+   orders the steps. The `plugins`, `credentials`, `collector` and `foreman`
+   steps run in TypeScript inside the same install lock and record, each with
+   its own command budget and log: `plugins` as described below, `credentials`
+   as [credential delivery](credential-delivery.md) describes, given the
+   projection's `credentials` references, `collector` as
+   [below](#the-collector-step), given its `log_archive`, and `foreman` as
+   [below](#the-foreman-step), given its `foreman`.
 6. **Verifies**, once every step succeeded: the verifiers of `host verify`, in
    process ([verify](#verify)), within `VERIFY_TIMEOUT_MS` (5 minutes);
    verification that takes longer fails the install.
@@ -584,11 +642,12 @@ reports it and the next apply repairs it. Nothing on this path uses SSM.
 | `plugins` | The Claude Code plugins `plugins.json` pins (FFFlow, `fff@ffflow` 0.5.0), from marketplace checkouts at their pinned revisions; undeclared ones removed. |
 | `credentials` | The API credentials delivered to the host, read from Secrets Manager with the instance role and written to each tool's own store, the material only on standard input; Claude Code's managed settings composed from what fffactory needs (the API key helper while Anthropic is delivered, `cleanupPeriodDays: 3650` while the projection carries `log_archive`), removed when it needs neither only while they are fffactory's own; Claude Code's key file removed when Anthropic is not delivered ([credential delivery](credential-delivery.md)). |
 | `collector` | With the projection's `log_archive`, the log archive's collector configured and its timer enabled; without it, the collector removed, its state kept ([§The collector step](#the-collector-step)). |
+| `foreman` | With the projection's `foreman`, on the foreman's host alone, the foreman configured and its service restarted and healthy; without it, the service and its configuration removed ([§The foreman step](#the-foreman-step)). |
 
 ### The collector step
 
-`src/host/collector-step.ts` implements the `collector` step, last of the
-install steps (2 minutes), from what `src/domain/collector-installation.ts`
+`src/host/collector-step.ts` implements the `collector` step, after
+`credentials` (2 minutes), from what `src/domain/collector-installation.ts`
 defines. It installs the log archive's collector
 ([collector](collector.md), [§collect](#collect)) and never runs it: it
 starts no collection, asks systemd nothing about one and waits for no upload,
@@ -748,8 +807,126 @@ had it, every failure), and runs the AWS SDK
 under the service's environment, assembled from the unit text by systemd's
 rules, against a `~/.aws` and inherited settings pointing elsewhere, sending
 nothing (`tests/support/aws-endpoint-probe-main.ts`); `tests/host/apply.test.ts`
-runs it last inside `host apply` and its record; `tests/host/verify.test.ts`
+runs it after `credentials`, before `foreman`, inside `host apply` and its
+record; `tests/host/verify.test.ts`
 finds `host verify` the same with the collector installed and failing.
+
+### The foreman step
+
+`src/host/foreman-step.ts` implements the `foreman` step, last of the install
+steps (3 minutes), from what `src/domain/foreman-installation.ts` defines. It
+installs the foreman's MCP server ([§foreman serve](#foreman-serve),
+[foreman §The MCP surface](foreman.md#the-mcp-surface)) on the host
+factory.json places the foreman on, whatever `foreman.dispatch.enabled` says,
+and on no other host. Unlike the collector's, the server's health is the
+install's.
+
+With `foreman` in the projection, in order:
+
+1. `/etc/fffactory/foreman.json` (`FOREMAN_CONFIGURATION`): the foreman's
+   configuration ([foreman §Its configuration](foreman.md#its-configuration)),
+   from the projection alone (`foremanConfigurationOf`): its `factory_id` and
+   `host_key`, `foreman.dispatch` as the projection carries it, and
+   `foreman.targets`, written by `foremanConfigurationText`, one final newline.
+   It is made only as the foreman reads it back (`parseForemanConfiguration`):
+   a target without `lanes`, the foreman's own host not among its targets, or
+   a host named twice fails the step before anything changes (`the foreman's
+   target KEY has no lanes`, `the foreman's configuration would be invalid:
+   PROBLEM`). It holds ARNs, never a secret value.
+2. `/etc/systemd/system/fffactory-foreman.service`, the text below.
+3. `systemctl daemon-reload`, `systemctl enable fffactory-foreman.service`,
+   then `systemctl restart fffactory-foreman.service`: every activation
+   restarts it, so a new release serves at once on its own binary, and a
+   changed configuration, which the server reads once at its start, is read.
+4. The service healthy: the host's tailnet IPv4 address asked of tailscaled
+   (`tailscale ip -4`, as the server asks it), then `GET
+   http://<tailnet IPv4>:6768/health` with `/usr/bin/curl` until it answers
+   `200` with `ok`, each request within 5 s, a refused connection or an HTTP
+   error retried every second, all within 60 s
+   (`FOREMAN_HEALTH_DEADLINE_MS`) and what is left of the step's budget,
+   never through a proxy and with only `PATH` and `LANG` in its environment;
+   then `systemctl is-active --quiet fffactory-foreman.service` must succeed.
+
+Without it, on a host where either file is present: `systemctl disable --now
+fffactory-foreman.service` while the unit file is there, then the
+configuration and the unit removed and, if the unit was there, `systemctl
+daemon-reload`. On a host where neither is, as on one that never had the
+foreman, the step changes nothing and runs nothing. So moving the foreman to
+another host removes it from the old one and installs it on the new one, each
+in its own host's install.
+
+Files are written and `systemctl` runs as in [the collector
+step](#the-collector-step): root's, 0644, whole or not at all, in a 0755
+directory; `/usr/bin/systemctl` with only `PATH` and `LANG`, each command
+within 60 s (`FOREMAN_COMMAND_TIMEOUT_MS`) and what is left of the step's
+budget, its own output into the step's log; the step's own lines name no
+configuration value and no address. A failure fails the step and stops the
+steps there: `writing <path> failed (<code>)`, `systemctl restart
+fffactory-foreman.service exited with status 1`, `the foreman's health could
+not be checked: <tailscaled's reason>`, `curl could not be started (ENOENT)`,
+`the foreman's health endpoint did not answer ok on the tailnet address within
+60 s`, or `fffactory-foreman.service is not active`. A failed install leaves
+the service as far as the step got; the next apply's rerun repairs it.
+
+The service (`FOREMAN_SERVICE_UNIT`):
+
+```ini
+[Unit]
+Description=fffactory foreman: the factory's read-only MCP on the tailnet
+Wants=network-online.target
+After=network-online.target tailscaled.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=factory
+Group=factory
+ExecStart=/opt/fffactory/current/bin/fffactory host foreman serve
+UnsetEnvironment=FASTMCP_TRANSPORT FASTMCP_PORT FASTMCP_ENDPOINT FASTMCP_BASE_PATH FASTMCP_STATELESS FASTMCP_HOST
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+- It runs the active release's executable as `factory`, never root
+  ([§foreman serve](#foreman-serve)), and is enabled, so a reboot starts it.
+- **After tailscaled**, whose address it listens on. One that cannot start (no
+  tailnet address yet, its port taken) exits 1 and is restarted 5 s later,
+  without systemd ever giving up (`StartLimitIntervalSec=0`).
+- **Stopped by SIGTERM**, systemd's default, on which the CLI exits 143
+  ([plan and apply §Interruption](plan-apply.md#interruption)): that exit is a
+  success, so a stop or restart never marks it failed. systemd kills it 20 s
+  after asking (`TimeoutStopSec`) and waits as long again for survivors, so a
+  restart or removal returns within its 60 s command deadline.
+- **No fastmcp setting from the environment.** The unit sets no environment,
+  and `UnsetEnvironment` drops each setting fastmcp reads from it
+  (`FOREMAN_INHERITED_SETTINGS`), should the service manager pass one: the
+  server gives fastmcp its transport, address, port and endpoint itself.
+- **No tie to Paseo.** It names no Paseo unit and has no `Requires`,
+  `Requisite`, `BindsTo` or `PartOf`: Paseo's restarts never reach it.
+- Its health is not `host verify`'s, and it is not among the services a worker
+  reports (`WORKER_SERVICES`); apply's verification of what it reads is
+  [plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)'s,
+  through [foreman inspect](#foreman-inspect).
+
+Tests: `tests/domain/foreman-installation.test.ts` reads every directive above
+from the unit text, and makes the configuration from the foreman's host's
+projection, read back by the foreman's own parser, none on another host and
+none from targets the foreman could not read; `tests/host/foreman-step.test.ts`
+runs the step over a worker in a temporary directory with a scripted
+`systemctl`, `tailscale` and `curl` (installing, a rerun restarting, the health
+wait within the budget, removing, a host that never had it, every failure, the
+log free of configuration values), and runs the health check's own `curl`
+command against a loopback stand-in that answers `ok` only after failing, and
+against nothing listening; `tests/host/apply.test.ts` runs it last inside
+`host apply` and its record, an unhealthy service failing the install before
+verification.
 
 ### Agent pins
 
@@ -1310,6 +1487,109 @@ reads `/etc/fffactory/collector.json`; without it, it does nothing. The
 Its failures are visible in the heartbeat and in the journal (these lines),
 never elsewhere: it prints no path, no AWS or SDK message and no credential.
 
+## foreman serve
+
+```text
+/opt/fffactory/current/bin/fffactory host foreman serve
+```
+
+The foreman's MCP server on the foreman's host
+([foreman §The MCP surface](foreman.md#the-mcp-surface)). The operator's
+fffactory never runs it, and it is not run through the activator: the
+foreman's service ([§The foreman step](#the-foreman-step)) runs it as `factory`, with the active release's executable,
+and it never takes the host-operation lock. It reads
+`/etc/fffactory/foreman.json`, then serves until it is stopped.
+
+| Run | Exit and output |
+| --- | --- |
+| As `factory`, serving | One line on standard output, `fffactory host foreman serve: serving the foreman's MCP at http://<tailnet IPv4>:6768/mcp`; it then runs until it is stopped |
+| As `factory`, it could not start (its configuration missing, unreadable or invalid; no tailnet IPv4 address; the port taken) | 1; `fffactory host foreman serve: <reason>` on standard error, nothing listening |
+| As root | 1, nothing: `run it as factory, never root; its service runs it` on standard error |
+| With anything else | 1, nothing |
+
+## foreman inspect
+
+```text
+/opt/fffactory/current/bin/fffactory host foreman inspect --json
+```
+
+What the foreman on this host reads
+([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman),
+[status §Foreman](status.md#foreman)).
+Apply's verification, and `fffactory status`, run it on the foreman's host over SSH, unprivileged as
+`fffactory-admin`, with the active release's executable, and not through the
+activator, so it needs no root and never waits on the host-operation lock. It
+reads `/etc/fffactory/foreman.json` (root's, 0644), asks `systemctl is-active
+fffactory-foreman.service` as [inspect](#what-it-reads) asks its services, and
+reads every target the configuration names through the foreman's own reads
+([foreman §Reading every target](foreman.md#reading-every-target)): each
+concurrently, within its own budget, its password read by reference with the
+AWS CLI as `fffactory-admin` with the instance role alone
+(`ADMIN_INSTANCE_ROLE_AWS_ENV`: `HOME=/home/fffactory-admin`, no AWS
+configuration or credentials file), held only in memory. It changes nothing
+(`workerForemanInspector`, `src/host/foreman-inspect.ts`).
+
+`@unverified-intent`: that `fffactory-admin` reads each target's password with
+the instance role (IMDSv2, hop limit 1, which any local account reaches) and
+reaches each target's execution backend over the tailnet as the foreman's
+service does is not yet proven on a live host; its tests run no AWS CLI and
+reach no tailnet. The first apply with a foreman placed is the first to run it.
+
+### Document, protocol version 1
+
+```json
+{
+  "protocol_version": 1,
+  "hostname": "fff-aaaa1111-builder-1",
+  "service": "active",
+  "configuration": { "state": "read" },
+  "targets": [
+    { "key": "builder-1", "state": "readable" },
+    { "key": "builder-2", "state": "unknown", "reason": "Paseo could not be reached" }
+  ]
+}
+```
+
+| Field | Values |
+| --- | --- |
+| `hostname` | The OS hostname, as [inspect](#what-it-reads) reports it: `unknown` when it is not a short token. |
+| `service` | What `systemctl is-active fffactory-foreman.service` prints, among [inspect's service states](#document-protocol-version-1); else `unknown`. |
+| `configuration` | `{"state": "read"}`, or `{"state": "unreadable", "reason"}`: missing, unreadable or invalid, the reason the foreman's own (`/etc/fffactory/foreman.json is missing`), naming a field, never its value. |
+| `targets` | Every target the configuration names, in its order: `{"key", "state": "readable"}` once its runs were listed, or `{"key", "state": "unknown", "reason"}`, fffactory's reason (`Paseo could not be reached`, `reading the target timed out`, `Paseo password: reading its secret failed (AccessDeniedException)`), never an address, a password or a client's message. `null` exactly when the configuration was not read: an unconfigured foreman never reads as one with no targets. |
+
+Keys keep this order (`foremanInspectionJson`, `src/domain/foreman.ts`). It
+carries states and fffactory's words, never an instruction: the next actions
+apply names it builds itself, from factory.json.
+
+| Run | Exit and output |
+| --- | --- |
+| Unprivileged | 0 whatever it found, the document on standard output |
+| As root | 1, nothing: ``run it unprivileged, never as root; `fffactory apply` runs it as fffactory-admin`` on standard error |
+| Without `--json`, or with anything else | 1, nothing |
+
+### The CLI side
+
+`inspectForeman` (`src/application/inspect-foreman.ts`) runs it within 60 s and
+trusts the answer only for the host it asked (its `hostname`, ignoring case);
+anything else is not read, in fffactory's words, the output never quoted:
+
+| Result of running it | Reads as |
+| --- | --- |
+| Exit 0 and a valid document for the host asked | `inspected` |
+| Exit 0 and a document for another host | not read: `its answer is for another host` |
+| Exit 0 and output that is not a valid document | not read: `its answer is not a foreman inspection: PROBLEM` |
+| Another major version | not read: `the foreman's inspection speaks protocol version N` |
+| Any other exit status | not read: `the foreman's inspection exited with status N` |
+| Every transport failure | not read, in [work inspect](#the-cli-side-2)'s words for it |
+
+Tests: `tests/host/foreman-inspect.test.ts` (the service's state, every target
+readable or unknown, a throwing adapter's message never reported, a missing or
+invalid configuration, the password read as `fffactory-admin`),
+`tests/cli/host.test.ts` (the command, its refusals), and the shared fixtures
+`foreman-inspection.json` and `foreman-unconfigured.json` in
+`tests/host/protocol-contract.test.ts`, produced by the worker side byte for
+byte and read back by the CLI side over the transport.
+
 ## Layer mapping
 
 | Layer | Module | Responsibility |
@@ -1329,6 +1609,9 @@ never elsewhere: it prints no path, no AWS or SDK message and no credential.
 | Application | `src/application/inspect-worker.ts` | `inspectWorker`: runs inspect over the transport and reads the answer. |
 | Application | `src/application/inspect-work.ts` | `inspectWork`: runs `work inspect` through the activator and reads the answer, trusting it only for that worker. |
 | Application | `src/application/inspect-dispatch.ts` | Runs fixed dispatch inspection over the transport and reads the answer. |
+| Domain | `src/domain/foreman.ts` | The foreman inspection's document, `foremanInspectionJson`, `parseForemanInspection`, `FOREMAN_INSPECT_COMMAND`. Pure. |
+| Application | `src/application/inspect-foreman.ts` | `inspectForeman`: runs `host foreman inspect` over the transport and reads the answer, trusting it only for the host asked. |
+| Worker | `src/host/foreman-inspect.ts` | `workerForemanInspector`: the service's state and every target read through the foreman's reads. |
 | Application | `src/application/apply-workers.ts` | `applyWorkers`: the workers stage. |
 | Infrastructure | `src/infrastructure/ssh-transport.ts` | `sshTransport`: the private known_hosts file, the ssh command and environment, streamed standard input, outcome classification. |
 | Infrastructure | `src/infrastructure/tailscale-peers.ts` | `tailscalePeers` over `tailscale status --json`. |
@@ -1337,6 +1620,9 @@ never elsewhere: it prints no path, no AWS or SDK message and no credential.
 | Worker | `src/host/install-lock.ts` | `flockExclusive`: the install lock over `flock(2)`, through libc. |
 | Worker | `src/host/credentials.ts` | `workerCredentials`: the `credentials` install step ([credential delivery](credential-delivery.md)). |
 | Worker | `src/host/collector-step.ts` | `workerCollectorStep`: the `collector` install step ([§The collector step](#the-collector-step)), given the execution backend's private files by `host apply`. |
+| Domain | `src/domain/foreman-installation.ts` | The foreman's service text, its deadlines and the configuration from the projection (`foremanConfigurationOf`). Pure. |
+| Worker | `src/host/foreman-step.ts` | `workerForemanStep`: the `foreman` install step ([§The foreman step](#the-foreman-step)), and the health check's `curl` command (`foremanHealthCommand`). |
+| Worker | `src/host/unit-step.ts` | What the `collector` and `foreman` steps share: `systemctl` within the step's budget, and root's files written, removed and looked at. |
 | Worker | `src/host/verify.ts` | `workerVerifier`: the verifiers and enrollment checks. |
 | Worker | `src/host/dispatch.ts` | Dispatch adoption, installation, reconciliation and checked observation through the dispatch trigger, with privilege drop, and registering the placed checkouts through the execution backend after the schedule. |
 | Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host dispatch run`, the dispatcher, and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
@@ -1347,9 +1633,10 @@ never elsewhere: it prints no path, no AWS or SDK message and no credential.
 | Worker | `src/host/collect.ts` | `collectOnce`: one collection run under the collector's own lock, through an `ArchiveWriter` ([collector §Run](collector.md#run)). |
 | Worker | `src/host/collection.ts` | `workerCollection`: `host collect --once`, its configuration, the run and its heartbeat; `localCollectionSystem`, this worker's, checking open sources in `/proc/self/fd` (`OPEN_FILES`). |
 | Worker | `src/host/s3-archive-writer.ts` | `openInstanceArchive`: the `ArchiveWriter` over S3 with the instance role's IMDSv2 credentials, its incarnation and account from STS. |
+| Worker | `src/host/foreman-server.ts` | `workerForeman`: `host foreman serve`, the foreman's MCP server ([foreman §The MCP surface](foreman.md#the-mcp-surface)). |
 | Worker | `src/host/endpoint.ts` | `workerEndpoint`: all worker endpoints together. |
 | Worker | `assets/steps/` | The wrapped install steps, the pins and the plugin manifest. |
-| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch run, work, agents and collect operations. |
+| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch run, work, agents, collect and foreman serve operations. |
 
 Tests: `tests/host/protocol-contract.test.ts` is the contract: four worker
 filesystems (`tests/host/worker-scenarios.ts`: installed with enrollment
@@ -1377,7 +1664,9 @@ backend's runs over a scripted Paseo (the auth wrapper run as itself, in
 and `tests/cli/host.test.ts` its exit statuses and refusals, `host dispatch
 run`'s (its summary, its adoption report and exit 2, a failed tick's one line,
 root refused), and `host collect`'s
-lines, exit statuses and refusals (root, no `--once`); `tests/host/collection.test.ts`
+lines, exit statuses and refusals (root, no `--once`), and `host foreman
+serve`'s (its line, serving until its server closes, a failure's one line, root
+refused); `tests/host/collection.test.ts`
 runs `host collect --once` itself against a loopback instance metadata service
 and stub STS and S3 ([collector §Credentials and publishing](collector.md#credentials-and-publishing)). The other direction, a document the CLI sends, is
 `tests/host/fixtures/dispatch-not-requested.json`, the projection that stops
@@ -1392,6 +1681,14 @@ So is `tests/host/fixtures/projection-log-archive.json`, the host projection of
 a factory with the log archive: the CLI side projects it byte for byte, and the
 worker side parses it without loss and `host inspect` reports its control-plane
 part's digest apart, that of the projection without the archive.
+So is `tests/host/fixtures/projection-foreman.json`, the foreman's host's
+projection with its targets, the same way, its control-plane part that of the
+projection without them; `tests/domain/host-projection.test.ts` holds the rest
+of `foreman`'s rule (the foreman's host alone, none without a foreman, every
+declared host as a target, a host added changing the foreman's host's
+projection alone and never its control-plane part, each malformed target
+refused), and `tests/application/plan-control-plane.test.ts` a host added or
+removed planning no Paseo change.
 `tests/host/fixtures/dispatch-registered.json`, a reconcile's inspection with
 its repository registration, goes the first way: the worker's `dispatch
 reconcile` produces it byte for byte from a scripted schedule and Paseo, and the
@@ -1477,4 +1774,7 @@ credential references and the control-plane part's digest by
 [#100](https://github.com/yaunder/fffactory/issues/100); `host dispatch run` by
 [#142](https://github.com/yaunder/fffactory/issues/142); the projection's
 `log_archive` by [#118](https://github.com/yaunder/fffactory/issues/118); `host
-collect` by [#121](https://github.com/yaunder/fffactory/issues/121).
+collect` by [#121](https://github.com/yaunder/fffactory/issues/121); the
+projection's `foreman` by [#195](https://github.com/yaunder/fffactory/issues/195),
+its dispatch settings and the `foreman` step by
+[#199](https://github.com/yaunder/fffactory/issues/199).

@@ -12,6 +12,7 @@ import {
   dispatchInspectionJson,
 } from "../../domain/dispatch-projection";
 import { workInspectionJson } from "../../domain/work-inspection";
+import { foremanInspectionJson } from "../../domain/foreman";
 import type { CollectionReport } from "../../host/collect";
 import type { CliContext, Command } from "../context";
 
@@ -26,6 +27,8 @@ const USAGE = [
   "       fffactory host work inspect",
   "       fffactory host agents --json",
   "       fffactory host collect --once",
+  "       fffactory host foreman serve",
+  "       fffactory host foreman inspect --json",
   "",
   "The worker side of the host protocol. The operator's fffactory runs these on a",
   "worker over SSH as fffactory-admin, and the dispatch skill runs dispatch run as",
@@ -57,6 +60,15 @@ const USAGE = [
   "                  session evidence into the log archive once, as the instance",
   "                  role, and write a heartbeat; one line for the journal. Does",
   "                  nothing without /etc/fffactory/collector.json.",
+  "  foreman serve   As factory, run by the foreman's service on the foreman's host:",
+  "                  serve the foreman's read-only MCP tools on the host's tailnet",
+  "                  address, port 6768, to a user's device on the tailnet. Reads",
+  "                  /etc/fffactory/foreman.json; runs until it is stopped.",
+  "  foreman inspect --json",
+  "                  Unprivileged, run by fffactory apply over SSH on the foreman's",
+  "                  host: print the foreman's service state and whether it reads",
+  "                  each worker it is configured to, as one versioned JSON",
+  "                  document. Reads only; changes nothing.",
 ];
 
 function jsonOnly(args: readonly string[]): boolean {
@@ -284,6 +296,49 @@ async function collect(args: readonly string[], context: CliContext): Promise<nu
   return 1;
 }
 
+/**
+ * The foreman's MCP server, run as `factory` by its service, never through the activator: one line
+ * saying where it serves, then it serves until it is stopped; a failure to start is one line on
+ * standard error, exit 1.
+ */
+async function foreman(args: readonly string[], context: CliContext): Promise<number> {
+  const [action, ...rest] = args;
+  if (action === "inspect") return foremanInspect(rest, context);
+  parseArgs({ args: rest, options: {}, strict: true, allowPositionals: false });
+  if (action !== "serve") throw new Error("name a foreman action: serve or inspect");
+  if (context.worker.isRoot()) {
+    context.err("fffactory host foreman serve: run it as factory, never root; its service runs it");
+    return 1;
+  }
+  const serving = await context.worker.serveForeman();
+  if (serving.kind === "failed") {
+    context.err(`fffactory host foreman serve: ${serving.reason}`);
+    return 1;
+  }
+  context.out(`fffactory host foreman serve: serving the foreman's MCP at ${serving.url}`);
+  await serving.closed;
+  return 0;
+}
+
+/**
+ * The foreman's inspection, run unprivileged over SSH as `fffactory-admin` by apply's
+ * verification, never through the activator: the document whatever it found, exit 0.
+ */
+async function foremanInspect(args: readonly string[], context: CliContext): Promise<number> {
+  if (!jsonOnly(args)) {
+    context.err("fffactory host foreman inspect: the host protocol is JSON; pass --json");
+    return 1;
+  }
+  if (context.worker.isRoot()) {
+    context.err(
+      "fffactory host foreman inspect: run it unprivileged, never as root; `fffactory apply` runs it as fffactory-admin",
+    );
+    return 1;
+  }
+  context.out(foremanInspectionJson(await context.worker.inspectForeman()));
+  return 0;
+}
+
 const SUBCOMMANDS: Readonly<
   Record<string, (args: readonly string[], context: CliContext) => Promise<number>>
 > = {
@@ -296,6 +351,7 @@ const SUBCOMMANDS: Readonly<
   work,
   agents,
   collect,
+  foreman,
 };
 
 async function host(args: readonly string[], context: CliContext): Promise<number> {

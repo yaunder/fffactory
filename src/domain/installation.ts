@@ -26,8 +26,8 @@ import { readVerification, type Verification, verificationFields } from "./readi
 const MINUTE_MS = 60_000;
 
 /**
- * The install steps (shell assets, then the native TypeScript plugins, credentials and collector
- * steps), run in this order in one process. Each is idempotent, so a rerun repairs what a failed one
+ * The install steps (shell assets, then the native TypeScript plugins, credentials, collector and
+ * foreman steps), run in this order in one process. Each is idempotent, so a rerun repairs what a failed one
  * left.
  */
 export const INSTALL_STEPS = [
@@ -45,6 +45,11 @@ export const INSTALL_STEPS = [
   { name: "credentials", timeoutMs: 10 * MINUTE_MS, implementation: "credentials" },
   /** The log archive's collector: its timer enabled, or it removed (`collector-installation.ts`). */
   { name: "collector", timeoutMs: 2 * MINUTE_MS, implementation: "collector" },
+  /**
+   * The foreman's service on its host: configured, restarted and healthy, or it removed
+   * (`foreman-installation.ts`).
+   */
+  { name: "foreman", timeoutMs: 3 * MINUTE_MS, implementation: "foreman" },
 ] as const;
 export type StepName = (typeof INSTALL_STEPS)[number]["name"];
 

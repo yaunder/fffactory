@@ -1,0 +1,553 @@
+/**
+ * The foreman's MCP server (`docs/specs/foreman.md` §The MCP surface, §Authorization), bound to
+ * loopback on a free port, never a tailnet or port 6768: an MCP client lists its three read-only
+ * tools and calls each against fake reads; every request is authorized through a fake identity
+ * source (a user accepted, a tagged node and an unresolved peer refused, a browser page refused);
+ * the health endpoint and `/ping` answer without identity, `/ready` is not served; it listens on the
+ * address it is given alone.
+ * `host foreman serve`'s composition runs over fake seams, and the production seams over a
+ * scripted runner. The server is also compiled, as `scripts/build.ts` compiles, and answers there.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { UNBUNDLED } from "../../scripts/unbundled";
+import {
+  type ConfiguredTarget,
+  type DispatchStatus,
+  FOREMAN_CONFIGURATION,
+  type ForemanConfiguration,
+  foremanConfigurationText,
+  type TargetRuns,
+  type TargetStuck,
+} from "../../src/domain/foreman";
+import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
+import type { Release } from "../../src/domain/instance";
+import type { WorkerRuns } from "../../src/domain/run";
+import type { DispatchTarget } from "../../src/host/dispatch-target";
+import { type ForemanReads, systemClock } from "../../src/host/foreman-read";
+import {
+  FOREMAN_TOOLS,
+  type ForemanSeams,
+  type ForemanServing,
+  foremanSeams,
+  startForemanServer,
+  workerForeman,
+} from "../../src/host/foreman-server";
+import {
+  type PeerIdentities,
+  type PeerIdentity,
+  tailnetAuthorization,
+} from "../../src/host/peer-identity";
+import { INSTANCE_ROLE_AWS_ENV } from "../../src/host/secret-value";
+import type { ProcessOptions, ProcessOutcome } from "../../src/infrastructure/local-tool-probe";
+
+const RELEASE = "0.0.12" as Release;
+const FACTORY = "fff-aaaa1111" as FactoryId;
+const BUILDER = "builder-1" as HostKey;
+const SPARE = "spare-1" as HostKey;
+
+const RUNS: TargetRuns[] = [
+  {
+    key: BUILDER,
+    kind: "listed",
+    runs: [
+      {
+        id: "a1",
+        state: "needs_input",
+        work: { kind: "epic", repository: "product", workItem: 101 },
+        lane: "epic",
+      },
+    ],
+  },
+  { key: SPARE, kind: "unknown", reason: "Paseo could not be reached" },
+];
+
+const STUCK: TargetStuck[] = [
+  {
+    key: BUILDER,
+    kind: "listed",
+    agents: [
+      {
+        id: "a1",
+        work: { kind: "epic", repository: "product", workItem: 101 },
+        waiting: [{ kind: "tool", name: "Bash", detail: "bun test" }],
+      },
+    ],
+  },
+  { key: SPARE, kind: "unknown", reason: "Paseo could not be reached" },
+];
+
+const STATUS: DispatchStatus = {
+  host: BUILDER,
+  dispatch: { enabled: true, cron: "*/15 * * * *", provider: "claude" },
+  targets: [
+    { key: BUILDER, kind: "listed", slots: { epic: 1, issue: 1 }, busy: { epic: 1, issue: 0 } },
+    {
+      key: SPARE,
+      kind: "unknown",
+      reason: "Paseo could not be reached",
+      slots: { epic: 1, issue: 0 },
+    },
+  ],
+};
+
+/** Fake reads, counting how often each was asked. */
+function fakeReads() {
+  const asked: string[] = [];
+  const reads: ForemanReads = {
+    runsAcrossWorkers: async () => {
+      asked.push("runs");
+      return RUNS;
+    },
+    stuckAgents: async () => {
+      asked.push("stuck");
+      return STUCK;
+    },
+    dispatchStatus: async () => {
+      asked.push("status");
+      return STATUS;
+    },
+  };
+  return { asked, reads };
+}
+
+/** An identity source answering as a test sets it, recording each address asked. */
+function fakeIdentities(initial: PeerIdentity) {
+  const asked: string[] = [];
+  let answer = initial;
+  const source: PeerIdentities = {
+    whois: async (address) => {
+      asked.push(address);
+      return answer;
+    },
+  };
+  return {
+    asked,
+    source,
+    answer: (next: PeerIdentity) => {
+      answer = next;
+    },
+  };
+}
+
+const USER: PeerIdentity = { kind: "user", login: "operator@example.com" };
+
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  if (address === null || typeof address === "string") throw new Error("no port");
+  return address.port;
+}
+
+const stops: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const stop of stops.splice(0)) await stop();
+});
+
+async function serving(identity: PeerIdentity = USER) {
+  const { asked, reads } = fakeReads();
+  const identities = fakeIdentities(identity);
+  const port = await freePort();
+  const started = await startForemanServer({
+    reads,
+    authorize: tailnetAuthorization(identities.source),
+    host: "127.0.0.1",
+    port,
+    release: RELEASE,
+  });
+  if (!started.ok) throw new Error(started.reason);
+  stops.push(() => started.server.stop());
+  return { url: started.server.url, port, asked, identities };
+}
+
+async function connected(url: string): Promise<Client> {
+  const client = new Client({ name: "fffactory-test", version: "1.0.0" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(url)));
+  stops.push(() => client.close());
+  return client;
+}
+
+const INITIALIZE = JSON.stringify({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "fffactory-test", version: "1.0.0" },
+  },
+});
+
+function initialize(url: string, headers: Record<string, string> = {}): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...headers,
+    },
+    body: INITIALIZE,
+  });
+}
+
+const textOf = (result: unknown): unknown => {
+  const content = (result as { content: { type: string; text: string }[] }).content;
+  expect(content).toHaveLength(1);
+  expect(content[0]?.type).toBe("text");
+  return JSON.parse(content[0]?.text ?? "");
+};
+
+describe("the MCP tools (foreman §The MCP surface)", () => {
+  test("an MCP client lists the three read-only tools", async () => {
+    const { url } = await serving();
+    const client = await connected(url);
+    const { tools } = await client.listTools();
+    expect(tools.map(({ name }) => name).sort()).toEqual(
+      ["dispatch_status", "runs_across_workers", "stuck_agents"].sort(),
+    );
+    expect(Object.keys(FOREMAN_TOOLS).sort()).toEqual(tools.map(({ name }) => name).sort());
+    for (const tool of tools) {
+      expect(tool.annotations?.readOnlyHint).toBe(true);
+      expect(tool.annotations?.openWorldHint).toBe(false);
+      expect(tool.description).toBe(FOREMAN_TOOLS[tool.name as keyof typeof FOREMAN_TOOLS]);
+    }
+  });
+
+  test.each([
+    ["runs_across_workers", "runs", RUNS],
+    ["stuck_agents", "stuck", STUCK],
+    ["dispatch_status", "status", STATUS],
+  ] as const)("%s answers its read's shape as JSON, reading afresh", async (name, read, shape) => {
+    const { url, asked } = await serving();
+    const client = await connected(url);
+    expect(textOf(await client.callTool({ name }))).toEqual(shape);
+    expect(textOf(await client.callTool({ name }))).toEqual(shape);
+    expect(asked).toEqual([read, read]);
+  });
+});
+
+describe("authorization (foreman §Authorization)", () => {
+  test("a user's device is accepted, asked by the peer's address", async () => {
+    const { url, identities } = await serving(USER);
+    const client = await connected(url);
+    await client.listTools();
+    expect(identities.asked.length).toBeGreaterThan(0);
+    expect(new Set(identities.asked)).toEqual(new Set(["127.0.0.1"]));
+  });
+
+  test.each([
+    [
+      "a tagged node",
+      { kind: "tagged" } as const,
+      "a tagged node is refused; the foreman answers a user's device only",
+    ],
+    [
+      "an unresolved peer",
+      { kind: "unresolved", reason: "tailscaled did not identify it (exit status 1)" } as const,
+      "the peer could not be identified (tailscaled did not identify it (exit status 1))",
+    ],
+  ])("%s is refused before anything is read", async (_, identity, reason) => {
+    const { url, asked } = await serving(identity);
+    const response = await initialize(url);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32001, message: reason },
+    });
+    await expect(connected(url)).rejects.toThrow();
+    expect(asked).toEqual([]);
+  });
+
+  test("every request is authorized afresh: a peer refused mid-session reads nothing more", async () => {
+    const { url, asked, identities } = await serving(USER);
+    const client = await connected(url);
+    await client.callTool({ name: "stuck_agents" });
+    identities.answer({ kind: "tagged" });
+    await expect(client.callTool({ name: "stuck_agents" })).rejects.toThrow();
+    expect(asked).toEqual(["stuck"]);
+  });
+
+  test("a browser page is refused whoever the peer is, asking nothing", async () => {
+    const { url, identities } = await serving(USER);
+    const response = await initialize(url, { origin: "http://evil.example" });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32001, message: "the foreman's MCP answers no browser page" },
+    });
+    expect(identities.asked).toEqual([]);
+  });
+});
+
+describe("health (foreman §The MCP surface)", () => {
+  test("answers ok without identity, even to a peer the tools refuse", async () => {
+    const { url, port, identities } = await serving({ kind: "tagged" });
+    const response = await fetch(`http://127.0.0.1:${port}/health`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("ok");
+    expect(identities.asked).toEqual([]);
+    expect(url).toBe(`http://127.0.0.1:${port}/mcp`);
+  });
+
+  test("mcp-proxy's /ping answers pong without identity", async () => {
+    const { port, identities } = await serving({ kind: "tagged" });
+    const response = await fetch(`http://127.0.0.1:${port}/ping`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("pong");
+    expect(identities.asked).toEqual([]);
+  });
+
+  test("/ready is not served: no peer learns how many sessions are open", async () => {
+    const { port, identities } = await serving({ kind: "tagged" });
+    for (const method of ["GET", "HEAD"]) {
+      const response = await fetch(`http://127.0.0.1:${port}/ready`, { method });
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("");
+    }
+    expect(identities.asked).toEqual([]);
+  });
+});
+
+describe("where it listens (foreman §The MCP surface)", () => {
+  test("on the address it is given alone, never every address", async () => {
+    const { port } = await serving();
+    expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
+    await expect(fetch(`http://127.0.0.2:${port}/health`)).rejects.toThrow();
+  });
+
+  test("a port already taken is a failure in fffactory's words", async () => {
+    const { port } = await serving();
+    const again = await startForemanServer({
+      reads: fakeReads().reads,
+      authorize: async () => ({ ok: true, login: "operator@example.com" }),
+      host: "127.0.0.1",
+      port,
+      release: RELEASE,
+    });
+    expect(again).toEqual({
+      ok: false,
+      reason: `the foreman could not listen on 127.0.0.1:${port} (EADDRINUSE)`,
+    });
+  });
+});
+
+function configuredTarget(key: HostKey): ConfiguredTarget {
+  return {
+    key,
+    hostname: `${FACTORY}-${key}`,
+    paseo_password_secret:
+      `arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-${key}-AbCdEf` as SecretReference,
+    lanes: { epic: 1, issue: 1 },
+  };
+}
+
+const CONFIGURATION: ForemanConfiguration = {
+  protocol_version: 1,
+  factory_id: FACTORY,
+  host_key: BUILDER,
+  dispatch: { enabled: false },
+  targets: [configuredTarget(BUILDER)],
+};
+
+describe("host foreman serve (foreman §The MCP surface)", () => {
+  const roots: string[] = [];
+  afterEach(async () => {
+    for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+  });
+
+  async function worker(configuration: string | undefined) {
+    const root = await mkdtemp(join(tmpdir(), "fffactory-foreman-"));
+    roots.push(root);
+    if (configuration !== undefined) {
+      const path = join(root, FOREMAN_CONFIGURATION);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, configuration);
+    }
+    return root;
+  }
+
+  async function seams(overrides: Partial<ForemanSeams> = {}): Promise<ForemanSeams> {
+    const listed: WorkerRuns = { kind: "listed", runs: [] };
+    const target: DispatchTarget = { runs: async () => listed };
+    return {
+      port: await freePort(),
+      address: { ipv4: async () => ({ ok: true, address: "127.0.0.1" }) },
+      identities: fakeIdentities(USER).source,
+      targetOf: () => target,
+      clock: systemClock,
+      budgetMs: 1_000,
+      ...overrides,
+    };
+  }
+
+  function served(result: ForemanServing) {
+    if (result.kind !== "serving") throw new Error(result.reason);
+    stops.push(() => result.stop());
+    return result;
+  }
+
+  test("reads its configuration, listens on the tailnet address and answers every target", async () => {
+    const root = await worker(foremanConfigurationText(CONFIGURATION));
+    const given = await seams();
+    const result = served(
+      await workerForeman({ root, run: unused, release: RELEASE }, given).serveForeman(),
+    );
+    expect(result.url).toBe(`http://127.0.0.1:${given.port}/mcp`);
+    const client = await connected(result.url);
+    expect(textOf(await client.callTool({ name: "runs_across_workers" }))).toEqual([
+      { key: BUILDER, kind: "listed", runs: [] },
+    ]);
+  });
+
+  test("closed settles once it stops", async () => {
+    const root = await worker(foremanConfigurationText(CONFIGURATION));
+    const result = served(
+      await workerForeman({ root, run: unused, release: RELEASE }, await seams()).serveForeman(),
+    );
+    await result.stop();
+    await result.closed;
+  });
+
+  test.each([
+    ["missing", undefined, "/etc/fffactory/foreman.json is missing"],
+    [
+      "invalid",
+      "{}",
+      "/etc/fffactory/foreman.json is invalid: protocol_version must be an integer",
+    ],
+  ])(
+    "a configuration %s is a failure, never a default, listening nowhere",
+    async (_, text, reason) => {
+      const root = await worker(text);
+      const given = await seams();
+      expect(
+        await workerForeman({ root, run: unused, release: RELEASE }, given).serveForeman(),
+      ).toEqual({ kind: "failed", reason });
+      await expect(fetch(`http://127.0.0.1:${given.port}/health`)).rejects.toThrow();
+    },
+  );
+
+  test("no tailnet address to listen on is a failure, listening nowhere", async () => {
+    const root = await worker(foremanConfigurationText(CONFIGURATION));
+    const given = await seams({
+      address: {
+        ipv4: async () => ({
+          ok: false,
+          reason: "tailscaled reported no tailnet IPv4 address to listen on",
+        }),
+      },
+    });
+    expect(
+      await workerForeman({ root, run: unused, release: RELEASE }, given).serveForeman(),
+    ).toEqual({
+      kind: "failed",
+      reason: "tailscaled reported no tailnet IPv4 address to listen on",
+    });
+    await expect(fetch(`http://127.0.0.1:${given.port}/health`)).rejects.toThrow();
+  });
+});
+
+const unused = async (): Promise<ProcessOutcome> => {
+  throw new Error("no command was expected");
+};
+
+describe("the production seams (foreman §The MCP surface, §Reading the factory)", () => {
+  function scripted(answer: (argv: readonly string[]) => ProcessOutcome) {
+    const calls: { argv: readonly string[]; timeoutMs: number; options?: ProcessOptions }[] = [];
+    const run = async (argv: readonly string[], timeoutMs: number, options?: ProcessOptions) => {
+      calls.push({ argv, timeoutMs, ...(options === undefined ? {} : { options }) });
+      return answer(argv);
+    };
+    return { calls, run };
+  }
+
+  test("listen on port 6768 at the address tailscaled reports", async () => {
+    const { calls, run } = scripted(() => ({
+      kind: "exited",
+      exitCode: 0,
+      stdout: "100.64.0.7\n",
+      stderr: "",
+    }));
+    const given = foremanSeams({ run });
+    expect(given.port).toBe(6768);
+    expect(await given.address.ipv4()).toEqual({ ok: true, address: "100.64.0.7" });
+    expect(calls.map(({ argv }) => argv)).toEqual([["/usr/bin/tailscale", "ip", "-4"]]);
+  });
+
+  test("read a target's password as the unprivileged service account, with the instance role alone", async () => {
+    const { calls, run } = scripted(() => ({
+      kind: "exited",
+      exitCode: 254,
+      stdout: "",
+      stderr:
+        "An error occurred (AccessDeniedException) when calling the GetSecretValue operation: no",
+    }));
+    const given = foremanSeams({ run });
+    expect(await given.targetOf(configuredTarget(BUILDER)).runs()).toEqual({
+      kind: "unknown",
+      reason: "Paseo password: reading its secret failed (AccessDeniedException)",
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.argv[0]).toBe("/usr/bin/aws");
+    expect(calls[0]?.options).toEqual({ env: INSTANCE_ROLE_AWS_ENV });
+    expect(INSTANCE_ROLE_AWS_ENV).toEqual({
+      PATH: "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      HOME: "/home/factory",
+      LANG: "C.UTF-8",
+      AWS_PAGER: "",
+      AWS_CONFIG_FILE: "/dev/null",
+      AWS_SHARED_CREDENTIALS_FILE: "/dev/null",
+    });
+  });
+});
+
+describe("the compiled server (foreman §The MCP surface)", () => {
+  test("bundles into a compiled executable, as scripts/build.ts compiles one, and answers there", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fffactory-foreman-server-"));
+    let child: ReturnType<typeof Bun.spawn> | undefined;
+    try {
+      const outfile = join(dir, "foreman-server");
+      const built = await Bun.build({
+        entrypoints: [join(import.meta.dir, "../support/foreman-server-main.ts")],
+        compile: { target: `bun-${process.platform}-${process.arch}` as never, outfile },
+        external: [...UNBUNDLED],
+      });
+      expect(built.success).toBe(true);
+      const port = await freePort();
+      child = Bun.spawn([outfile, String(port)], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { PATH: "/usr/bin:/bin" },
+      });
+      const deadline = Date.now() + 20_000;
+      let healthy = false;
+      while (!healthy && Date.now() < deadline) {
+        healthy = await fetch(`http://127.0.0.1:${port}/health`).then(
+          (response) => response.ok,
+          () => false,
+        );
+        if (!healthy) await Bun.sleep(50);
+      }
+      expect(healthy).toBe(true);
+      const client = await connected(`http://127.0.0.1:${port}/mcp`);
+      const { tools } = await client.listTools();
+      expect(tools.map(({ name }) => name).sort()).toEqual(Object.keys(FOREMAN_TOOLS).sort());
+      expect(textOf(await client.callTool({ name: "runs_across_workers" }))).toEqual([
+        { key: "builder-1", kind: "listed", runs: [] },
+      ]);
+    } finally {
+      child?.kill();
+      await child?.exited;
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

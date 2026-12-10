@@ -10,7 +10,13 @@ import type { WorkflowQueue } from "../../src/application/workflow-queue";
 import type { Approval } from "../../src/application/approval";
 import { factoryStatus } from "../../src/application/status";
 import { planFactory } from "../../src/application/plan-factory";
-import { hostProjection, hostProjectionJson } from "../../src/domain/host-projection";
+import {
+  controlPlaneProjection,
+  type HostProjection,
+  hostProjection,
+  hostProjectionJson,
+  parseHostProjection,
+} from "../../src/domain/host-projection";
 import type { HostInspection } from "../../src/domain/host-protocol";
 import type { FactoryInstance, HostKey, SecretReference } from "../../src/domain/instance";
 import type { PlanReview } from "../../src/domain/plan";
@@ -721,7 +727,7 @@ describe("apply's full pipeline (dispatch §Requested versus active, §End-to-en
 });
 
 describe("a lane change on the foreman's host (dispatch §Capacity, foreman §Placement)", () => {
-  test("changing only lanes plans no Paseo change and keeps the host projection; apply reconciles dispatch with them", async () => {
+  test("changing only lanes plans no Paseo change and changes the host projection in its foreman targets alone; apply reconciles dispatch with them", async () => {
     const { controlPlane } = fakeControlPlane("healthy", agentsIn());
     const { queue } = fakeQueue({ changed: true });
     const projections: DispatchProjection[] = [];
@@ -763,13 +769,30 @@ describe("a lane change on the foreman's host (dispatch §Capacity, foreman §Pl
       { key: "builder-1", requested: true, lanes: { epic: 2, issue: 1 } },
     ]);
 
-    // 2. Applied, the host projection the workers stage sends is the one already held; only the
-    // dispatch projection changes, in its lanes alone.
+    // 2. Applied, the host projection the workers stage sends differs from the one held only in
+    // its foreman targets' lanes (foreman §What the foreman is told), never its control-plane
+    // part; the dispatch projection changes in its lanes alone.
     const second = await applyFactory(deps, { ...request, instance: relaned });
     if (second.kind !== "applied") throw new Error(`expected applied, got ${second.kind}`);
     expect(second.dispatch?.map((d) => d.kind)).toEqual(["active"]);
-    const [held, resent] = fleet.worker.projections;
-    expect(resent).toBe(held as string);
+    const [held, resent] = fleet.worker.projections.map((text): HostProjection => {
+      const parsed = parseHostProjection(text);
+      if (!parsed.ok) throw new Error("expected a host projection");
+      return parsed.document;
+    });
+    if (held?.foreman === undefined || resent === undefined)
+      throw new Error("expected the foreman's host's projections");
+    expect(controlPlaneProjection(resent)).toEqual(controlPlaneProjection(held));
+    expect(resent).toEqual({
+      ...held,
+      foreman: {
+        dispatch: held.foreman.dispatch,
+        targets: held.foreman.targets.map((target) => ({
+          ...target,
+          lanes: { epic: 2, issue: 1 },
+        })),
+      },
+    });
     const [before, after] = projections;
     expect(before?.lanes).toEqual({ epic: 1, issue: 1 });
     expect(after).toEqual({ ...before, lanes: { epic: 2, issue: 1 } } as DispatchProjection);
@@ -979,5 +1002,102 @@ describe("a factory with the log archive (host protocol §The host projection, w
     ] as const)
       expect(await plan(planned, offset)).toMatchObject([{ key: "builder-1", changes: [] }]);
     expect(await status(plain)).toMatchObject({ status: "not_ready" });
+  });
+});
+
+describe("verifying the foreman's reach (plan-apply §Verifying the foreman)", () => {
+  /** builder-1, the foreman's host, whose foreman reads its targets as `unreadable` says. */
+  function foremanFleet(unreadableTargets: Readonly<Record<string, string>> = {}) {
+    const name = `${FACTORY}-builder-1`;
+    const worker = installableWorker(
+      appliedRecord(name, "0.3.0", { verification: verification(name, "enrolled") }),
+      { inspection: currentWorker("builder-1"), unreadableTargets },
+    );
+    return workerFleet(["builder-1"], { [name]: worker });
+  }
+
+  test("runs host foreman inspect on the foreman's host after dispatch, and records its verdict", async () => {
+    const fleet = foremanFleet();
+    const {
+      deps,
+      request,
+      world: { lockStore },
+    } = pipeline(
+      requestingDispatch(),
+      {
+        controlPlane: fakeControlPlane("healthy", agentsIn()).controlPlane,
+        workflowQueue: fakeQueue({ changed: true }).queue,
+      },
+      fleet,
+    );
+    const result = await applyFactory(deps, request);
+    if (result.kind !== "applied") throw new Error(`expected applied, got ${result.kind}`);
+    expect(result.verification?.foreman).toMatchObject({
+      key: "builder-1",
+      state: "inspected",
+      ready: true,
+      targets: [{ key: "builder-1", reach: "readable" }],
+    });
+    expect(result.verification?.ready).toBe(true);
+    const inspections = fleet.transport.calls.filter(({ command }) => command.includes("foreman"));
+    expect(inspections.map(({ worker, command }) => [worker.hostname, command])).toEqual([
+      [B1, ["/opt/fffactory/current/bin/fffactory", "host", "foreman", "inspect", "--json"]],
+    ]);
+    // Every target read: EC2 was read once, for the stopped workers, never again.
+    expect(fleet.machines.reads).toBe(1);
+    expect(lockStore.operationWrites.at(-1)).toMatchObject({
+      status: "succeeded",
+      verification: { ready: true, foreman: { key: "builder-1", ready: true } },
+    });
+  });
+
+  test("a running, online worker it cannot read leaves the apply partial, naming the grant", async () => {
+    const fleet = foremanFleet({ "builder-1": "Paseo could not be reached" });
+    fleet.machines.inventory = { kind: "machines", machines: [machine("builder-1", "running")] };
+    const {
+      deps,
+      request,
+      world: { lockStore },
+    } = pipeline(
+      requestingDispatch(),
+      {
+        controlPlane: fakeControlPlane("healthy", agentsIn()).controlPlane,
+        workflowQueue: fakeQueue({ changed: true }).queue,
+      },
+      fleet,
+    );
+    const result = await applyFactory(deps, request);
+    if (result.kind !== "applied") throw new Error(`expected applied, got ${result.kind}`);
+    expect(result.verification).toMatchObject({
+      ready: false,
+      summary: "The factory is not ready: the foreman needs attention",
+      foreman: {
+        ready: false,
+        targets: [{ key: "builder-1", reach: "unreadable", reason: "Paseo could not be reached" }],
+        nextActions: [{ keys: ["builder-1"], action: expect.stringContaining("tcp:6767") }],
+      },
+    });
+    // Once for the stopped workers, once more for the target it did not read.
+    expect(fleet.machines.reads).toBe(2);
+    expect(lockStore.operationWrites.at(-1)).toMatchObject({
+      status: "partial",
+      stages: expect.arrayContaining([{ name: "verification", status: "pending" }]),
+    });
+  });
+
+  test("without a foreman placed, nothing of it is checked", async () => {
+    const fleet = foremanFleet();
+    const { deps, request } = pipeline(
+      declaring("builder-1"),
+      {
+        controlPlane: fakeControlPlane("healthy", agentsIn()).controlPlane,
+        workflowQueue: fakeQueue({ changed: true }).queue,
+      },
+      fleet,
+    );
+    const result = await applyFactory(deps, request);
+    if (result.kind !== "applied") throw new Error(`expected applied, got ${result.kind}`);
+    expect(result.verification?.foreman).toBeUndefined();
+    expect(fleet.transport.calls.some(({ command }) => command.includes("foreman"))).toBe(false);
   });
 });

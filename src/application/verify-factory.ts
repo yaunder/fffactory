@@ -18,18 +18,35 @@
  * A reconciled worker whose execution backend did not register every placed checkout present
  * (`registrationGap`, `docs/specs/dispatch.md` §Repository registration) is not ready either,
  * its dispatch verdict left as it is: its details name each unregistered checkout, then a rerun.
+ *
+ * With a foreman placed, the stage also verifies what the foreman reads (`verifyForeman`,
+ * `docs/specs/plan-apply.md` §Verifying the foreman): the one part that reaches a worker, running
+ * `host foreman inspect` on the foreman's host and, only once a target was not read, asking EC2
+ * which machines run. The factory is not ready while the foreman is not.
  */
 import type { ControlPlaneOutcome } from "./apply-control-plane";
-import { type DispatchOutcome, registrationGap } from "./apply-dispatch";
+import { type DispatchOutcome, REGISTRATION_NEXT_ACTION, registrationGap } from "./apply-dispatch";
 import type { RepositoryOutcome } from "./apply-repositories";
+import {
+  type ForemanObservation,
+  type ForemanVerification,
+  foremanVerdict,
+  targetPresence,
+} from "../domain/foreman";
 import type { HostKey } from "../domain/instance";
 import type { WorkerOutcome } from "../domain/rollout";
+import { locateWorker, type MachineInventory, thenRerunApply } from "../domain/status";
+import type { PeerView } from "../domain/tailnet";
+import type { HostTransport } from "./host-transport";
+import { inspectForeman } from "./inspect-foreman";
 
 export interface VerifyFactoryRequest {
   readonly workers: readonly WorkerOutcome[];
   readonly repositories: readonly RepositoryOutcome[];
   readonly controlPlane: readonly ControlPlaneOutcome[];
   readonly dispatch: readonly DispatchOutcome[];
+  /** The foreman's verdict, when factory.json places one; without one nothing of it is checked. */
+  readonly foreman?: ForemanVerification;
 }
 
 /**
@@ -67,6 +84,8 @@ export interface FactoryVerification {
   readonly ready: boolean;
   readonly workers: readonly WorkerVerification[];
   readonly summary: string;
+  /** The foreman's verdict; absent when no foreman is placed. */
+  readonly foreman?: ForemanVerification;
 }
 
 function releaseVerdict(outcome: WorkerOutcome): ReleaseVerdict {
@@ -183,7 +202,8 @@ function verifyWorker(
 
 /**
  * The end-to-end verdict: every declared worker joined across the stages, and the factory total,
- * ready once every worker but the stopped ones is, and so when it declares none.
+ * ready once every worker but the stopped ones is, and so when it declares none, and the foreman,
+ * when one is placed.
  */
 export function verifyFactory(request: VerifyFactoryRequest): FactoryVerification {
   const repositories = byKey(request.repositories);
@@ -197,20 +217,119 @@ export function verifyFactory(request: VerifyFactoryRequest): FactoryVerificatio
       dispatch.get(outcome.key),
     ),
   );
-  const stopped = workers.filter((worker) => worker.release === "stopped").length;
-  const notReady = workers.filter((worker) => !worker.ready).length - stopped;
-  const ready = notReady === 0;
-  const verified =
-    workers.length === 0
-      ? "it declares no workers"
-      : stopped === 0
-        ? "every worker is verified end to end"
-        : `every worker but the ${stopped} stopped is verified end to end`;
+  const { foreman } = request;
+  const ready = workers.every(isReady) && (foreman?.ready ?? true);
   return {
     ready,
     workers,
-    summary: ready
-      ? `The factory is ready: ${verified}`
-      : `The factory is not ready: ${notReady} of ${workers.length} workers need attention`,
+    summary: factorySummary(workers, foreman),
+    ...(foreman === undefined ? {} : { foreman }),
   };
+}
+
+/** A worker that is ready, or stopped, which does not keep the factory from being ready. */
+const isReady = (worker: WorkerVerification): boolean =>
+  worker.ready || worker.release === "stopped";
+
+/**
+ * The factory's verdict in words: what is verified, or what needs attention, the foreman among
+ * them unless its host's skip kept it from being inspected, which that worker's verdict says.
+ */
+function factorySummary(
+  workers: readonly WorkerVerification[],
+  foreman: ForemanVerification | undefined,
+): string {
+  const notReady = workers.filter((worker) => !isReady(worker)).length;
+  if (notReady === 0 && foreman?.ready !== false)
+    return `The factory is ready: ${verifiedWords(workers)}`;
+  const skippedHost =
+    foreman?.state === "not_inspected" &&
+    workers.find(({ key }) => key === foreman.key)?.release === "skipped";
+  const attention = [
+    ...(notReady === 0 ? [] : [`${notReady} of ${workers.length} workers`]),
+    ...(foreman?.ready === false && !skippedHost ? ["the foreman"] : []),
+  ];
+  return `The factory is not ready: ${attention.join(" and ")} ${notReady === 0 ? "needs" : "need"} attention`;
+}
+
+/** What a ready factory's verification covered. */
+function verifiedWords(workers: readonly WorkerVerification[]): string {
+  const stopped = workers.filter((worker) => worker.release === "stopped").length;
+  if (workers.length === 0) return "it declares no workers";
+  return stopped === 0
+    ? "every worker is verified end to end"
+    : `every worker but the ${stopped} stopped is verified end to end`;
+}
+
+export interface ForemanVerifyDependencies {
+  readonly transport: HostTransport;
+  /** The port the foreman reads each target's execution backend on (`ControlPlane.tailnetPort`). */
+  readonly backendPort: string;
+  /** EC2's inventory of the factory's machines: asked only once a target was not read. */
+  readonly machines: () => Promise<MachineInventory>;
+}
+
+export interface ForemanVerifyRequest {
+  /** The host factory.json places the foreman on (`foreman.host`). */
+  readonly foreman: HostKey;
+  /** Every declared worker's outcome from the workers stage: the foreman's targets. */
+  readonly workers: readonly WorkerOutcome[];
+  /** The operator's tailnet view, as the stages before read it. */
+  readonly view: PeerView;
+  readonly tag: string;
+}
+
+/** A foreman not inspected for want of an answer: rerunning apply inspects it again. */
+const RERUN_APPLY = REGISTRATION_NEXT_ACTION;
+
+/** What apply observes of the foreman, by its host's outcome and the tailnet, then its inspection. */
+async function observeForeman(
+  transport: HostTransport,
+  host: WorkerOutcome,
+  request: ForemanVerifyRequest,
+): Promise<ForemanObservation> {
+  if (host.kind === "stopped") return { kind: "stopped" };
+  // A failed rollout ends before verification, so a host that was not installed was skipped.
+  if (host.kind !== "installed") return { kind: "skipped" };
+  const location = locateWorker(request.view, host, request.tag, thenRerunApply);
+  if (location.kind !== "found")
+    return {
+      kind: "not_read",
+      reason: location.verdict.summary,
+      nextAction: location.verdict.nextAction ?? RERUN_APPLY,
+    };
+  const read = await inspectForeman(transport, location.worker);
+  if (read.kind === "not_read")
+    return { kind: "not_read", reason: read.reason, nextAction: RERUN_APPLY };
+  return read;
+}
+
+/**
+ * The foreman's verdict (`docs/specs/plan-apply.md` §Verifying the foreman): `host foreman
+ * inspect` run on its host over SSH, unless that host is stopped or was skipped; then, once a
+ * target was not read, EC2's inventory read once, so that only a target the tailnet reports
+ * online and EC2 running fails it, or, when that inventory cannot be read, by the tailnet alone.
+ */
+export async function verifyForeman(
+  deps: ForemanVerifyDependencies,
+  request: ForemanVerifyRequest,
+): Promise<ForemanVerification> {
+  const host = request.workers.find(({ key }) => key === request.foreman);
+  // Validation places the foreman on a declared host, and the workers stage reports every one.
+  if (host === undefined)
+    throw new Error(`the foreman's host ${request.foreman} is not one of the declared workers`);
+  const declared = request.workers.map(({ key, hostname }) => ({ key, hostname }));
+  const observation = await observeForeman(deps.transport, host, request);
+  const notRead =
+    observation.kind === "inspected" &&
+    (observation.inspection.targets ?? []).some(({ state }) => state === "unknown");
+  const inventory = notRead ? await deps.machines() : undefined;
+  const hostnames = new Map(declared.map(({ key, hostname }) => [key, hostname]));
+  const foreman = { key: host.key, hostname: host.hostname };
+  return foremanVerdict({ foreman, declared, port: deps.backendPort }, observation, (key) => {
+    const hostname = hostnames.get(key);
+    return hostname === undefined
+      ? { running: false, online: false }
+      : targetPresence(inventory, request.view, { key, hostname }, request.tag);
+  });
 }

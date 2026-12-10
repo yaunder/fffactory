@@ -148,8 +148,42 @@ const STATE_OF: Readonly<Record<string, AgentState | "running">> = {
   error: "failed",
   closed: "stopped",
 };
+
+/** Whether an agent Paseo reports `status` is `working` or `needs_input` by its pending permissions. */
+export const pendingDecides = (status: string): boolean =>
+  Object.hasOwn(STATE_OF, status) && STATE_OF[status] === "running";
+
+/**
+ * fffactory's state for an agent Paseo reports `status`, `pending` permissions waiting on it:
+ * the one translation of Paseo's statuses, which this adapter and the remote one
+ * (`paseo-remote.ts`) share; none for a status fffactory does not know. Pending permissions
+ * decide only a running agent's state.
+ */
+export function paseoAgentState(status: string, pending: number): AgentState | undefined {
+  if (!Object.hasOwn(STATE_OF, status)) return undefined;
+  const state = STATE_OF[status] as AgentState | "running";
+  if (state !== "running") return state;
+  return pending > 0 ? "needs_input" : "working";
+}
 /** Every agent, background workspaces' too; `--label` keeps the ones dispatch launched. */
 const LIST = ["ls", "--global", "--background"] as const;
+/**
+ * The labels' names, the one source for both adapters: this one launches and lists runs with them,
+ * and the remote adapter (`paseo-remote.ts`) reads them from an agent's labels. `factory-dispatch`
+ * is `true` on every run dispatch launched.
+ */
+export const LAUNCH_LABEL = {
+  dispatched: "factory-dispatch",
+  repository: "factory-repository",
+  lane: "factory-lane",
+  dispatchedAt: "factory-dispatched-at",
+} as const;
+export const WORK_ITEM_LABEL: Readonly<Record<WorkKind, string>> = {
+  epic: "factory-epic",
+  issue: "factory-issue",
+};
+/** `--label` for `name` with `value`. */
+const label = (name: string, value: string | number) => ["--label", `${name}=${value}`] as const;
 /**
  * A launch identity as Paseo's labels: every run dispatch launches carries them, and `ls
  * --label` keeps only the agents carrying every label given. Runs are asked for by label, never
@@ -157,21 +191,18 @@ const LIST = ["ls", "--global", "--background"] as const;
  * its lane, which runs launched before lanes lack, so they still count as launched for it. Its
  * number is labelled by its kind, so an issue's run is never an epic's.
  */
-const DISPATCHED = ["--label", "factory-dispatch=true"] as const;
-const WORK_ITEM_LABEL: Readonly<Record<WorkKind, string>> = {
-  epic: "factory-epic",
-  issue: "factory-issue",
-};
+const DISPATCHED = label(LAUNCH_LABEL.dispatched, "true");
 const workLabels = (work: LaunchedWork) => [
   ...DISPATCHED,
-  "--label",
-  `factory-repository=${work.repository}`,
-  "--label",
-  `${WORK_ITEM_LABEL[work.kind]}=${work.workItem}`,
+  ...label(LAUNCH_LABEL.repository, work.repository),
+  ...label(WORK_ITEM_LABEL[work.kind], work.workItem),
 ];
-const laneLabels = (lane: Lane) => [...DISPATCHED, "--label", `factory-lane=${lane}`];
+const laneLabels = (lane: Lane) => [...DISPATCHED, ...label(LAUNCH_LABEL.lane, lane)];
 /** The scheduled agent's own identity, which would make a launch its child, in its workspace. */
 const AGENT_IDENTITY = new Set(["PASEO_AGENT_ID", "PASEO_WORKSPACE_ID"]);
+
+/** Why runs are unknown when Paseo reports a status `paseoAgentState` does not translate. */
+export const UNKNOWN_STATUS = "Paseo reported an agent status fffactory does not know";
 
 type Unread = Extract<WorkerRuns, { kind: "unknown" }>;
 const unread = (reason: string): Unread => ({ kind: "unknown", reason });
@@ -214,15 +245,14 @@ function listed(outcome: ProcessOutcome): readonly Row[] | Unread {
 
 /** A listed agent's state; a running one's from its pending permissions (`agent inspect`). */
 async function stateOf(paseo: PaseoCommand, agent: Row): Promise<AgentState | Unread> {
-  const state = STATE_OF[agent.status] as AgentState | "running";
-  if (state !== "running") return state;
+  if (!pendingDecides(agent.status)) return paseoAgentState(agent.status, 0) as AgentState;
   const outcome = await paseo(["agent", "inspect", agent.id, "--json"]);
   if (outcome.kind !== "exited" || outcome.exitCode !== 0)
     return unread("a Paseo agent could not be inspected");
   const inspection = fields(json(outcome.stdout));
   const pending = inspection?.Id === agent.id ? inspection.PendingPermissions : undefined;
   if (!Array.isArray(pending)) return unread("a Paseo agent's inspection was invalid");
-  return pending.length > 0 ? "needs_input" : "working";
+  return paseoAgentState(agent.status, pending.length) as AgentState;
 }
 
 /** The listed agents as runs, each marked by `mark`; inspected only once every status is known. */
@@ -231,8 +261,8 @@ async function translated(
   rows: readonly Row[],
   mark: (row: Row) => Pick<Run, "dispatched" | "work" | "lane">,
 ): Promise<WorkerRuns> {
-  if (rows.some((agent) => !Object.hasOwn(STATE_OF, agent.status)))
-    return unread("Paseo reported an agent status fffactory does not know");
+  if (rows.some((agent) => paseoAgentState(agent.status, 0) === undefined))
+    return unread(UNKNOWN_STATUS);
   const runs: Run[] = [];
   for (const agent of rows) {
     const state = await stateOf(paseo, agent);
@@ -284,8 +314,8 @@ function launchArguments(request: RunRequest): readonly string[] {
     ...["--mode", agent.mode, "--new-workspace", "worktree", "--worktree-mode", "branch-off"],
     ...["--new-branch", request.branch, "--base", request.base, "--cwd", request.checkout],
     ...workLabels(launch),
-    ...["--label", `factory-lane=${laneOf(launch)}`],
-    ...["--label", `factory-dispatched-at=${launch.attempt}`],
+    ...label(LAUNCH_LABEL.lane, laneOf(launch)),
+    ...label(LAUNCH_LABEL.dispatchedAt, launch.attempt),
     request.invocation,
   ];
 }

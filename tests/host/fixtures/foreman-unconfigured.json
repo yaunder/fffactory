@@ -1,0 +1,10 @@
+{
+  "protocol_version": 1,
+  "hostname": "fff-aaaa1111-builder-1",
+  "service": "inactive",
+  "configuration": {
+    "state": "unreadable",
+    "reason": "/etc/fffactory/foreman.json is missing"
+  },
+  "targets": null
+}

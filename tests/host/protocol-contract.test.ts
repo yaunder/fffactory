@@ -1,13 +1,14 @@
 /**
  * The host protocol's contract: one set of fixtures, produced by the worker side and read by
  * the CLI side (but `work-before-archive.json` and `dispatch-before-registration.json`, older
- * workers', read only), and two, `dispatch-not-requested.json` and `projection-log-archive.json`,
- * produced by the CLI side and read by the worker side. A change that breaks either side against the fixtures breaks the protocol.
+ * workers', read only), and three, `dispatch-not-requested.json`, `projection-log-archive.json` and
+ * `projection-foreman.json`, produced by the CLI side and read by the worker side. A change that breaks either side against the fixtures breaks the protocol.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inspectForeman } from "../../src/application/inspect-foreman";
 import { inspectWork } from "../../src/application/inspect-work";
 import { inspectWorker } from "../../src/application/inspect-worker";
 import {
@@ -24,6 +25,19 @@ import {
   parseDispatchProjection,
 } from "../../src/domain/dispatch-projection";
 import {
+  type ConfiguredTarget,
+  FOREMAN_CONFIGURATION,
+  FOREMAN_INSPECT_COMMAND,
+  type ForemanConfiguration,
+  foremanConfigurationText,
+  foremanInspectionJson,
+  parseForemanInspection,
+} from "../../src/domain/foreman";
+import type { WorkerRuns } from "../../src/domain/run";
+import { workerForemanInspector } from "../../src/host/foreman-inspect";
+import { systemClock } from "../../src/host/foreman-read";
+import {
+  controlPlaneProjection,
   hostProjectionJson,
   parseHostProjection,
   projectHosts,
@@ -42,6 +56,7 @@ import type {
   HostKey,
   Release,
   Repository,
+  SecretReference,
 } from "../../src/domain/instance";
 import { enrollmentReport, parseVerification, verificationJson } from "../../src/domain/readiness";
 import {
@@ -76,6 +91,7 @@ import {
   installedTools,
   SCENARIOS,
   system,
+  systemctl,
   unpackedWorker,
   WORKER_HOSTNAME,
 } from "./worker-scenarios";
@@ -697,5 +713,164 @@ describe("the host projection with the log archive, both sides (host protocol §
       sha256: sha256Text(text),
       control_plane_sha256: HOST_CONFIGURATION_SHA256,
     });
+  });
+});
+
+describe("the foreman's host's projection with its targets, both sides (host protocol §The host projection)", () => {
+  // The CLI projects this for builder-1, the foreman's host, of fff-aaaa1111 on 0.3.0, which
+  // also declares builder-2; `host apply` keeps it, and `host inspect` reports it.
+  const password = (key: string) =>
+    `arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-${key}-AbCdEf` as SecretReference;
+  const placed: FactoryInstance = {
+    schema_version: 2,
+    factory_id: "fff-aaaa1111" as FactoryId,
+    hosts: [
+      {
+        key: "builder-1" as HostKey,
+        lanes: { epic: 1, issue: 1 },
+        paseo_password_secret: password("builder-1"),
+      },
+      {
+        key: "builder-2" as HostKey,
+        lanes: { epic: 2, issue: 0 },
+        paseo_password_secret: password("builder-2"),
+      },
+    ],
+    foreman: {
+      host: "builder-1" as HostKey,
+      // Declared out of factory.json's order: the projection carries them in it.
+      dispatch: {
+        cwd: "/home/factory",
+        enabled: true,
+        cron: "*/15 * * * *",
+        timezone: "UTC",
+        provider: "claude",
+        model: "claude-sonnet-5",
+        mode: "default",
+      },
+    },
+  };
+
+  test("the CLI produces projection-foreman.json byte for byte", async () => {
+    const [projection, other] = projectHosts(
+      placed,
+      "fff-aaaa1111" as FactoryId,
+      "0.3.0" as Release,
+    );
+    expect(projection && hostProjectionJson(projection)).toBe(
+      await fixture("projection-foreman.json"),
+    );
+    expect(other !== undefined && "foreman" in other).toBe(false);
+  });
+
+  test("the worker reads it back without loss, and reports its control-plane part apart", async () => {
+    const text = await fixture("projection-foreman.json");
+    const parsed = parseHostProjection(text);
+    if (!parsed.ok) throw new Error(`rejected: ${parsed.kind}`);
+    expect(hostProjectionJson(parsed.document)).toBe(text);
+    expect(parsed.document.foreman?.targets.map(({ key }) => key)).toEqual([
+      "builder-1" as HostKey,
+      "builder-2" as HostKey,
+    ]);
+    expect(Object.keys(parsed.document.foreman?.dispatch ?? {})).toEqual([
+      "enabled",
+      "cron",
+      "timezone",
+      "provider",
+      "model",
+      "mode",
+      "cwd",
+    ]);
+    await mkdir(join(root, "var/lib/fffactory"), { recursive: true });
+    await writeFile(join(root, WORKER_PATHS.configuration), text);
+    const { configuration } = await workerInspector(system(root)).inspect();
+    expect(configuration).toEqual({
+      state: "present",
+      sha256: sha256Text(text),
+      control_plane_sha256: sha256Text(hostProjectionJson(controlPlaneProjection(parsed.document))),
+    });
+  });
+});
+
+describe("host foreman inspect, both sides (host protocol §foreman inspect)", () => {
+  const FACTORY_ID = "fff-aaaa1111" as FactoryId;
+  const target = (key: string): ConfiguredTarget => ({
+    key: key as HostKey,
+    hostname: `${FACTORY_ID}-${key}`,
+    paseo_password_secret:
+      `arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-${key}-AbCdEf` as SecretReference,
+    lanes: { epic: 1, issue: 1 },
+  });
+  const configuration: ForemanConfiguration = {
+    protocol_version: HOST_PROTOCOL_VERSION,
+    factory_id: FACTORY_ID,
+    host_key: "builder-1" as HostKey,
+    dispatch: { enabled: true },
+    targets: [target("builder-1"), target("builder-2")],
+  };
+  /** builder-1 read, builder-2's Paseo unreachable. */
+  const seams = {
+    targetOf: (configured: ConfiguredTarget) => ({
+      runs: async (): Promise<WorkerRuns> =>
+        configured.key === "builder-1"
+          ? { kind: "listed", runs: [] }
+          : { kind: "unknown", reason: "Paseo could not be reached" },
+    }),
+    clock: systemClock,
+    budgetMs: 1_000,
+  };
+
+  async function configured(text: string | undefined) {
+    if (text === undefined) return;
+    const path = join(root, FOREMAN_CONFIGURATION);
+    await mkdir(join(root, "etc", "fffactory"), { recursive: true });
+    await writeFile(path, text);
+  }
+
+  test.each([
+    [
+      "foreman-inspection.json",
+      "its targets read",
+      foremanConfigurationText(configuration),
+      "active",
+    ],
+    ["foreman-unconfigured.json", "its configuration missing", undefined, "inactive"],
+  ])("the worker produces %s byte for byte, %s", async (name, _case, text, state) => {
+    await configured(text);
+    const inspection = await workerForemanInspector(
+      system(root, { run: systemctl(state) }),
+      seams,
+    ).inspectForeman();
+    expect(`${foremanInspectionJson(inspection)}\n`).toBe(await fixture(name));
+  });
+
+  test.each(["foreman-inspection.json", "foreman-unconfigured.json"])(
+    "the CLI reads %s back without loss, over the transport, from the host it asked",
+    async (name) => {
+      const text = await fixture(name);
+      const parsed = parseForemanInspection(text);
+      if (!parsed.ok) throw new Error(`rejected: ${JSON.stringify(parsed)}`);
+      expect(`${foremanInspectionJson(parsed.document)}\n`).toBe(text);
+      const resolution = resolveWorker([peer(WORKER_HOSTNAME)], WORKER_HOSTNAME, TAG);
+      if (resolution.kind !== "found") throw new Error("not found");
+      const transport = fakeTransport({
+        [WORKER_HOSTNAME]: { kind: "completed", exitCode: 0, stdout: text },
+      });
+      expect(await inspectForeman(transport.transport, resolution.worker)).toEqual({
+        kind: "inspected",
+        inspection: parsed.document,
+      });
+      expect(transport.calls.map(({ command }) => command)).toEqual([[...FOREMAN_INSPECT_COMMAND]]);
+    },
+  );
+
+  test("an addition within the major version is ignored; another major is rejected", async () => {
+    const document = JSON.parse(await fixture("foreman-inspection.json"));
+    expect(parseForemanInspection(JSON.stringify({ ...document, later: [1] })).ok).toBe(true);
+    expect(
+      parseForemanInspection(
+        JSON.stringify({ ...document, protocol_version: HOST_PROTOCOL_VERSION + 1 }),
+      ),
+    ).toEqual({ ok: false, kind: "unsupported_version", version: HOST_PROTOCOL_VERSION + 1 });
   });
 });

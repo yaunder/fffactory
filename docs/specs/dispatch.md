@@ -634,8 +634,11 @@ Moved to [execution backend §The `ExecutionBackend` contract](execution-backend
 ## End-to-end verification
 
 Apply's last stage joins every declared worker's outcome across the stages into
-one composite verdict per worker and for the factory (`verify-factory.ts`). It is
-pure: it reads the outcomes the stages produced and reaches no worker itself. A
+one composite verdict per worker and for the factory (`verify-factory.ts`). That
+join is pure: it reads the outcomes the stages produced and reaches no worker
+itself. With a foreman placed, the stage also inspects what the foreman reads,
+on the foreman's host, and the factory is not ready while the foreman is not
+([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)). A
 worker is ready when its release is healthy, its repositories synchronized, its
 control plane fully applied (not deferred or failed) and its requested dispatch
 was observed active after schedule reconciliation; the factory is ready when every worker is. A pending dispatch, a

@@ -24,14 +24,16 @@ Paseo settings (`listen-address` and `password`: every host of a plannable
 factory.json declares its Paseo password reference,
 [§The daemon password](#the-daemon-password)). The digest planned against is that of the control-plane
 part of the projection the workers stage sends: all of it but its
-`credentials` and `log_archive` ([host protocol §The host projection](host-protocol.md#the-host-projection)).
+`credentials`, `log_archive` and `foreman` ([host protocol §The host projection](host-protocol.md#the-host-projection)).
 It is compared with the worker's `configuration.control_plane_sha256`, or, on a
 worker that reports none (one from before credential references, or one whose
-file carries neither credentials nor the log archive), the whole file's
+file carries none of credentials, the log archive or the foreman's targets), the whole file's
 `sha256`. So a successful apply leaves no mismatch to plan again, and adding,
 changing or removing a credential reference plans no Paseo change, on an
 upgraded worker or on one still on an earlier release; nor does turning the
-[log archive](instance-configuration.md#log-archive) on or off. An up-to-date worker is shown as `Paseo is unchanged`. Tested in
+[log archive](instance-configuration.md#log-archive) on or off, nor adding or
+removing a host, which changes the foreman's targets
+([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)). An up-to-date worker is shown as `Paseo is unchanged`. Tested in
 `tests/application/plan-control-plane.test.ts` and, across a real apply, the
 credential and log archive cases of `tests/application/apply-factory-pipeline.test.ts`
 ([#68](https://github.com/yaunder/fffactory/issues/68)).
@@ -147,8 +149,10 @@ Paseo adapter (`paseoRuns`, `src/host/paseo-backend.ts`), the execution
 backend's `runs` ([execution backend §The `ExecutionBackend` contract](execution-backend.md#the-executionbackend-contract)),
 which `host control-plane activity`, `host agents`
 ([host protocol §agents](host-protocol.md#agents)) and the dispatcher's capacity
-and duplicate checks ask, knows Paseo's statuses;
-no dispatcher code reads one ([dispatch §Capacity](dispatch.md#capacity)). It lists every agent
+and duplicate checks ask, and the remote one the foreman reads another host
+with ([execution backend §Reading a remote target](execution-backend.md#reading-a-remote-target)),
+know Paseo's statuses, both through the one mapping below (`paseoAgentState`);
+no dispatcher code reads one ([dispatch §Capacity](dispatch.md#capacity)). The worker's adapter lists every agent
 with `paseo ls --global --background --json`, then those dispatch launched
 with the same list and `--label factory-dispatch=true`, and translates each
 agent's status:
@@ -550,7 +554,7 @@ Code's version.
 | Deferral and reconciliation | application | `src/application/apply-control-plane.ts`, `apply-factory.ts` |
 | Worker endpoint: privilege, the projection, the password read by reference; the rest asked of the execution backend | host | `src/host/control-plane.ts`, `src/host/secret-value.ts` |
 | The Paseo backend's maintenance and agents: setup with the bcrypt hash, reload, restart, the run adapter (`paseoRuns`) | host | `src/host/paseo-backend.ts` ([execution backend](execution-backend.md#layer-mapping)) |
-| The Paseo backend's operator-side adapter: the health probe on its port, the activator's actions over SSH | infrastructure | `src/infrastructure/paseo-control-plane.ts` |
+| The Paseo backend's operator-side adapter: the health probe on its port, the activator's actions over SSH, and the port itself (`tailnetPort`), which the foreman's tailnet grant names | infrastructure | `src/infrastructure/paseo-control-plane.ts` |
 | Setup, config merge, auth, unit and pin | release assets | `assets/steps/control-plane/` |
 | The pin against the hash | check | `tests/paseo/hash-only-daemon.sh` (`just paseo-check`) |
 

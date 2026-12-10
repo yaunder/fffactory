@@ -104,8 +104,11 @@ run from source reads `FFFACTORY_TAILSCALE_API`, and only a loopback `http://` o
 records every call, so a test can assert EC2 was never asked to change anything
 (`mutations`), and terminate against its `fakeTailnetAdmin`, a tailnet of `tailnetDevice`s
 recording every call and the secret each `open` got, and `fake-secrets.ts`'s
-`fakeSecretStore` reading the admin client by its ARN. Terminate's work inspection answers
-through the same scripted transport: `statusAnswers` answers it, by default with no work, or
+`fakeSecretStore` reading the admin client by its ARN. Status's `host foreman inspect` answers
+through `fakeTransport`: `statusAnswers` answers it as a shell that cannot find it unless a test
+gives `foremanInspectionAnswer`'s document, each target readable or unknown with its reason.
+Terminate's work inspection answers through the same scripted transport: `statusAnswers` answers
+it, by default with no work, or
 with `workAnswer`'s document (without the log archive's backlog, as an older worker answers,
 unless a test gives one) or any outcome a test gives. `worker inspect` runs terminate's
 inspection over the same fakes, and a test asserts it took no lock and asked EC2 and the admin
@@ -147,7 +150,10 @@ text's SHA-256 as its configuration (and, as `host inspect` does for one carryin
 references, its control-plane part's SHA-256 apart), so a plan or `status` after an apply sees exactly
 the drift, or the clean rerun, a real worker would. `status`'s unit tests
 (`application/status.test.ts`) do not: they still digest with `FAKE_SHA256`, which gives
-every text the same constant, so they cannot see a projection that drifted. `declaring`
+every text the same constant, so they cannot see a projection that drifted. An
+`installableWorker` answers `host foreman inspect` from its last projection too
+(`foremanAnswer`): every target its foreman is told of readable but those
+`unreadableTargets` names, or, without the foreman, its configuration missing. `declaring`
 gives every host lanes, one slot each, and its own Paseo password reference, as completeness
 requires (`paseoPasswordArn`, builder-1's `PASEO_PASSWORD_ARN`), unless given another;
 `withoutLanes` takes a host's lanes away (a schema-1 host, or an incomplete one),
@@ -183,7 +189,9 @@ tests them in a clean container with AWS sealed off the same way, and
 private `PATH` of stand-ins (`uname`, `gh`, `sysctl`, `sudo`, a logging `curl`), links to
 the few real tools it needs, and its own `HOME` and `TMPDIR`; it never reaches GitHub or uses
 the host's `gh`, and asserts the token appears in no output or `curl` argument. `scripts/`
-runs release scripts in a stand-in repository.
+runs release scripts in a stand-in repository, and checks that every compilation of the CLI
+leaves out `scripts/unbundled.ts`'s `UNBUNDLED` (`scripts/unbundled.test.ts`), the bootstrap
+fixtures' included, which only CI's container job runs.
 
 No test downloads or runs real Terraform:
 the installer runs against `support/fake-hashicorp-releases.ts`, a local stand-in for

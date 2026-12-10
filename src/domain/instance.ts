@@ -228,8 +228,8 @@ const HOST_FIELDS: Readonly<Record<string, Rule>> = {
   interactive_logins: arrayOf(text(isAccountId, `must be one of ${ACCOUNT_IDS.join(", ")}`)),
 };
 
-/** The dispatch settings' rule: `foreman.dispatch`'s, and schema version 1's `hosts[].dispatch`. */
-export const dispatchRule = object({
+/** The dispatch settings' fields and their rules, in factory.json's order. */
+const DISPATCH_FIELD_RULES: Readonly<Record<keyof DispatchSettings, Rule>> = {
   enabled: boolean,
   cron: nonEmptyText,
   timezone: nonEmptyText,
@@ -244,7 +244,36 @@ export const dispatchRule = object({
       !value.includes("\n"),
     "must be an absolute path",
   ),
-});
+};
+
+/** The dispatch settings' fields, in factory.json's order: the rule's own. */
+const DISPATCH_FIELDS = Object.keys(DISPATCH_FIELD_RULES);
+
+/** The dispatch settings' rule: `foreman.dispatch`'s, and schema version 1's `hosts[].dispatch`. */
+export const dispatchRule = object(DISPATCH_FIELD_RULES);
+
+/** `settings` with only the fields factory.json's rule declares, in their order: the canonical form. */
+export function canonicalDispatchSettings(settings: DispatchSettings): DispatchSettings {
+  const fields = settings as Readonly<Record<string, unknown>>;
+  return Object.fromEntries(
+    DISPATCH_FIELDS.filter((field) => Object.hasOwn(fields, field)).map((field) => [
+      field,
+      fields[field],
+    ]),
+  ) as DispatchSettings;
+}
+
+/**
+ * `value` read as the foreman's dispatch settings by factory.json's own rule (`dispatchRule`),
+ * canonical (`canonicalDispatchSettings`); undefined unless it passes, for the documents that
+ * carry them on (the foreman's configuration). Nothing is defaulted.
+ */
+export function readDispatchSettings(value: unknown): DispatchSettings | undefined {
+  const issues: Issue[] = [];
+  dispatchRule(value, ROOT, issues);
+  if (issues.length > 0) return undefined;
+  return canonicalDispatchSettings(value as DispatchSettings);
+}
 
 const foremanRule = object({ host: pattern(HOST_KEY, HOST_KEY_MESSAGE), dispatch: dispatchRule }, [
   "host",

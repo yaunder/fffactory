@@ -10,7 +10,8 @@ import { join, resolve } from "node:path";
 import { activityJson } from "../../src/domain/control-plane";
 import { hostInspectionJson } from "../../src/domain/host-protocol";
 import { dispatchInspectionJson } from "../../src/domain/dispatch-projection";
-import type { SecretReference } from "../../src/domain/instance";
+import { foremanInspectionJson } from "../../src/domain/foreman";
+import type { HostKey, SecretReference } from "../../src/domain/instance";
 import { repositoryInspectionJson } from "../../src/domain/repository-placement";
 import { isolatedAwsEnvironment } from "../support/aws-isolation";
 import { HOST_KEY, readyWorker } from "../support/fake-workers";
@@ -60,8 +61,8 @@ function tailscaleStatus(online: boolean, tags: readonly string[] = [TAG]): stri
 /**
  * A private directory of stand-ins: `tailscale` prints `peerView`; `ssh` records its
  * arguments, environment and the known_hosts file it was given, then prints `answer` (or the
- * repository, dispatch or activity answer, for those commands) and exits with `exit`, writing
- * `stderr` to standard error.
+ * repository, dispatch, activity or foreman answer, for those commands) and exits with `exit`,
+ * writing `stderr` to standard error.
  */
 async function standIns(
   name: string,
@@ -76,6 +77,7 @@ async function standIns(
       changed: false,
     }),
     activityAnswer = activityJson({ kind: "listed", agents: [] }),
+    foremanAnswer = "",
     exit = 0,
     stderr = "",
   }: {
@@ -84,6 +86,7 @@ async function standIns(
     repositoryAnswer?: string;
     dispatchAnswer?: string;
     activityAnswer?: string;
+    foremanAnswer?: string;
     exit?: number;
     stderr?: string;
   },
@@ -98,10 +101,11 @@ async function standIns(
   await writeFile(join(directory, "repository-answer"), repositoryAnswer);
   await writeFile(join(directory, "dispatch-answer"), dispatchAnswer);
   await writeFile(join(directory, "activity-answer"), activityAnswer);
+  await writeFile(join(directory, "foreman-answer"), foremanAnswer);
   const scripts = {
     tailscale: `cat '${directory}/peers.json'`,
     ssh: [
-      `case " $* " in *" host repositories --json ") suffix=-repositories; answer=repository-answer ;; *" dispatch inspect ") suffix=-dispatch; answer=dispatch-answer ;; *" control-plane activity ") suffix=-activity; answer=activity-answer ;; *) suffix=; answer=answer ;; esac`,
+      `case " $* " in *" host repositories --json ") suffix=-repositories; answer=repository-answer ;; *" dispatch inspect ") suffix=-dispatch; answer=dispatch-answer ;; *" control-plane activity ") suffix=-activity; answer=activity-answer ;; *" host foreman inspect --json ") suffix=-foreman; answer=foreman-answer ;; *) suffix=; answer=answer ;; esac`,
       `printf '%s\\n' "$@" > '${log}/args'\${suffix}`,
       `env > '${log}/env'`,
       'for arg in "$@"; do',
@@ -212,6 +216,8 @@ describe("fffactory status executable", () => {
   });
 
   test("a ready worker exits 0, reached as fffactory-admin with only the tailnet's host key", async () => {
+    const password =
+      "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/builder-1/paseo-password-AbCdEf" as SecretReference;
     const tools = await standIns("ready", {
       peerView: tailscaleStatus(true),
       answer: hostInspectionJson(
@@ -219,10 +225,22 @@ describe("fffactory status executable", () => {
           "example",
           "builder-1",
           "0.1.0",
-          "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/builder-1/paseo-password-AbCdEf" as SecretReference,
+          password,
           undefined,
           // The log archive `examples/factory.json` enables.
           { bucket: "example-logs-123456789012-us-east-1-an", region: "us-east-1" },
+          // The foreman `examples/factory.json` places on its one host, and its dispatch settings.
+          {
+            dispatch: JSON.parse(await readFile(EXAMPLE, "utf8")).foreman.dispatch,
+            targets: [
+              {
+                key: "builder-1" as HostKey,
+                hostname: "example-builder-1",
+                paseo_password_secret: password,
+                lanes: { epic: 1, issue: 1 },
+              },
+            ],
+          },
         ),
       ),
       repositoryAnswer: repositoryInspectionJson({
@@ -233,6 +251,13 @@ describe("fffactory status executable", () => {
       activityAnswer: activityJson({
         kind: "listed",
         agents: [{ id: "a7e3", state: "finished", dispatched: true }],
+      }),
+      foremanAnswer: foremanInspectionJson({
+        protocol_version: 1,
+        hostname: WORKER,
+        service: "active",
+        configuration: { state: "read" },
+        targets: [{ key: "builder-1" as HostKey, state: "readable" }],
       }),
     });
     const result = await status(tools);
@@ -298,6 +323,27 @@ describe("fffactory status executable", () => {
       "control-plane",
       "activity",
     ]);
+    const foremanArgs = (await readFile(join(tools.log, "args-foreman"), "utf8"))
+      .trimEnd()
+      .split("\n");
+    expect(foremanArgs.slice(-8)).toEqual([
+      "fffactory-admin",
+      "--",
+      "100.64.0.10",
+      "/opt/fffactory/current/bin/fffactory",
+      "host",
+      "foreman",
+      "inspect",
+      "--json",
+    ]);
+    expect(result.report.foreman).toEqual({
+      key: "builder-1",
+      hostname: WORKER,
+      state: "inspected",
+      service: "active",
+      reason: null,
+      targets: [{ key: "builder-1", state: "readable", reason: null }],
+    });
     expect(await readFile(join(tools.log, "known_hosts"), "utf8")).toBe(`${WORKER} ${HOST_KEY}\n`);
     const env = await readFile(join(tools.log, "env"), "utf8");
     expect(env).not.toContain("AWS_");

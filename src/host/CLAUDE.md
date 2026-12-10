@@ -89,8 +89,9 @@ Rules:
   comment and the hold take any work (`LaunchedWork`), an epic or a standalone issue. It never
   edits or deletes a comment.
 - The worker reaches its execution backend only through `ExecutionBackend` and its trigger only
-  through `DispatchTrigger`, each chosen in one place; `paseo-backend.ts` and `paseo-trigger.ts`
-  are the only code here naming Paseo's behavior (`tests/execution-backend-boundary.test.ts`;
+  through `DispatchTrigger`, each chosen in one place, and the foreman another host's only through
+  `DispatchTarget`; `paseo-backend.ts`, `paseo-remote.ts` and `paseo-trigger.ts` are the only code
+  here naming Paseo's behavior (`tests/execution-backend-boundary.test.ts`;
   #93's quarantined names aside). A second backend or trigger is another adapter, never a branch
   in an endpoint.
 - `execution-backend.ts` is the worker's one execution-backend interface, `ExecutionBackend`
@@ -114,12 +115,15 @@ Rules:
   root by `runuser` and `env -i` with `FACTORY_ENV`, otherwise the wrapper itself in the caller's
   environment its selection was given, or `FACTORY_ENV`; `RETIRED_DISPATCH_LOCK` names the Python
   dispatcher's lock in Paseo's home, which the dispatcher also takes until no worker runs a
-  release from before #142. `paseoRuns` is the one place Paseo's agent statuses are known: it
-  translates them into `domain/control-plane.ts`'s `AgentState`, inspects only `running` agents,
-  and answers `unknown` for anything it cannot read; no Paseo status, field or label reaches a
+  release from before #142. `paseoAgentState` is the one place Paseo's agent statuses are
+  known: it translates a status and its count of pending permissions into
+  `domain/control-plane.ts`'s `AgentState`, for this adapter and the remote one alike; `paseoRuns`
+  inspects only the agents whose state those decide (`pendingDecides`), and answers `unknown` for
+  anything it cannot read; no Paseo status, field or label reaches a
   result. A launch identity is Paseo labels (`factory-dispatch`, `factory-repository`, its
-  number by its kind, `factory-epic` or `factory-issue` (`WORK_ITEM_LABEL`), `factory-lane`,
-  `factory-dispatched-at`), never seen by a caller: a work's runs are the list labelled for it,
+  number by its kind, `factory-epic` or `factory-issue`, `factory-lane`, `factory-dispatched-at`),
+  named once (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`), never seen by a caller: a work's runs are the
+  list labelled for it,
   its lane left out so a run launched before lanes still counts, and never an epic's for an
   issue, whatever its number, and a lane's the list labelled `factory-lane=<lane>`, never a
   row's labels (Paseo's list prints them only from 0.20). `startRun` is `run --no-wait --json` in
@@ -130,6 +134,62 @@ Rules:
   at Paseo's cost) and invokes only the active release's setup program, the reference and the
   hash on its standard input; the password reaches only the hash function. Reload is `daemon
   reload`; restart is the fixed Paseo systemd action.
+- `dispatch-target.ts` is the foreman's port to one dispatch target over the tailnet,
+  `DispatchTarget` (`docs/specs/execution-backend.md` §Reading a remote target), a host-side seam
+  beside `ExecutionBackend`, not on it: `runs()`, the target's runs with what each `needs_input`
+  run waits on, or `unknown` with fffactory's reason, never an empty list. Phase 5 adds
+  `startRun`.
+- `paseo-remote.ts`, its Paseo adapter (`paseoRemote(target, options)`), is the only code naming
+  Paseo's client package: `@getpaseo/client`, pinned exactly to `PASEO_VERSION`
+  (`tests/host/paseo-remote.test.ts` fails otherwise) and imported at a read's start, so a command
+  that reads no target never loads it. It reaches the daemon on
+  `infrastructure/paseo-control-plane.ts`'s `PASEO_PORT`, never its own copy, so the port the
+  foreman reads is the one apply's grant names (`ControlPlane.tailnetPort`). Each read, within the budget it was made with, reads the
+  target's password by its reference through the reader it is given, holds it only in memory for
+  its one connection to `ws://<hostname>:6767/ws`, lists every agent's page, background ones
+  included, and closes; the client never reconnects and logs nothing. It translates statuses
+  only through `paseoAgentState` and reads a launch's labels by `paseo-backend.ts`'s names
+  (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`), never its own copy. Its reasons are fffactory's words,
+  never the client's message, which names the daemon's address, and never the password.
+- `foreman-read.ts` is the foreman's reads of the factory (`docs/specs/foreman.md` §Reading the
+  factory): `readForemanConfiguration` reads `/etc/fffactory/foreman.json` under the
+  `WorkerSystem`'s root, missing, unreadable or invalid an error in fffactory's words, never a
+  default; `readTargets` reads every target through `DispatchTarget` concurrently, each within its
+  own budget on the injected `Clock`, never waiting past it, a port that throws or rejects unknown
+  in its own words, never the error's; `foremanReads` answers the three reads, each reading every
+  target afresh, by `domain/foreman.ts`'s rules. It names no backend and takes the port for each
+  target as a parameter, so its tests give fakes.
+- `dispatch-target.ts` also holds `dispatchTarget(target, options)`, the one place a target's
+  adapter is chosen, hardwired to `paseoRemote` until a second adapter exists (its TODO); the
+  foreman's server reaches every target through it, never `paseo-remote.ts` directly.
+- `foreman-server.ts` is the foreman's MCP server (`docs/specs/foreman.md` §The MCP surface),
+  `host foreman serve`, run as `factory` by its service, never through the activator; it never
+  takes the install lock. `workerForeman` reads the configuration, then the tailnet IPv4 address
+  (`tailscaled.ts`'s `ipv4`, by `domain/foreman.ts`'s `tailnetListenAddress`), each missing an
+  error and nothing listening, then `startForemanServer` listens on that address and
+  `FOREMAN_PORT` alone, never every address or loopback. fastmcp is imported only once a server
+  starts and given a silent logger; cross-origin headers are off and the legacy SSE endpoint
+  disabled. Its tools are read-only, take no arguments and answer `foreman-read.ts`'s reads as
+  JSON text; add no tool that acts without replacing the authorization seam (its TODO).
+  `foremanSeams` is a host's wiring: tailscaled, `dispatchTarget`, `systemClock`, and each
+  target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`
+  (`secret-value.ts`), never `AWS_ENV`, whose home is root's; tests give their own seams. Given
+  `ADMIN_INSTANCE_ROLE_AWS_ENV`, the same seams read as `fffactory-admin`, for the inspection.
+- `foreman-inspect.ts` is `host foreman inspect` (`docs/specs/host-protocol.md` §foreman
+  inspect), run unprivileged over SSH as `fffactory-admin` by apply's verification and `fffactory
+  status`, never through the activator or as root: `workerForemanInspector` reports the service's state
+  (`inspect.ts`'s `service`) and every target through `foreman-read.ts`'s `readTargets`, each
+  `readable` or `unknown` with its reason, `targets` null when the configuration is not read. It
+  reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`).
+- `peer-identity.ts` is the foreman's authorization seam (`docs/specs/foreman.md`
+  §Authorization): `tailnetAuthorization` over the `PeerIdentities` port, asked for every
+  request, accepts a user's device and refuses a tagged node, an unresolved peer and a failing
+  source, in fffactory's words, never an error's. The server refuses a browser page (an `Origin`
+  header) before asking it. Replace it whole, never branch inside it (its TODO).
+- `tailscaled.ts` is the host's tailscaled as the foreman asks it: `tailscale whois --json` for a
+  peer (IPv4 addresses only, anything else unresolved without running anything) and `tailscale
+  ip -4` for the host's address, `/usr/bin/tailscale` through the injected runner with a fixed
+  environment and `TAILSCALED_TIMEOUT_MS`; its output never reaches a reason.
 - `dispatch-trigger.ts` is the worker's `DispatchTrigger` (`docs/specs/dispatch-trigger.md`), a
   worker-side seam beside `ExecutionBackend`, not an `application/` port: `reconcile(projection)`
   to the projection the endpoint persisted first, and `inspect()` against it, each answering a
@@ -144,8 +204,11 @@ Rules:
   projection's host and declared state; anything else is `unknown`. No other reconciler output
   reaches an inspection.
 - `secret-value.ts` reads a delivered secret by its ARN with `/usr/bin/aws` as root, for the
-  `credentials` step and the control-plane install: a `SecretMaterial`, or why not in
-  fffactory's words (the AWS error's name at most).
+  `credentials` step and the control-plane install (`AWS_ENV`), and as `factory` for the
+  foreman's targets (`INSTANCE_ROLE_AWS_ENV`: `factory`'s home, no AWS configuration or
+  credentials file, so only the instance role), or as `fffactory-admin` for its inspection
+  (`ADMIN_INSTANCE_ROLE_AWS_ENV`, that account's home): a `SecretMaterial`, or why not in fffactory's
+  words (the AWS error's name at most).
 - `failures.ts` is how a failure is said in fffactory's words, shared rather than copied: a
   system error's code at most (`systemCode`, `errorCode`, else `unexpected error`), and how a
   command ended (`ended`), never its output.
@@ -213,7 +276,7 @@ Rules:
   checks the key file while they name the helper (`namesKeyHelper`). Its log holds its own lines
   only, never a tool's output, and a failure names the account (or the log archive) and the AWS
   error name, exit status or deadline.
-- `collector-step.ts` implements the `collector` install step, last in `INSTALL_STEPS`
+- `collector-step.ts` implements the `collector` install step, after `credentials` in `INSTALL_STEPS`
   (`docs/specs/host-protocol.md` §The collector step), the only other code on the worker that
   reads `log_archive`: with it, `/etc/fffactory/collector.json` and the service and timer
   `domain/collector-installation.ts` defines, the service hiding the backend's private files,
@@ -226,6 +289,21 @@ Rules:
   the install's, so neither `verify.ts`, `WORKER_SERVICES` nor a dispatch gate names it. Its log
   holds systemctl's output and its own lines, never a configuration value. Change the unit's
   directives and the spec's unit text together.
+- `foreman-step.ts` implements the `foreman` install step, last in `INSTALL_STEPS`
+  (`docs/specs/host-protocol.md` §The foreman step), the only code on the host that reads the
+  projection's `foreman`: with it, `/etc/fffactory/foreman.json` (`foremanConfigurationOf`, only
+  as the foreman's own parser reads it back, else the step fails changing nothing) and the unit
+  `domain/foreman-installation.ts` defines, then `daemon-reload`, `enable` and `restart` on every
+  run, so a new release serves; it succeeds only once `curl` (`foremanHealthCommand`, retrying
+  within `FOREMAN_HEALTH_DEADLINE_MS` and the step's budget) gets `ok` from `/health` on the
+  tailnet address `tailscaled.ts` reports and the unit is active. Without it, the service
+  disabled and stopped while its unit is there, both files removed, nothing where neither is.
+  The server's health is the install's, unlike the collector's; it is still not `verify.ts`'s or
+  `WORKER_SERVICES`'. Its log holds systemctl's output and its own lines, never a configuration
+  value or the address. Change the unit's directives and the spec's unit text together.
+- `unit-step.ts` is what the `collector` and `foreman` steps share, never copied: `systemctl`
+  within the step's budget and each command's deadline, root's files written, removed and looked
+  at, and each failure a `Refused` in fffactory's words.
 - `collect.ts` is one collection run (`docs/specs/collector.md` §Run), run as `factory`, not
   through the activator: it takes `collect.lock` in its own state directory (`COLLECTOR_STATE`,
   the unit's `StateDirectory`, `domain/collector-installation.ts`) and ends `busy` when another

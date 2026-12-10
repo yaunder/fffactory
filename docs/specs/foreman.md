@@ -5,12 +5,22 @@ authority, placed on a host factory.json declares. Design:
 [factory foreman](../designs/factory-foreman.md), adopted in
 [decision 0003](../decisions/0003-factory-foreman.md).
 
-What ships so far is its placement: factory.json declares which host the
-foreman is on and the dispatch settings it runs there. A foreman co-located on
+What ships so far starts with its placement: factory.json declares which host
+the foreman is on and the dispatch settings it runs there. A foreman co-located on
 a worker is today's dispatcher, so the foreman's host dispatches for itself,
 exactly as a worker whose host requested dispatch did under schema version 1
-([dispatch](dispatch.md)). No worker, host protocol or bootstrap change comes
-with it.
+([dispatch](dispatch.md)). Its host is also told which hosts the factory has
+([§What the foreman is told](#what-the-foreman-is-told)), an addition to its
+host projection; no bootstrap change comes with either. On its host, the
+foreman can read every target's runs
+([§Reading the factory](#reading-the-factory)) and serve them to the operator
+as read-only MCP tools ([§The MCP surface](#the-mcp-surface)), to a user's
+device on the tailnet alone ([§Authorization](#authorization)). Apply
+installs its service on that host
+([host protocol §The foreman step](host-protocol.md#the-foreman-step)) and
+verifies that it reads every worker
+([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)),
+and `fffactory status` shows it ([status §Foreman](status.md#foreman)).
 
 ## Placement
 
@@ -58,9 +68,12 @@ projection carries none
 ([dispatch §Activation](dispatch.md#activation)). The plan's Dispatch row
 shows the foreman's host requested, with its schedule and its lanes, and each
 other host's schedule removed; a change of its lanes alone plans a dispatch
-reconcile, no Paseo change. The worker sees no difference but the lanes: the
-foreman's host gets the projection a host requesting dispatch got before, with
-its lanes added, and every other the one a host requesting none got. `status` judges each worker's observed dispatch
+reconcile, no Paseo change; it also changes the foreman's host's host
+projection, whose targets carry every host's lanes
+([§What the foreman is told](#what-the-foreman-is-told)). The worker's dispatch
+sees no difference but the lanes: the foreman's host gets the dispatch
+projection a host requesting dispatch got before, with its lanes added, and
+every other the one a host requesting none got. `status` judges each worker's observed dispatch
 against the same rule, so a schedule still active on a host that is not the
 foreman's does not match factory.json until apply removes it
 ([status §Readiness](status.md#readiness)).
@@ -89,6 +102,282 @@ statement of this rule: the foreman's dispatch settings for the foreman's host,
 none for every other. The plan (`plannedDispatch`), apply's dispatch stage and
 `status` read a host's dispatch settings only through it.
 
+## What the foreman is told
+
+The foreman's host's [host projection](host-protocol.md#the-host-projection)
+carries a `foreman` object: its `dispatch` settings, and `targets`, every host
+factory.json declares, in `hosts[]`'s order, the foreman's own host among
+them:
+
+```json
+"foreman": {
+  "dispatch": {
+    "enabled": true,
+    "cron": "*/15 * * * *",
+    "timezone": "UTC",
+    "provider": "claude",
+    "model": "claude-sonnet-5",
+    "mode": "default",
+    "cwd": "/home/factory"
+  },
+  "targets": [
+    {
+      "key": "builder-1",
+      "hostname": "fff-aaaa1111-builder-1",
+      "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
+      "lanes": { "epic": 1, "issue": 1 }
+    }
+  ]
+}
+```
+
+- `dispatch` is factory.json's `foreman.dispatch` as declared, its fields in
+  factory.json's order (`canonicalDispatchSettings`), `{}` when it declares
+  none, never defaulted: what the foreman's configuration carries
+  ([§Its configuration](#its-configuration)).
+- `key` is the host's key and `hostname` its tailnet name, `<factory ID>-<key>`.
+- `paseo_password_secret` is the ARN `hosts[].paseo_password_secret` holds,
+  never the password: the projection carries no secret value.
+- `lanes` are the host's `hosts[].lanes`, its slots per lane.
+- A field the host does not declare is left out, never defaulted; completeness
+  requires both on every host before anything is planned.
+
+Every other host's projection has no `foreman`, and none has it while
+factory.json places no foreman. Everything comes from `hosts[]` and
+`foreman.host`: no factory.json field is added for it.
+
+`foreman` is not part of the projection's control-plane part
+(`controlPlaneProjection`), so adding or removing a host, or changing the
+foreman's dispatch settings, plans no Paseo change.
+It changes only the foreman's host's projection, every other host's staying
+byte for byte the same: the plan's workers stage installs it as that host's
+configuration, and `status` reports the host's configuration not current until
+apply has delivered it. The host protocol keeps its version: `foreman` is an
+added optional field. On the host, `host apply`'s `foreman` step writes the
+foreman's configuration from it and installs the foreman's service
+([host protocol §The foreman step](host-protocol.md#the-foreman-step)); the
+foreman reads that configuration
+([§Reading the factory](#reading-the-factory)).
+
+`foremanTargetsOf(instance, factoryId)` in `src/domain/host-projection.ts` is
+the one statement of the target rule, and `projectHost` places its result,
+with the foreman's dispatch settings, on the foreman's host alone.
+
+## Reading the factory
+
+On its host, the foreman reads every target's runs through the dispatch-target
+port ([execution backend §Reading a remote target](execution-backend.md#reading-a-remote-target)),
+and answers three reads from them, which its MCP tools serve
+([§The MCP surface](#the-mcp-surface)).
+
+### Its configuration
+
+The foreman reads `/etc/fffactory/foreman.json` (`FOREMAN_CONFIGURATION`),
+under the worker's root (`WorkerSystem`): root's, readable by `factory`,
+holding no secret value.
+
+```json
+{
+  "protocol_version": 1,
+  "factory_id": "fff-aaaa1111",
+  "host_key": "builder-1",
+  "dispatch": {
+    "enabled": true,
+    "cron": "*/15 * * * *",
+    "timezone": "UTC",
+    "provider": "claude",
+    "model": "claude-sonnet-5",
+    "mode": "default",
+    "cwd": "/home/factory"
+  },
+  "targets": [
+    {
+      "key": "builder-1",
+      "hostname": "fff-aaaa1111-builder-1",
+      "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
+      "lanes": { "epic": 1, "issue": 1 }
+    }
+  ]
+}
+```
+
+- `host_key` is the foreman's placement, `foreman.host`, and must name one of
+  its targets.
+- `dispatch` is `foreman.dispatch` as factory.json declares it, read by
+  factory.json's own rule, its fields kept as declared and none defaulted
+  (`{}` when factory.json declares none), and written in factory.json's field
+  order whatever order it was given, so the file's text is canonical.
+- `targets` are the host projection's
+  ([§What the foreman is told](#what-the-foreman-is-told)), read by the same
+  rule, each named for this factory, no key twice, and each with its `lanes`:
+  the foreman cannot show a lane's slots it was not told.
+- `protocol_version` is the host protocol's; another is refused.
+
+A configuration that is missing, unreadable or invalid is an error, never a
+default: `/etc/fffactory/foreman.json is missing`, `… could not be read (CODE)`
+(the system's error code alone), or `… is invalid: PROBLEM`, which names the
+field and quotes no value. `foremanConfigurationText` writes it, one final
+newline, and `parseForemanConfiguration` reads it back exactly. On the
+foreman's host, `host apply`'s `foreman` step writes it from the host
+projection's `foreman` and removes it from every other host
+([host protocol §The foreman step](host-protocol.md#the-foreman-step)).
+
+### Reading every target
+
+Each read reads every target afresh, concurrently, each within its own time
+budget on the foreman's clock, both given to it (`ReadOptions`: `budgetMs`,
+`clock`, and the port for each target). Every target is reported, in the
+configuration's order:
+
+- a target the port lists is `listed` with its runs, which may be none;
+- one the port answers `unknown` keeps the port's reason;
+- one whose read outlasts its budget is `unknown`, `reading the target timed
+  out`, and is not waited for, so it never delays another's answer past its
+  own budget;
+- one whose port throws or rejects, at any time, is `unknown`, `reading the
+  target failed`, never in the error's words, which could name an address or
+  a password.
+
+No target's failure empties or delays another's answer, and an unknown target
+is never an empty list.
+
+Apply verifies this reach on every run: [`host foreman
+inspect`](host-protocol.md#foreman-inspect) reads every target the same way,
+`listed` read as `readable`, and a target the tailnet reports online, and EC2
+running unless its inventory cannot be read, that it cannot read fails apply's
+verification, its next action naming
+the tailnet grant
+([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)).
+
+### The three reads
+
+`foremanReads(configuration, options)` answers the foreman's three reads:
+
+- **Runs across workers** (`runsAcrossWorkers`): per target its runs, each with
+  its ID, state, and the work it was launched for and its lane when reported;
+  or `unknown` with its reason.
+- **Stuck agents** (`stuckAgents`): per target each agent in `needs_input`,
+  with the work it was launched for when reported and what it waits on
+  (`waiting`, each request's kind, name, title and detail); an agent whose
+  requests were not reported waits on none known and is still listed. An
+  unreadable target is `unknown` with its reason, never no stuck agents.
+  Plain-text questions are not among them: Paseo reports such an agent
+  `finished`
+  ([research §#169's six questions](../research/paseo-0.20.x.md#169s-six-questions)).
+- **Dispatch status** (`dispatchStatus`): the host the foreman is placed on;
+  its dispatch settings, `enabled` only while they say `true`, with `cron`,
+  `timezone`, `provider` and `model` as declared and left out when not; and per
+  target its `slots` per lane, from its `lanes`, against `busy`, its
+  dispatched runs in that lane the busy rule counts (`busyDispatched`, the
+  dispatcher's own, [dispatch §Capacity](dispatch.md#capacity)), so a finished
+  run or one launched before lanes takes no slot. An unreadable target shows
+  its slots and its reason, its busy runs unknown.
+
+## The MCP surface
+
+`fffactory host foreman serve`
+([host protocol §foreman serve](host-protocol.md#foreman-serve)), run as
+`factory` on the foreman's host, never as root, serves the foreman's reads
+over MCP: fastmcp (npm `fastmcp`, pinned exactly) over streamable HTTP, the
+MCP endpoint at `/mcp`. It reads its configuration first, missing or invalid an
+error ([§Its configuration](#its-configuration)), then asks the host's
+tailscaled for its tailnet IPv4 address (`tailscale ip -4`) and listens there
+on port 6768 (`FOREMAN_PORT`) and nowhere else: never every address, never
+loopback. tailscaled must report exactly one address in Tailscale's range,
+100.64.0.0/10 (`tailnetListenAddress`); anything else is an error, and nothing
+listens. A port already taken is an error too: `the foreman could not listen
+on ADDRESS:6768 (EADDRINUSE)`. Each failure is one line on standard error,
+exit 1. Serving, it prints one line, `fffactory host foreman serve: serving the
+foreman's MCP at http://ADDRESS:6768/mcp`, and runs until it is stopped.
+
+It serves three tools, each read-only (`readOnlyHint`, and no open world),
+taking no arguments, and answering its read
+([§The three reads](#the-three-reads)) as indented JSON text, in exactly that
+read's shape, reading every target afresh at each call:
+
+| Tool | Answers |
+| --- | --- |
+| `runs_across_workers` | `runsAcrossWorkers` |
+| `stuck_agents` | `stuckAgents` |
+| `dispatch_status` | `dispatchStatus` |
+
+No tool acts: none answers a prompt, launches, pauses or ticks.
+
+Each target is read through the one selection point,
+`dispatchTarget` ([execution backend §Reading a remote target](execution-backend.md#reading-a-remote-target)),
+within 10 seconds, its password's read included, and the foreman's read of it
+within 12. The password is read with the AWS CLI run as `factory`, the
+service's account, with the instance role alone (`INSTANCE_ROLE_AWS_ENV`):
+`factory`'s own home, root's being unreadable to it, and no AWS configuration
+or credentials file (`AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` at
+`/dev/null`), so nothing in that home redirects the call. The other secret
+readers on a host run as root (`AWS_ENV`).
+
+`/health` answers `200` with `ok` to anyone who reaches the port, with no
+identity asked: the service's own health check runs on the host, a tagged
+node. It reads nothing. mcp-proxy's own `/ping` likewise answers `pong`. These
+two are the only paths answered without identity. `/health` is the server's
+own route, not fastmcp's health endpoint, which would also serve `/ready`
+telling any peer how many MCP sessions are open; `/ready` answers `404`.
+
+fastmcp is imported only once the server starts, so no other command loads it,
+and is given a logger that logs nothing. Its HTTP transport, mcp-proxy, is not
+given that logger (fastmcp 4.30.18) and writes its own lines, a session's log
+ID (the first 8 hex characters of the SHA-256 of its session ID), a reconnecting
+client's `Last-Event-ID`, and its own errors, which can quote part of a
+malformed request body, to standard output and error, the service's journal
+(`TODO(re-evaluate when fastmcp hands its logger to mcp-proxy's HTTP server)`).
+No password passes through the server. Cross-origin headers are off and
+mcp-proxy's legacy SSE endpoint is disabled. fastmcp implements MCP revisions
+up to 2025-11-25, so a client negotiates one of those.
+
+Every compiled executable leaves out fastmcp's optional schema converters'
+peers ([release §Targets](release.md#targets)): the tools take no parameters,
+so they are never loaded.
+
+## Authorization
+
+Every MCP request is authorized afresh, before anything is read, by the
+authorization seam (`tailnetAuthorization` in `src/host/peer-identity.ts`), so
+a peer refused mid-session reads nothing more. The seam is tailnet identity:
+
+- a request carrying an `Origin` header, a browser page's, is refused before
+  any identity is asked: `the foreman's MCP answers no browser page`, which
+  also keeps a page rebinding a name to the foreman's address out;
+- the peer, by the address its connection comes from, is resolved through the
+  host's tailscaled, `tailscale whois --json ADDRESS` (`PeerIdentities`, its
+  adapter `src/host/tailscaled.ts`), as `factory`;
+- a user's device (a node without tags whose user tailscaled names) is
+  accepted;
+- a tagged node is refused, whatever user it reports: every worker is tagged,
+  so no agent on one reads the foreman, even under a broad tailnet grant;
+- a peer tailscaled cannot resolve is refused: an address that is not IPv4,
+  whois failing, timing out after 5 seconds or answering what cannot be read,
+  or the identity source failing.
+
+A refusal is HTTP 403 with a JSON-RPC error, code `-32001`, its message
+fffactory's words: `a tagged node is refused; the foreman answers a user's
+device only`, or `the peer could not be identified`, with its reason in
+parentheses unless the identity source failed, never tailscaled's
+output or an error's message. Which users reach port 6768 at all is the
+operator's tailnet grant; fffactory never manages tailnet policy.
+
+The seam is interim and replaceable whole:
+`TODO(re-evaluate when the foreman's MCP gains a tool that acts, or a client
+off the operator's tailnet needs it): replace tailnet identity with a proper
+auth system`.
+
+`@unverified-intent`: that `factory` may ask tailscaled for whois is not yet
+proven on a live host. Both questions, whois and the host's own address, are
+LocalAPI reads, which tailscaled grants any local account over its socket on
+Linux (mode `0666`, as observed on a factory host); its tests run no
+`tailscale`. The address, `tailscale ip -4`, is proven by the foreman's install
+step: the server starts only once it answers, and the step's health check
+needs the server. Nothing apply runs asks whois: `/health` asks no identity,
+and `host foreman inspect` never asks tailscaled. An operator's MCP client is
+the first to exercise whois as `factory`
+([machine onboarding step 13](../../MACHINE_ONBOARDING.md#13-connect-an-mcp-client-to-the-foreman)).
+
 ## Layer mapping
 
 | Concern | Layer | Where |
@@ -100,9 +389,26 @@ none for every other. The plan (`plannedDispatch`), apply's dispatch stage and
 | A schema-1 factory.json's foreman (`migrateToV2`) | domain (pure) | `src/domain/instance-migration.ts` |
 | The foreman removed with its host (`foremanGoesWith`, `withoutHost`) | domain (pure) | `src/domain/host-removal.ts` |
 | The removal plan's foreman line | cli | `src/cli/presentation/plan.ts` (`describeRemovalPlan`) |
+| The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host | domain (pure) | `src/domain/host-projection.ts` |
+| The foreman's configuration and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
+| Reading the configuration and every target within its budget (`readForemanConfiguration`, `readTargets`, `foremanReads`) | host | `src/host/foreman-read.ts` |
+| Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
+| The MCP server, its tools, health and refusals (`startForemanServer`), and `host foreman serve`'s composition (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
+| The authorization seam (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts` |
+| tailscaled: a peer's identity and the host's tailnet address | host (driven adapter) | `src/host/tailscaled.ts` |
+| A target's adapter chosen in one place (`dispatchTarget`) | host | `src/host/dispatch-target.ts` |
+| The password read as `factory` with the instance role alone (`INSTANCE_ROLE_AWS_ENV`) | host | `src/host/secret-value.ts` |
+| `host foreman serve` and `host foreman inspect` | cli | `src/cli/commands/host.ts` |
+| The inspection: the service's state and every target read (`workerForemanInspector`), its password read as `fffactory-admin` (`ADMIN_INSTANCE_ROLE_AWS_ENV`) | host | `src/host/foreman-inspect.ts`, `src/host/secret-value.ts` |
+| The inspection's document and apply's rule over it (`foremanInspectionJson`, `parseForemanInspection`, `targetReach`, `foremanVerdict`) | domain (pure) | `src/domain/foreman.ts` |
+| Running it and judging it in apply's verification (`inspectForeman`, `verifyForeman`) | application | `src/application/inspect-foreman.ts`, `src/application/verify-factory.ts` |
+| `status` showing it, reported and never judged (`ForemanStatus`, `foremanStatus`, `foremanUnread`; `factoryStatus` running the same inspection) | domain + application | `src/domain/status.ts`, `src/application/status.ts` ([status §Foreman](status.md#foreman)) |
+| The foreman's service and its configuration from the projection (`FOREMAN_SERVICE_UNIT`, `foremanConfigurationOf`) | domain (pure) | `src/domain/foreman-installation.ts` |
+| The `foreman` install step: configuration, unit, restart and health, or removal (`workerForemanStep`) | host | `src/host/foreman-step.ts` |
 
 Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
-`hosts[].dispatch` unknown, completeness and `dispatchSettingsOf`),
+`hosts[].dispatch` unknown, completeness, `dispatchSettingsOf`, and
+`readDispatchSettings` keeping every field the rule accepts, in its order),
 `tests/domain/instance-schema.test.ts` (the JSON Schema agrees, and
 `examples/factory.json` places its foreman), `tests/domain/plan.test.ts`
 (dispatch requested on the foreman's host alone, with its lanes),
@@ -118,7 +424,52 @@ v2 document without `foreman`, the last host too; another host's removal keeping
 it), `tests/application/worker-lifecycle.test.ts` and `tests/cli/worker.test.ts`
 (terminate's removal plan saying the foreman goes, the document written without
 it, and `--keep` writing nothing), `tests/cli/presentation/plan.test.ts` (the
-removal plan's foreman line).
+removal plan's foreman line), `tests/domain/host-projection.test.ts` (the
+targets, every declared host in order with its hostname, ARN and lanes;
+`foreman` on the foreman's host's projection alone, none without a foreman;
+its dispatch settings as declared, in factory.json's order, `{}` when none;
+its canonical text read back exactly; a host added, or the dispatch settings
+changed, changing the foreman's host's projection alone and never its
+control-plane part; malformed targets and dispatch settings refused),
+`tests/host/protocol-contract.test.ts` and
+`tests/host/fixtures/projection-foreman.json` (the CLI and the worker agree on
+it), `tests/application/plan-control-plane.test.ts` (a host added or removed,
+or the foreman's dispatch settings changed, planning no Paseo change), `tests/application/status.test.ts` (status digesting
+the foreman's host's projection with its targets) and
+`tests/application/apply-factory-pipeline.test.ts` (a lane change reaching the
+foreman's host's projection in its targets alone), `tests/domain/foreman.test.ts`
+(the configuration read back exactly, its text canonical whatever the dispatch
+settings' order, dispatch settings never defaulted, each
+missing or malformed field invalid without quoting a value; each read's shape,
+every target listed or unknown with its reason; lane occupancy by the busy
+rule against the configured slots) and `tests/host/foreman-read.test.ts` (the
+configuration read under the worker's root, missing, unreadable or invalid an
+error; every target read concurrently over fake ports, one slow, one failing,
+one unknown, the others answered, each within its own budget on a fake clock
+and the system's; each read reading every target afresh),
+`tests/domain/foreman.test.ts` (port 6768; the one tailnet IPv4 address, never
+every address, loopback, IPv6, another range or several),
+`tests/host/foreman-server.test.ts` (through the MCP SDK's client, on loopback
+and a free port: the three tools listed, read-only, each answering its read's
+shape afresh; a user accepted, a tagged node and an unresolved peer refused
+with 403 before anything is read, a peer refused mid-session reading nothing
+more, a browser page refused asking nothing; health and `/ping` answering without
+identity, `/ready` not served; listening on the address given alone and a taken port refused;
+`host foreman serve`'s composition over fake seams, its configuration missing
+or invalid and no tailnet address each listening nowhere; the production
+seams' port, tailscaled call and the password's read as `factory` with the
+instance role alone; and the server compiled as `scripts/build.ts` compiles,
+`tests/support/foreman-server-main.ts`, answering there),
+`tests/host/peer-identity.test.ts` (the authorization rule over a fake identity
+source, never an error's words), `tests/host/tailscaled.test.ts` (whois and
+`ip -4` over a scripted runner: each command, environment and timeout, a tagged
+node, a user, each unresolved reason, an address that is not IPv4 asking
+nothing), `tests/host/endpoint.test.ts` (`serveForeman` wired) and
+`tests/cli/host.test.ts` (`host foreman serve`'s line, exit statuses and
+refusals), `tests/domain/foreman-installation.test.ts` and
+`tests/host/foreman-step.test.ts` (its service and configuration installed on
+the foreman's host alone, restarted and healthy, or removed:
+[host protocol §The foreman step](host-protocol.md#the-foreman-step)).
 
 Introduced by [#181](https://github.com/yaunder/fffactory/issues/181), the
 migration's placement by [#182](https://github.com/yaunder/fffactory/issues/182),
@@ -126,4 +477,11 @@ terminate's removal of the foreman with its host by
 [#183](https://github.com/yaunder/fffactory/issues/183)
 ([phase 2](../roadmap/factory-foreman/phases/phase-2.md)); its host's lanes in
 the projection by [#189](https://github.com/yaunder/fffactory/issues/189)
-([phase 3](../roadmap/factory-foreman/phases/phase-3.md)).
+([phase 3](../roadmap/factory-foreman/phases/phase-3.md)); what the foreman is
+told by [#195](https://github.com/yaunder/fffactory/issues/195), reading the
+factory by [#197](https://github.com/yaunder/fffactory/issues/197), the MCP
+surface and its authorization by
+[#198](https://github.com/yaunder/fffactory/issues/198), its dispatch settings
+in the projection and its install step by
+[#199](https://github.com/yaunder/fffactory/issues/199)
+([phase 4](../roadmap/factory-foreman/phases/phase-4.md)).

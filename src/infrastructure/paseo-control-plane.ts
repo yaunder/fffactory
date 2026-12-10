@@ -13,6 +13,11 @@ import { remoteCommand, WORKER_PATHS, type RemoteCommand } from "../domain/host-
 import { hostProjectionJson, type HostProjection } from "../domain/host-projection";
 import type { WorkerAddress } from "../domain/tailnet";
 
+/**
+ * Paseo's daemon port, on a worker's tailnet address: its one TypeScript definition. The health probe
+ * and the grant apply names (`tailnetPort`) use it, and so does the foreman's remote adapter
+ * (`host/paseo-remote.ts`).
+ */
 export const PASEO_PORT = "6767";
 export const CONTROL_PLANE_TIMEOUT_MS = 2 * 60_000;
 
@@ -61,6 +66,7 @@ export function paseoControlPlane(transport: HostTransport): ControlPlane {
       ...(stdin ? { stdin } : {}),
     });
   return {
+    tailnetPort: PASEO_PORT,
     async health(worker): Promise<ControlPlaneHealth> {
       const outcome = await run(worker, healthCommand(worker));
       if (outcome.kind !== "completed") return "unreachable";

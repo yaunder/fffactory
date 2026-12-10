@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { FOREMAN_INSPECT_TIMEOUT_MS } from "../../src/application/inspect-foreman";
 import { INSPECT_TIMEOUT_MS } from "../../src/application/inspect-worker";
 import { factoryStatus, type StatusDependencies } from "../../src/application/status";
 import type { CallerObservation } from "../../src/domain/aws-account";
+import { FOREMAN_INSPECT_COMMAND } from "../../src/domain/foreman";
 import { INSPECT_COMMAND } from "../../src/domain/host-protocol";
 import { INSPECT_DISPATCH_COMMAND } from "../../src/domain/dispatch-projection";
 import { INSPECT_REPOSITORIES_COMMAND } from "../../src/domain/repository-placement";
@@ -9,6 +11,7 @@ import { INSPECT_REPOSITORIES_TIMEOUT_MS } from "../../src/application/inspect-r
 import {
   type FactoryId,
   type FactoryInstance,
+  type HostKey,
   parseFactoryInstance,
   type Release,
 } from "../../src/domain/instance";
@@ -26,6 +29,7 @@ import {
   fakeMachineInventory,
   fakeTailnet,
   fakeTransport,
+  foremanInspectionAnswer,
   inspection,
   installed,
   machine,
@@ -36,6 +40,8 @@ import {
 
 const EXAMPLE = JSON.parse(await Bun.file("examples/factory.json").text());
 const B1 = "example-builder-1";
+const K1 = "builder-1" as HostKey;
+const K2 = "builder-2" as HostKey;
 const B2 = "example-builder-2";
 const BUILDER_2 = {
   key: "builder-2",
@@ -65,11 +71,29 @@ const BOTH_RUNNING: MachineInventory = {
   ],
 };
 
+/**
+ * builder-1 as status reads it: the foreman's host in `examples/factory.json`, its foreman
+ * answering `host foreman inspect` with each of `targets` readable, or unknown with its reason.
+ */
+function foremanHost(
+  targets: Readonly<Record<string, string | null>> = { "builder-1": null, "builder-2": null },
+  foreman = foremanInspectionAnswer(B1, targets),
+): Answer {
+  return statusAnswers(
+    inspection(B1, {}, "0.1.0"),
+    "synchronized",
+    [],
+    undefined,
+    undefined,
+    foreman,
+  );
+}
+
 function world({
   inventory = BOTH_RUNNING,
   view = peers(peer(B1), peer(B2)),
   script = {
-    [B1]: statusAnswers(inspection(B1, {}, "0.1.0")),
+    [B1]: foremanHost(),
     [B2]: statusAnswers(inspection(B2, {}, "0.1.0")),
   },
   caller,
@@ -135,9 +159,21 @@ describe("factory status", () => {
       [B2, [...INSPECT_COMMAND], INSPECT_TIMEOUT_MS],
       [B1, [...INSPECT_REPOSITORIES_COMMAND], INSPECT_REPOSITORIES_TIMEOUT_MS],
       [B1, [...INSPECT_DISPATCH_COMMAND], 120_000],
+      [B1, [...FOREMAN_INSPECT_COMMAND], FOREMAN_INSPECT_TIMEOUT_MS],
       [B2, [...INSPECT_REPOSITORIES_COMMAND], INSPECT_REPOSITORIES_TIMEOUT_MS],
       [B2, [...INSPECT_DISPATCH_COMMAND], 120_000],
     ]);
+    expect(outcome.report.foreman).toEqual({
+      key: K1,
+      hostname: B1,
+      state: "inspected",
+      service: "active",
+      reason: null,
+      targets: [
+        { key: K1, state: "readable" },
+        { key: K2, state: "readable" },
+      ],
+    });
   });
 
   test("reports each reached worker's agents in their states, read after dispatch, never the work", async () => {
@@ -218,19 +254,31 @@ describe("factory status", () => {
     const { deps } = world({
       sha256: (text) => {
         digested.push(text);
-        return text.includes('"builder-2"') ? "e".repeat(64) : CONFIGURATION_SHA256;
+        return text.includes('"host_key": "builder-2"') ? "e".repeat(64) : CONFIGURATION_SHA256;
       },
     });
     const outcome = await report(deps);
+    const passwordOf = (key: string) =>
+      `arn:aws:secretsmanager:us-east-1:123456789012:secret:example/${key}/paseo-password-AbCdEf`;
+    const target = (key: string) => ({
+      key,
+      hostname: `example-${key}`,
+      paseo_password_secret: passwordOf(key),
+      lanes: { epic: 1, issue: 1 },
+    });
     expect(JSON.parse(digested[0] ?? "")).toEqual({
       protocol_version: 1,
       factory_id: "example",
       host_key: "builder-1",
       hostname: "example-builder-1",
       release: "0.1.0",
-      paseo_password_secret:
-        "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/builder-1/paseo-password-AbCdEf",
+      paseo_password_secret: passwordOf("builder-1"),
       log_archive: { bucket: "example-logs-123456789012-us-east-1-an", region: "us-east-1" },
+      // builder-1 is the foreman's host: it is told every declared host.
+      foreman: {
+        dispatch: EXAMPLE.foreman.dispatch,
+        targets: [target("builder-1"), target("builder-2")],
+      },
     });
     const { "builder-1": one, "builder-2": two } = byKey(outcome.report.workers);
     expect(one?.status).toBe("ready");
@@ -529,6 +577,86 @@ describe("factory status", () => {
     expect(transport.calls).toHaveLength(3);
   });
 
+  test("a target the foreman cannot read is unknown with why, reported and never judged (§Foreman)", async () => {
+    const { deps } = world({
+      script: {
+        [B1]: foremanHost({ "builder-1": null, "builder-2": "Paseo could not be reached" }),
+        [B2]: statusAnswers(inspection(B2, {}, "0.1.0")),
+      },
+    });
+    const { report: result } = await report(deps);
+    expect(result.foreman?.targets).toEqual([
+      { key: K1, state: "readable" },
+      { key: K2, state: "unknown", reason: "Paseo could not be reached" },
+    ]);
+    expect(result.status).toBe("ready");
+  });
+
+  test("without a foreman placed it is none, and no host is asked for one", async () => {
+    const { deps, transport } = world();
+    const { foreman: _placed, ...withoutForeman } = EXAMPLE;
+    const parsed = parseFactoryInstance({
+      ...withoutForeman,
+      hosts: [EXAMPLE.hosts[0], BUILDER_2],
+    });
+    if (!parsed.valid) throw new Error(JSON.stringify(parsed.issues));
+    const { report: result } = await report(deps, parsed.instance);
+    expect(result.foreman).toBeNull();
+    expect(transport.calls.some(({ command }) => command.includes("foreman"))).toBe(false);
+  });
+
+  test("the foreman's host not reached reads unknown, never empty, and is not asked", async () => {
+    const offline = world({ view: peers(peer(B1, { online: false }), peer(B2)) });
+    expect((await report(offline.deps)).report.foreman).toEqual({
+      key: K1,
+      hostname: B1,
+      state: "unknown",
+      service: "unknown",
+      reason: "its host was not inspected: Offline in the tailnet",
+      targets: null,
+    });
+    const stopped = world({
+      inventory: {
+        kind: "machines",
+        machines: [machine("builder-1", "stopped"), machine("builder-2", "running")],
+      },
+    });
+    expect((await report(stopped.deps)).report.foreman).toMatchObject({
+      state: "unknown",
+      service: "unknown",
+      reason: "its host is stopped",
+      targets: null,
+    });
+    const releaseless = world({
+      script: {
+        [B1]: { kind: "completed", exitCode: 127, stdout: "" },
+        [B2]: statusAnswers(inspection(B2, {}, "0.1.0")),
+      },
+    });
+    expect((await report(releaseless.deps)).report.foreman?.reason).toBe(
+      "its host has no active release",
+    );
+    for (const { transport } of [offline, stopped, releaseless])
+      expect(transport.calls.some(({ command }) => command.includes("foreman"))).toBe(false);
+  });
+
+  test("a foreman inspection that cannot be had is unknown, in fffactory's words", async () => {
+    const { deps } = world({
+      script: {
+        [B1]: foremanHost(undefined, { kind: "unreachable", reason: "the connection timed out" }),
+        [B2]: statusAnswers(inspection(B2, {}, "0.1.0")),
+      },
+    });
+    const { report: result } = await report(deps);
+    expect(result.foreman).toMatchObject({
+      state: "unknown",
+      service: "unknown",
+      reason: "the connection timed out",
+      targets: null,
+    });
+    expect(byKey(result.workers)["builder-1"]?.status).toBe("ready");
+  });
+
   test("a worker SSH cannot reach has an unknown release", async () => {
     const { deps } = world({ script: { [B2]: statusAnswers(inspection(B2, {}, "0.1.0")) } });
     const { report: result } = await report(deps);
@@ -589,7 +717,8 @@ describe("factory status", () => {
       ["unknown", "ready"],
       ["unknown", "ready"],
     ]);
-    expect(transport.calls).toHaveLength(6);
+    // Each worker's inspection, repositories and dispatch, and the foreman's inspection.
+    expect(transport.calls).toHaveLength(7);
   });
 
   test("with Tailscale logged out no worker is connected to", async () => {

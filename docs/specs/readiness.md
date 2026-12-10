@@ -178,6 +178,21 @@ a valid one and applying it.
   Status therefore shows the observed `active`, `pending`, `not_requested`,
   failed or unreadable state, never an inferred state from `enabled` alone.
 
+## Foreman reach
+
+Readiness ends, for the factory, with the [foreman](foreman.md) reading its
+workers, when factory.json places one. Its service healthy on its host is the
+`foreman` install step's ([host protocol §The foreman
+step](host-protocol.md#the-foreman-step)); whether it reads every worker is
+apply's verification's: a worker EC2 reports running and the tailnet reports
+online that the foreman cannot read leaves the factory not ready, apply exiting
+2, its next action the tailnet grant that lets the factory's tag reach the
+workers' execution backend, as does one online in the tailnet when EC2's
+inventory cannot be read; a stopped or offline worker it cannot read is
+reported unknown and fails nothing
+([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)).
+fffactory does not change tailnet policy: the grant is the operator's.
+
 ## Layer mapping
 
 | Layer | Module | Responsibility |

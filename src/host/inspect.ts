@@ -111,8 +111,8 @@ async function configuration(root: string): Promise<ConfigurationState> {
     const text = new TextDecoder().decode(bytes);
     const projection = parseHostProjection(text);
     if (!projection.ok) return { state: "present", sha256 };
-    // Only the file's credential references and log archive are not the control plane's (D3):
-    // a file without either is that part whole, and reports its digest alone.
+    // Only the file's credential references, log archive and foreman targets are not the control
+    // plane's (D3): a file without any of them is that part whole, and reports its digest alone.
     const part = hostProjectionJson(controlPlaneProjection(projection.document));
     if (part === text) return { state: "present", sha256 };
     return { state: "present", sha256, control_plane_sha256: sha256Text(part) };
@@ -177,7 +177,8 @@ async function available(system: WorkerSystem): Promise<number | null> {
   }
 }
 
-async function service(run: ProcessRunner, name: string): Promise<ServiceObservation> {
+/** `systemctl is-active NAME.service`'s state; anything it does not print as one is `unknown`. */
+export async function service(run: ProcessRunner, name: string): Promise<ServiceObservation> {
   const outcome = await run(["systemctl", "is-active", `${name}.service`], SERVICE_TIMEOUT_MS, {
     env: SYSTEM_ENVIRONMENT,
   });

@@ -25,10 +25,14 @@ function unknown(reason: string, unsupported = false): WorkObservation {
   return { kind: "unknown", reason, unsupported };
 }
 
-function transportFailure(outcome: Exclude<HostCommandOutcome, { kind: "completed" }>): string {
+/** Why a fixed command over the transport gave no answer, in fffactory's words. */
+export function transportFailure(
+  outcome: Exclude<HostCommandOutcome, { kind: "completed" }>,
+  timeoutMs = INSPECT_WORK_TIMEOUT_MS,
+): string {
   switch (outcome.kind) {
     case "timed_out":
-      return `no answer within ${INSPECT_WORK_TIMEOUT_MS / 60_000} min`;
+      return `no answer within ${timeoutMs / 60_000} min`;
     case "unreachable":
       return outcome.reason;
     case "access_denied":

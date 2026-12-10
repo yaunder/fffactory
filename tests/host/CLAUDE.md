@@ -16,7 +16,12 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   same way, and `dispatch.test.ts` reconciles it in place of one differing only in its lanes.
   `projection-log-archive.json`, a host projection carrying the log archive, goes the same way:
   the CLI side projects it byte for byte, the worker side parses it unchanged, and `host
-  inspect` reports its control-plane part's digest apart.
+  inspect` reports its control-plane part's digest apart. `projection-foreman.json`, the
+  foreman's host's projection with its dispatch settings (declared out of factory.json's order,
+  projected in it) and its targets, goes the same way.
+  `foreman-inspection.json` and `foreman-unconfigured.json`, `host foreman inspect`'s answers
+  (one target readable and one unknown; the configuration missing), are produced by the worker
+  side over fake targets and read back by the CLI side over the transport.
   `dispatch-registered.json` is a reconcile's inspection with its repository registration:
   `dispatch reconcile` produces it from a scripted schedule and Paseo, and the CLI reads it,
   also through the `WorkflowQueue`; `dispatch-before-registration.json`, an older worker's
@@ -25,6 +30,29 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   (`dispatcher.test.ts`) gives its agents as the backend's answer to the capacity check.
   Change a document, its fixture and the CLI-side parser together.
 - Biome leaves `**/fixtures/**/*.json` alone: the fixtures are `JSON.stringify`'s output.
+- `paseo-remote.test.ts` runs the remote Paseo adapter through the pinned `@getpaseo/client`
+  against `support/fake-paseo-daemon.ts`, a loopback stand-in for a 0.20.3 daemon on a free port
+  (its password check at the upgrade and in the hello, `server_info`, paged agent lists, and
+  misbehaviors: silent, hanging, malformed, refusing), never a real daemon or port 6767. It also
+  compiles `support/paseo-remote-main.ts` with `Bun.build`, as `scripts/build.ts` compiles, and
+  reads the fake daemon from that executable, the password on its standard input.
+- `foreman-read.test.ts` runs the foreman's reads over fake `DispatchTarget`s (one answering,
+  one never answering, one rejecting with an address and a password in its message, one
+  unknown, one empty) on a fake clock whose deadlines a test expires, and on the system's with a
+  short budget; its configuration under a temporary worker root.
+- `foreman-inspect.test.ts` runs `host foreman inspect` over fake `DispatchTarget`s (one
+  answering, one unknown, one throwing with an address and a password in its message) and a
+  scripted `systemctl`, its configuration under a temporary worker root, and the production
+  seams as `fffactory-admin` over a scripted runner.
+- `foreman-server.test.ts` runs the foreman's MCP server on loopback and a free port, never a
+  tailnet address or 6768, against fake reads and a fake identity source, through
+  `@modelcontextprotocol/sdk`'s client (a dev dependency pinned to the version fastmcp resolves)
+  and raw `fetch` for refusals and health. It runs `host foreman serve`'s composition over fake
+  seams and a temporary worker root, the production seams over a scripted runner, and compiles
+  `support/foreman-server-main.ts` with `Bun.build` and `scripts/unbundled.ts`'s externals, as
+  `scripts/build.ts` compiles, answering there. `peer-identity.test.ts` runs the authorization
+  seam over a fake identity source; `tailscaled.test.ts` the tailscaled adapter over a scripted
+  runner, never the host's `tailscale`.
 - `apply.test.ts` runs `host apply` over fake steps: real bash scripts written into the
   temporary release and run by the real process runner, or a scripted runner. It holds the
   real install lock (`install-lock.test.ts`) under the temporary root's `/run`.
@@ -115,6 +143,11 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   probe resolves where instance metadata, STS and S3 would be asked and stops each request once
   built, sending nothing; it is not `fffactory`, so it gets that environment rather than
   `isolatedAwsEnvironment`, whose settings it exists to test.
+- `foreman-step.test.ts` runs the `foreman` install step over a scripted `systemctl` that writes
+  to the step's log as the real one does, `tailscale` reporting a tailnet address and `curl`
+  answering the health endpoint, never the host's. Only the health check's own `curl` command
+  (`foremanHealthCommand`) runs for real, through `bunProcessRunner`, against a loopback
+  `Bun.serve` stand-in (failing, then `ok`) and against a closed port.
 - `s3-archive-writer.test.ts` and `collection.test.ts` run the S3 archive writer and `host
   collect --once` on the real AWS SDK against `support/loopback-imds.ts`, `support/stub-sts.ts`
   and `support/stub-s3.ts` (with `requireIfNoneMatch`), the metadata endpoint set only around

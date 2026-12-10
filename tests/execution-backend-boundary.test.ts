@@ -117,12 +117,13 @@ const BEHAVIOR: readonly Token[] = [
 
 /**
  * The files that may name Paseo's behavior, as globs over repository paths: the Paseo adapters
- * of the three seams and their shipped assets (`docs/specs/execution-backend.md` §The
+ * of the four seams and their shipped assets (`docs/specs/execution-backend.md` §The
  * allow-list). Their tests under `tests/` need no entry, since `tests/` is not scanned; a test
  * shipped beside an asset is scanned, and listed. Anything else reaches Paseo through a seam.
  */
 const ALLOW_LIST: readonly string[] = [
   "src/host/paseo-backend.ts",
+  "src/host/paseo-remote.ts",
   "src/host/paseo-trigger.ts",
   "src/infrastructure/paseo-control-plane.ts",
   "assets/steps/control-plane/**",

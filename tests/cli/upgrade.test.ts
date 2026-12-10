@@ -195,6 +195,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
         "it stays on its complete current release",
       "    ✔ Repositories    synchronized",
       "    ↷ Dispatch        skipped",
+      "  ! Foreman            The foreman was not inspected: builder-1 was skipped",
       "  ! Verification       The factory is not ready: 1 of 1 workers need attention",
       expect.stringMatching(RECORD_LINE),
       "",

@@ -13,17 +13,22 @@
  */
 import {
   AWS_REGION,
+  canonicalDispatchSettings,
   CREDENTIAL_SECRET_FIELDS,
   type CredentialSecretField,
   deliveredAccounts,
+  type DispatchSettings,
   type FactoryId,
   type FactoryInstance,
   type Host,
   type HostKey,
+  type Lanes,
   parseSecretReference,
+  readLanes,
   parseFactoryId,
   parseHostKey,
   parseRelease,
+  readDispatchSettings,
   type Release,
   S3_BUCKET_NAME,
   type SecretReference,
@@ -33,6 +38,7 @@ import {
   type DocumentParse,
   type Fields,
   HOST_PROTOCOL_VERSION,
+  array,
   Invalid,
   parseVersioned,
   record,
@@ -58,6 +64,58 @@ export interface HostLogArchive {
   readonly region: string;
 }
 
+/** One host the foreman reads: its key, tailnet hostname, Paseo password reference and lanes. */
+export interface ForemanTarget {
+  readonly key: HostKey;
+  /** `<factory ID>-<host key>`: the host's Tailscale hostname. */
+  readonly hostname: string;
+  /** The reference of the host's Paseo password, never the password. */
+  readonly paseo_password_secret?: SecretReference;
+  readonly lanes?: Lanes;
+}
+
+/**
+ * What the foreman is told (`docs/specs/foreman.md` §What the foreman is told): its dispatch
+ * settings as factory.json declares them, and every host factory.json declares, as its targets.
+ * Only on the foreman's host.
+ */
+export interface HostForeman {
+  /** `foreman.dispatch` in factory.json's field order, `{}` when it declares none; never defaulted. */
+  readonly dispatch: DispatchSettings;
+  readonly targets: readonly ForemanTarget[];
+}
+
+/**
+ * Every host factory.json declares, in its order, as a target: the foreman's own host among them.
+ * A field a host does not declare is left out, never defaulted; completeness requires both on
+ * every host before anything is planned.
+ */
+export function foremanTargetsOf(instance: FactoryInstance, factoryId: FactoryId): ForemanTarget[] {
+  return (instance.hosts ?? []).map(({ key, paseo_password_secret, lanes }) =>
+    canonicalForemanTarget({
+      key,
+      hostname: hostName(factoryId, key),
+      paseo_password_secret,
+      lanes,
+    }),
+  );
+}
+
+/** A target's fields in canonical order, absent ones left out, and nothing else. */
+export function canonicalForemanTarget({
+  key,
+  hostname,
+  paseo_password_secret,
+  lanes,
+}: ForemanTarget): ForemanTarget {
+  return {
+    key,
+    hostname,
+    ...(paseo_password_secret === undefined ? {} : { paseo_password_secret }),
+    ...(lanes === undefined ? {} : { lanes: { epic: lanes.epic, issue: lanes.issue } }),
+  };
+}
+
 /** The canonical order of `credentials`' fields: factory.json's. */
 const CREDENTIAL_FIELDS: readonly CredentialSecretField[] = Object.values(CREDENTIAL_SECRET_FIELDS);
 
@@ -81,6 +139,12 @@ export interface HostProjection {
    * turning the archive on or off plans a host install, never a Paseo change.
    */
   readonly log_archive?: HostLogArchive;
+  /**
+   * The foreman's dispatch settings and targets, present only on the foreman's host's projection.
+   * Not the control plane's either: adding or removing a host, or changing the foreman's dispatch
+   * settings, changes this host's configuration, never Paseo.
+   */
+  readonly foreman?: HostForeman;
 }
 
 /** No projection is anywhere near this; `host apply` reads no more of standard input. */
@@ -93,6 +157,7 @@ export function hostProjection(
   paseoPasswordSecret?: SecretReference,
   credentials?: HostCredentials,
   logArchive?: HostLogArchive,
+  foreman?: HostForeman,
 ): HostProjection {
   const canonical = canonicalCredentials(credentials ?? {});
   return {
@@ -104,6 +169,18 @@ export function hostProjection(
     ...(paseoPasswordSecret === undefined ? {} : { paseo_password_secret: paseoPasswordSecret }),
     ...(canonical === undefined ? {} : { credentials: canonical }),
     ...(logArchive === undefined ? {} : { log_archive: canonicalArchive(logArchive) }),
+    ...(foreman === undefined ? {} : { foreman: canonicalForeman(foreman) }),
+  };
+}
+
+/**
+ * The foreman's dispatch settings in factory.json's field order, then its targets, each with its
+ * fields in canonical order, and nothing else.
+ */
+function canonicalForeman({ dispatch, targets }: HostForeman): HostForeman {
+  return {
+    dispatch: canonicalDispatchSettings(dispatch),
+    targets: targets.map(canonicalForemanTarget),
   };
 }
 
@@ -130,9 +207,10 @@ function canonicalCredentials(credentials: HostCredentials): HostCredentials | u
 
 /**
  * The part of a projection the control plane installs Paseo from: all of it but `credentials`
- * (D3) and `log_archive`. The control-plane plan digests only this part, so adding, changing or
- * removing a credential reference, or turning the log archive on or off, plans no Paseo change;
- * it is what a worker without either keeps.
+ * (D3), `log_archive` and `foreman`. The control-plane plan digests only this part, so adding,
+ * changing or removing a credential reference, turning the log archive on or off, or adding or
+ * removing a host the foreman reads, or changing the foreman's dispatch settings, plans no Paseo
+ * change; it is what a worker without any of them keeps.
  */
 export function controlPlaneProjection(projection: HostProjection): HostProjection {
   return hostProjection(
@@ -148,8 +226,9 @@ export function controlPlaneProjection(projection: HostProjection): HostProjecti
  * stage installs from, and plan and status digest. Pass the `Host` from factory.json's `hosts`
  * itself: any value with a `key` type-checks, and a narrower one, such as a planned worker,
  * silently drops the Paseo secret reference (#132). The credential references are those
- * `deliveredAccounts` delivers to the host, and the log archive is the factory's while
- * factory.json enables it.
+ * `deliveredAccounts` delivers to the host, the log archive is the factory's while factory.json
+ * enables it, and what the foreman is told (its dispatch settings and every declared host as a
+ * target) is on the foreman's host alone.
  */
 export function projectHost(
   instance: FactoryInstance,
@@ -170,7 +249,24 @@ export function projectHost(
     host.paseo_password_secret,
     credentials,
     projectedArchive(instance),
+    projectedForeman(instance, factoryId, host.key),
   );
+}
+
+/**
+ * What the foreman is told, on the host factory.json places it on; nothing on any other. Its
+ * dispatch settings are `foreman.dispatch` as declared, `{}` when it declares none.
+ */
+function projectedForeman(
+  instance: FactoryInstance,
+  factoryId: FactoryId,
+  key: HostKey,
+): HostForeman | undefined {
+  if (instance.foreman?.host !== key) return undefined;
+  return {
+    dispatch: canonicalDispatchSettings(instance.foreman.dispatch ?? {}),
+    targets: foremanTargetsOf(instance, factoryId),
+  };
 }
 
 /** The log archive a host is given: the derived bucket in the factory Region, while enabled. */
@@ -209,6 +305,7 @@ export function hostProjectionJson(projection: HostProjection): string {
     paseo_password_secret,
     credentials,
     log_archive,
+    foreman,
   } = projection;
   const canonical = canonicalCredentials(credentials ?? {});
   return `${JSON.stringify(
@@ -221,6 +318,7 @@ export function hostProjectionJson(projection: HostProjection): string {
       ...(paseo_password_secret === undefined ? {} : { paseo_password_secret }),
       ...(canonical === undefined ? {} : { credentials: canonical }),
       ...(log_archive === undefined ? {} : { log_archive: canonicalArchive(log_archive) }),
+      ...(foreman === undefined ? {} : { foreman: canonicalForeman(foreman) }),
     },
     null,
     2,
@@ -251,6 +349,7 @@ function readProjection(document: Fields): HostProjection {
     secret,
     document.credentials === undefined ? undefined : readCredentials(document.credentials),
     document.log_archive === undefined ? undefined : readArchive(document.log_archive),
+    document.foreman === undefined ? undefined : readForeman(document.foreman, factoryId),
   );
   if (document.hostname !== projection.hostname)
     throw new Invalid("hostname is not the factory ID and host key");
@@ -281,6 +380,59 @@ function readArchive(value: unknown): HostLogArchive {
     bucket: string(fields.bucket, "log_archive.bucket", S3_BUCKET_NAME),
     region: string(fields.region, "log_archive.region", AWS_REGION),
   };
+}
+
+/**
+ * The foreman's dispatch settings by factory.json's own rule (`readDispatchSettings`), and its
+ * targets, each in the formats factory.json's validation gives it and named for this factory; any
+ * other field fails the canonical check.
+ */
+function readForeman(value: unknown, factoryId: FactoryId): HostForeman {
+  const fields = record(value, "foreman");
+  const dispatch = readDispatchSettings(fields.dispatch);
+  if (dispatch === undefined) throw new Invalid("foreman.dispatch is missing or malformed");
+  const targets = array(fields.targets, "foreman.targets");
+  return {
+    dispatch,
+    targets: targets.map((target, index) =>
+      readForemanTarget(target, factoryId, `foreman.targets[${index}]`),
+    ),
+  };
+}
+
+/**
+ * One foreman target at `path`, in the formats factory.json's validation gives it and named for
+ * this factory, canonical: the projection's reader, and the foreman's configuration's.
+ */
+export function readForemanTarget(
+  value: unknown,
+  factoryId: FactoryId,
+  path: string,
+): ForemanTarget {
+  const fields = record(value, path);
+  const key = parsed(parseHostKey(text(fields.key)), `${path}.key`);
+  if (fields.hostname !== hostName(factoryId, key))
+    throw new Invalid(`${path}.hostname is not the factory ID and host key`);
+  return canonicalForemanTarget({
+    key,
+    hostname: hostName(factoryId, key),
+    paseo_password_secret:
+      fields.paseo_password_secret === undefined
+        ? undefined
+        : parsed(
+            parseSecretReference(text(fields.paseo_password_secret)),
+            `${path}.paseo_password_secret`,
+          ),
+    lanes: readTargetLanes(fields.lanes, `${path}.lanes`),
+  });
+}
+
+/** A target's lanes by factory.json's own rule (`readLanes`), when it has any. */
+function readTargetLanes(value: unknown, path: string): Lanes | undefined {
+  if (value === undefined) return undefined;
+  const lanes = readLanes(value);
+  if (lanes === undefined) throw new Invalid(`${path} is missing or malformed`);
+  return lanes;
 }
 
 /**

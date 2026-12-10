@@ -6,10 +6,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { WORKER_PATHS } from "../../src/domain/host-protocol";
 import { hostProjection, hostProjectionJson } from "../../src/domain/host-projection";
 import { COLLECTOR_CONFIGURATION } from "../../src/domain/collector";
+import { FOREMAN_CONFIGURATION } from "../../src/domain/foreman";
 import {
   CLAUDE_MANAGED_SETTINGS,
   type HostApplyRecord,
@@ -260,6 +261,7 @@ describe("host apply, installing (host protocol §apply)", () => {
       { name: "plugins", status: "not_run", reason: null },
       { name: "credentials", status: "not_run", reason: null },
       { name: "collector", status: "not_run", reason: null },
+      { name: "foreman", status: "not_run", reason: null },
     ]);
     expect(await readlink(at(WORKER_PATHS.activeRelease))).toBe(`releases/${RELEASE}`);
     expect((await kept()).state).toBe("failed");
@@ -299,13 +301,14 @@ describe("host apply, installing (host protocol §apply)", () => {
     };
     await workerApplier(applySystem({ run }), fakeVerifier().verifier).apply();
     expect(seen).toEqual([
-      "packages: running not_run,not_run,not_run,not_run,not_run,not_run,not_run",
-      "user: running succeeded,not_run,not_run,not_run,not_run,not_run,not_run",
-      "systemd: running succeeded,succeeded,not_run,not_run,not_run,not_run,not_run",
-      "harness: running succeeded,succeeded,succeeded,not_run,not_run,not_run,not_run",
-      "plugins: running succeeded,succeeded,succeeded,succeeded,not_run,not_run,not_run",
-      "credentials: running succeeded,succeeded,succeeded,succeeded,succeeded,not_run,not_run",
-      "collector: running succeeded,succeeded,succeeded,succeeded,succeeded,succeeded,not_run",
+      "packages: running not_run,not_run,not_run,not_run,not_run,not_run,not_run,not_run",
+      "user: running succeeded,not_run,not_run,not_run,not_run,not_run,not_run,not_run",
+      "systemd: running succeeded,succeeded,not_run,not_run,not_run,not_run,not_run,not_run",
+      "harness: running succeeded,succeeded,succeeded,not_run,not_run,not_run,not_run,not_run",
+      "plugins: running succeeded,succeeded,succeeded,succeeded,not_run,not_run,not_run,not_run",
+      "credentials: running succeeded,succeeded,succeeded,succeeded,succeeded,not_run,not_run,not_run",
+      "collector: running succeeded,succeeded,succeeded,succeeded,succeeded,succeeded,not_run,not_run",
+      "foreman: running succeeded,succeeded,succeeded,succeeded,succeeded,succeeded,succeeded,not_run",
     ]);
   });
 
@@ -600,16 +603,16 @@ describe("host apply's native collector step (host protocol §The collector step
     return { run, systemd };
   }
 
-  test("runs last, inside the install lock, enabling the timer, and the record keeps it", async () => {
+  test("runs after credentials, inside the install lock, enabling the timer, and the record keeps it", async () => {
     const { run, systemd } = await collectorWorker();
     const result = await realWorkerApplier(
       applySystem({ run, readInput: async () => ARCHIVING }),
       fakeVerifier().verifier,
     ).apply();
     expect(result.state).toBe("succeeded");
-    const last = { name: "collector", status: "succeeded" as const, reason: null };
-    expect(result.state !== "refused" && result.steps.at(-1)).toEqual(last);
-    expect((await kept()).steps.at(-1)).toEqual(last);
+    const collector = { name: "collector", status: "succeeded" as const, reason: null };
+    expect(result.state !== "refused" && result.steps.at(-2)).toEqual(collector);
+    expect((await kept()).steps.at(-2)).toEqual(collector);
     expect(systemd).toEqual(["daemon-reload", "enable --now fffactory-collector.timer"]);
     expect(await readFile(at(COLLECTOR_CONFIGURATION), "utf8")).toContain(
       '"bucket": "fff-aaaa1111-logs-123456789012-eu-west-2-an"',
@@ -624,7 +627,7 @@ describe("host apply's native collector step (host protocol §The collector step
     const { run, systemd } = await collectorWorker();
     const result = await realWorkerApplier(applySystem({ run }), fakeVerifier().verifier).apply();
     expect(result.state).toBe("succeeded");
-    expect(result.state !== "refused" && result.steps.at(-1)).toEqual({
+    expect(result.state !== "refused" && result.steps.at(-2)).toEqual({
       name: "collector",
       status: "succeeded",
       reason: null,
@@ -644,15 +647,132 @@ describe("host apply's native collector step (host protocol §The collector step
       verifier,
     ).apply();
     expect(result).toMatchObject({ state: "failed", verification: null });
-    expect(result.state !== "refused" && result.steps.at(-1)).toEqual({
-      name: "collector",
-      status: "failed",
-      reason: "systemctl daemon-reload exited with status 1",
-    });
+    expect(result.state !== "refused" && result.steps.slice(-2)).toEqual([
+      {
+        name: "collector",
+        status: "failed",
+        reason: "systemctl daemon-reload exited with status 1",
+      },
+      { name: "foreman", status: "not_run", reason: null },
+    ]);
     expect(runs()).toBe(0);
     expect(await LOG()).toEndWith(
       "--- fffactory: step collector failed: systemctl daemon-reload exited with status 1\n",
     );
+  });
+});
+
+describe("host apply's native foreman step (host protocol §The foreman step)", () => {
+  const password = (key: string) =>
+    `arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-${key}-AbCdEf` as SecretReference;
+  /** builder-1's projection as the foreman's host: told itself as its one target. */
+  const PLACED = hostProjectionJson(
+    hostProjection(
+      "fff-aaaa1111" as FactoryId,
+      "builder-1" as HostKey,
+      RELEASE,
+      password("builder-1"),
+      undefined,
+      undefined,
+      {
+        dispatch: { enabled: false },
+        targets: [
+          {
+            key: "builder-1" as HostKey,
+            hostname: "fff-aaaa1111-builder-1",
+            paseo_password_secret: password("builder-1"),
+            lanes: { epic: 1, issue: 1 },
+          },
+        ],
+      },
+    ),
+  );
+  const LOG = () => readFile(at(join(WORKER_PATHS.logs, "foreman.log")), "utf8");
+
+  /**
+   * Shell steps run for real; systemctl answers `systemctl`, tailscale the host's tailnet address,
+   * curl the health endpoint `health`, every other tool succeeds.
+   */
+  async function foremanWorker(health: ProcessOutcome = exited(0, "ok")) {
+    await worker();
+    await writeFile(
+      join(RELEASE_DIRECTORY(), "steps/plugins.json"),
+      JSON.stringify({ schema: 1, providers: { claude: { plugins: [] }, codex: { plugins: [] } } }),
+    );
+    const answers: Record<string, ProcessOutcome> = {
+      systemctl: exited(0),
+      tailscale: exited(0, "100.101.102.103\n"),
+      curl: health,
+    };
+    const asked: string[] = [];
+    /** A tool other than bash: systemctl, tailscale and curl asked inside the install lock. */
+    const answer = async (argv: readonly string[]): Promise<ProcessOutcome> => {
+      const tool = basename(String(argv[0]));
+      const outcome = answers[tool];
+      if (outcome === undefined) return exited(tool === "aws" ? 254 : 0, "[]");
+      expect(await flockExclusive(at(WORKER_PATHS.applyLock))).toBeUndefined();
+      // curl by name alone: its arguments are the step's own tests'.
+      asked.push(tool === "curl" ? tool : argv.join(" ").slice("/usr/bin/".length));
+      return outcome;
+    };
+    const run: ProcessRunner = async (argv, timeout, options) =>
+      argv[0] === "/bin/bash" ? bunProcessRunner(argv, timeout, options) : answer(argv);
+    return { run, asked };
+  }
+
+  test("runs last, inside the install lock, restarting the service and waiting for it healthy", async () => {
+    const { run, asked } = await foremanWorker();
+    const result = await realWorkerApplier(
+      applySystem({ run, readInput: async () => PLACED }),
+      fakeVerifier().verifier,
+    ).apply();
+    expect(result.state).toBe("succeeded");
+    const last = { name: "foreman", status: "succeeded" as const, reason: null };
+    expect(result.state !== "refused" && result.steps.at(-1)).toEqual(last);
+    expect((await kept()).steps.at(-1)).toEqual(last);
+    expect(asked).toEqual([
+      "systemctl daemon-reload",
+      "systemctl enable fffactory-foreman.service",
+      "systemctl restart fffactory-foreman.service",
+      "tailscale ip -4",
+      "curl",
+      "systemctl is-active --quiet fffactory-foreman.service",
+    ]);
+    expect(await readFile(at(FOREMAN_CONFIGURATION), "utf8")).toContain('"host_key": "builder-1"');
+    expect(await LOG()).toEndWith(
+      "foreman: fffactory-foreman.service active, its health endpoint answering on the tailnet address\n" +
+        "--- fffactory: step foreman succeeded\n",
+    );
+  });
+
+  test("on a host the foreman is not placed on, that never had it, changes nothing", async () => {
+    const { run, asked } = await foremanWorker();
+    const result = await realWorkerApplier(applySystem({ run }), fakeVerifier().verifier).apply();
+    expect(result.state).toBe("succeeded");
+    expect(asked).toEqual([]);
+    expect(await readFile(at(FOREMAN_CONFIGURATION), "utf8").catch(() => null)).toBeNull();
+    expect(await LOG()).toBe(
+      "foreman: not placed on this host; no service to remove\n--- fffactory: step foreman succeeded\n",
+    );
+  });
+
+  test("an unhealthy service fails the step and the install, before verification", async () => {
+    const { run } = await foremanWorker(exited(7));
+    const { verifier, runs } = fakeVerifier();
+    const result = await realWorkerApplier(
+      applySystem({ run, readInput: async () => PLACED }),
+      verifier,
+    ).apply();
+    expect(result).toMatchObject({ state: "failed", verification: null });
+    const reason =
+      "the foreman's health endpoint did not answer ok on the tailnet address within 60 s";
+    expect(result.state !== "refused" && result.steps.at(-1)).toEqual({
+      name: "foreman",
+      status: "failed",
+      reason,
+    });
+    expect(runs()).toBe(0);
+    expect(await LOG()).toEndWith(`--- fffactory: step foreman failed: ${reason}\n`);
   });
 });
 

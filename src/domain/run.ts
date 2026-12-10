@@ -67,15 +67,34 @@ export type RunStart =
   | { readonly kind: "started"; readonly handle: RunHandle }
   | { readonly kind: "failed"; readonly reason: string };
 
+/** What a waiting run waits on: a tool it asks to use, or a question it asks. */
+export const PENDING_KINDS = ["tool", "question"] as const;
+export type PendingKind = (typeof PENDING_KINDS)[number];
+
+/**
+ * One request a run waits on a person for (`docs/specs/execution-backend.md` §Reading a remote
+ * target): its kind, the tool's name (a question's too: the tool that asks it), its title when
+ * it has one, and its detail when it has one: a tool's command (or the file, query or address it
+ * acts on), a question's text and options.
+ */
+export interface PendingRequest {
+  readonly kind: PendingKind;
+  readonly name: string;
+  readonly title?: string;
+  readonly detail?: string;
+}
+
 /**
  * A run the backend holds: its agent's ID and fffactory state, whether dispatch launched it, and
  * the work dispatch launched it for and the lane it launched it in when the backend reports them
  * (it always does for the runs asked for by their work, or by their lane). A run launched before
- * lanes has none.
+ * lanes has none. A run in `needs_input` read from a remote target also says what it waits on
+ * (`waiting`); the worker's own backend leaves it out.
  */
 export interface Run extends Agent {
   readonly work?: LaunchedWork;
   readonly lane?: Lane;
+  readonly waiting?: readonly PendingRequest[];
 }
 
 /** A worker's runs as its backend read them, or why they could not be read. */

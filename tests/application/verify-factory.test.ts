@@ -2,7 +2,21 @@ import { describe, expect, test } from "bun:test";
 import type { ControlPlaneOutcome } from "../../src/application/apply-control-plane";
 import type { DispatchOutcome } from "../../src/application/apply-dispatch";
 import type { RepositoryOutcome } from "../../src/application/apply-repositories";
-import { verifyFactory, type VerifyFactoryRequest } from "../../src/application/verify-factory";
+import { FOREMAN_INSPECT_TIMEOUT_MS } from "../../src/application/inspect-foreman";
+import {
+  verifyFactory,
+  type VerifyFactoryRequest,
+  verifyForeman,
+} from "../../src/application/verify-factory";
+import type { HostCommandOutcome } from "../../src/application/host-transport";
+import {
+  FOREMAN_INSPECT_COMMAND,
+  type ForemanInspection,
+  foremanInspectionJson,
+} from "../../src/domain/foreman";
+import type { MachineInventory } from "../../src/domain/status";
+import type { PeerView } from "../../src/domain/tailnet";
+import { fakeTransport, machine, peer, peers, TAG } from "../support/fake-workers";
 import type { HostKey } from "../../src/domain/instance";
 import type { Verification } from "../../src/domain/readiness";
 import { repositoryRegistration } from "../../src/domain/repository-registration";
@@ -304,5 +318,306 @@ describe("a worker's repository registration in the verification (plan-apply §A
     const verification = verifyFactory(request({ dispatch: [dispatch] }));
     expect(verification.ready).toBe(true);
     expect(verification.workers[0]?.details).toEqual([]);
+  });
+});
+
+describe("verifying the foreman (plan and apply §Verifying the foreman)", () => {
+  const FOREMAN = "builder-1" as HostKey;
+  const WORKERS = [installed("builder-1"), installed("builder-2")];
+  const ONLINE = peers(peer("fff-abcd1234-builder-1"), peer("fff-abcd1234-builder-2"));
+  const RUNNING: MachineInventory = {
+    kind: "machines",
+    machines: [machine("builder-1", "running", "i-1"), machine("builder-2", "running", "i-2")],
+  };
+
+  function inspectionOf(change: Partial<ForemanInspection> = {}): ForemanInspection {
+    return {
+      protocol_version: 1,
+      hostname: "fff-abcd1234-builder-1",
+      service: "active",
+      configuration: { state: "read" },
+      targets: [
+        { key: "builder-1" as HostKey, state: "readable" },
+        { key: "builder-2" as HostKey, state: "unknown", reason: "Paseo could not be reached" },
+      ],
+      ...change,
+    };
+  }
+
+  const answering = (inspection: ForemanInspection): HostCommandOutcome => ({
+    kind: "completed",
+    exitCode: 0,
+    stdout: foremanInspectionJson(inspection),
+  });
+
+  function verify(
+    options: {
+      readonly answer?: HostCommandOutcome;
+      readonly workers?: readonly WorkerOutcome[];
+      readonly view?: PeerView;
+      readonly inventory?: MachineInventory;
+    } = {},
+  ) {
+    const { transport, calls } = fakeTransport(
+      options.answer === undefined ? {} : { "fff-abcd1234-builder-1": options.answer },
+    );
+    let inventoryReads = 0;
+    const result = verifyForeman(
+      {
+        transport,
+        backendPort: "6767",
+        machines: async () => {
+          inventoryReads += 1;
+          return options.inventory ?? RUNNING;
+        },
+      },
+      {
+        foreman: FOREMAN,
+        workers: options.workers ?? WORKERS,
+        view: options.view ?? ONLINE,
+        tag: TAG,
+      },
+    );
+    return { result, calls, inventoryReads: () => inventoryReads };
+  }
+
+  test("runs host foreman inspect on the foreman's host, and passes when it reads every worker", async () => {
+    const all = inspectionOf({
+      targets: [
+        { key: "builder-1" as HostKey, state: "readable" },
+        { key: "builder-2" as HostKey, state: "readable" },
+      ],
+    });
+    const { result, calls, inventoryReads } = verify({ answer: answering(all) });
+    const verdict = await result;
+    expect(verdict).toMatchObject({
+      key: FOREMAN,
+      state: "inspected",
+      ready: true,
+      summary: "The foreman on builder-1 reads every worker",
+    });
+    expect(
+      calls.map(({ worker, command, timeoutMs }) => [worker.hostname, command, timeoutMs]),
+    ).toEqual([
+      ["fff-abcd1234-builder-1", [...FOREMAN_INSPECT_COMMAND], FOREMAN_INSPECT_TIMEOUT_MS],
+    ]);
+    // Every target read: EC2 is never asked.
+    expect(inventoryReads()).toBe(0);
+  });
+
+  test("a target EC2 reports running and the tailnet online that it cannot read fails, naming the grant", async () => {
+    const { result, inventoryReads } = verify({ answer: answering(inspectionOf()) });
+    const verdict = await result;
+    expect(verdict.ready).toBe(false);
+    expect(verdict.targets as unknown).toEqual([
+      { key: "builder-1", reach: "readable" },
+      {
+        key: "builder-2",
+        reach: "unreadable",
+        reason: "Paseo could not be reached",
+        presence: { running: true, online: true },
+      },
+    ]);
+    expect(verdict.nextActions as unknown).toEqual([
+      {
+        keys: ["builder-2"],
+        action:
+          "Grant the factory's tag (tailscale.tag in factory.json) access to its own hosts on tcp:6767 in the tailnet policy, so the foreman on fff-abcd1234-builder-1 can read their agents, then rerun `fffactory apply`.",
+      },
+    ]);
+    expect(inventoryReads()).toBe(1);
+  });
+
+  test.each([
+    [
+      "stopped",
+      {
+        inventory: {
+          kind: "machines",
+          machines: [
+            machine("builder-1", "running", "i-1"),
+            machine("builder-2", "stopped", "i-2"),
+          ],
+        } as MachineInventory,
+      },
+    ],
+    [
+      "offline",
+      {
+        view: peers(
+          peer("fff-abcd1234-builder-1"),
+          peer("fff-abcd1234-builder-2", { online: false }),
+        ),
+      },
+    ],
+    [
+      "offline, of an EC2 inventory that cannot be read",
+      {
+        inventory: { kind: "unavailable", reason: "AccessDenied" } as MachineInventory,
+        view: peers(
+          peer("fff-abcd1234-builder-1"),
+          peer("fff-abcd1234-builder-2", { online: false }),
+        ),
+      },
+    ],
+  ])("a target it cannot read, %s, is reported unknown and fails nothing", async (_case, given) => {
+    const verdict = await verify({ answer: answering(inspectionOf()), ...given }).result;
+    expect(verdict.ready).toBe(true);
+    expect(verdict.targets?.[1]).toMatchObject({ key: "builder-2", reach: "unknown" });
+    expect(verdict.nextActions).toEqual([]);
+  });
+
+  test("an EC2 inventory that cannot be read judges by the tailnet: an online target it cannot read fails, naming the grant", async () => {
+    const { result, inventoryReads } = verify({
+      answer: answering(inspectionOf()),
+      inventory: { kind: "unavailable", reason: "AccessDenied" },
+    });
+    const verdict = await result;
+    expect(verdict.ready).toBe(false);
+    expect(verdict.targets?.[1] as unknown).toEqual({
+      key: "builder-2",
+      reach: "unreadable",
+      reason: "Paseo could not be reached",
+      presence: { running: null, online: true },
+    });
+    expect(verdict.nextActions.map(({ keys }) => keys) as unknown).toEqual([["builder-2"]]);
+    expect(verdict.nextActions[0]?.action).toContain("tcp:6767");
+    expect(inventoryReads()).toBe(1);
+  });
+
+  test("its host stopped: nothing is checked and nothing fails", async () => {
+    const stopped: WorkerOutcome = {
+      ...identity("builder-1"),
+      kind: "stopped",
+      summary: "Stopped: nothing was sent to it",
+      nextAction: "Start it",
+    };
+    const { result, calls } = verify({ workers: [stopped, installed("builder-2")] });
+    expect(await result).toMatchObject({ state: "stopped", ready: true });
+    expect(calls).toEqual([]);
+  });
+
+  test("its host skipped by the workers stage: not inspected, not ready", async () => {
+    const skipped: WorkerOutcome = {
+      ...identity("builder-1"),
+      kind: "skipped",
+      summary: "Offline in the tailnet",
+      nextAction: "Check that the instance is running",
+    };
+    const { result, calls } = verify({ workers: [skipped, installed("builder-2")] });
+    expect(await result).toMatchObject({ state: "not_inspected", ready: false, nextActions: [] });
+    expect(calls).toEqual([]);
+  });
+
+  test("its host no longer located in the tailnet: not inspected, in the tailnet's words", async () => {
+    const { result, calls } = verify({
+      view: peers(
+        peer("fff-abcd1234-builder-1", { online: false }),
+        peer("fff-abcd1234-builder-2"),
+      ),
+    });
+    const verdict = await result;
+    expect(verdict).toMatchObject({
+      state: "not_inspected",
+      ready: false,
+      summary: "The foreman could not be inspected: Offline in the tailnet",
+    });
+    expect(verdict.nextActions as unknown).toEqual([
+      {
+        keys: ["builder-1"],
+        action:
+          "Check that the instance is running and that Tailscale is up on it, then rerun `fffactory apply`.",
+      },
+    ]);
+    expect(calls).toEqual([]);
+  });
+
+  test.each([
+    ["the connection failing", undefined, "the connection timed out"],
+    [
+      "a non-zero exit",
+      { kind: "completed", exitCode: 1, stdout: "" },
+      "the foreman's inspection exited with status 1",
+    ],
+    [
+      "an answer that is not the document",
+      { kind: "completed", exitCode: 0, stdout: "{}" },
+      "its answer is not a foreman inspection: protocol_version must be an integer",
+    ],
+    [
+      "an answer for another host",
+      {
+        kind: "completed",
+        exitCode: 0,
+        stdout: foremanInspectionJson({ ...inspectionOf(), hostname: "elsewhere" }),
+      },
+      "its answer is for another host",
+    ],
+  ] as const)(
+    "an inspection not had, by %s, fails it with its reason, then a rerun",
+    async (_case, answer, reason) => {
+      const verdict = await verify(answer === undefined ? {} : { answer }).result;
+      expect(verdict).toMatchObject({
+        state: "not_inspected",
+        ready: false,
+        summary: `The foreman could not be inspected: ${reason}`,
+        nextActions: [{ keys: ["builder-1"], action: "Rerun `fffactory apply`" }],
+      });
+    },
+  );
+
+  test("the factory is not ready while the foreman is not, and ready with it otherwise", async () => {
+    const failing = await verify({ answer: answering(inspectionOf()) }).result;
+    const base = request({
+      workers: WORKERS,
+      repositories: [synchronized("builder-1"), synchronized("builder-2")],
+      controlPlane: [applied("builder-1"), applied("builder-2")],
+      dispatch: [activeDispatch("builder-1"), activeDispatch("builder-2")],
+    });
+    const notReady = verifyFactory({ ...base, foreman: failing });
+    expect(notReady.ready).toBe(false);
+    expect(notReady.foreman).toBe(failing);
+    expect(notReady.summary).toBe("The factory is not ready: the foreman needs attention");
+    const unhealthy = verifyFactory({
+      ...base,
+      workers: [
+        installed("builder-1"),
+        {
+          ...identity("builder-2"),
+          kind: "failed",
+          summary: "x",
+          nextAction: "y",
+        } as WorkerOutcome,
+      ],
+      foreman: failing,
+    });
+    expect(unhealthy.summary).toBe(
+      "The factory is not ready: 1 of 2 workers and the foreman need attention",
+    );
+    const passing = { ...failing, ready: true };
+    expect(verifyFactory({ ...base, foreman: passing })).toMatchObject({
+      ready: true,
+      summary: "The factory is ready: every worker is verified end to end",
+    });
+    // Its host skipped, the foreman not inspected: the host's skip says it, not the foreman.
+    const skippedHost: WorkerOutcome = {
+      ...identity("builder-1"),
+      kind: "skipped",
+      summary: "Offline in the tailnet",
+      nextAction: "Check that the instance is running",
+    };
+    const skippedForeman = await verify({ workers: [skippedHost, installed("builder-2")] }).result;
+    expect(
+      verifyFactory({
+        ...base,
+        workers: [skippedHost, installed("builder-2")],
+        foreman: skippedForeman,
+      }),
+    ).toMatchObject({
+      ready: false,
+      summary: "The factory is not ready: 1 of 2 workers need attention",
+    });
+    // No foreman placed: nothing is checked, and the verdict has none.
+    expect(verifyFactory(base).foreman).toBeUndefined();
   });
 });

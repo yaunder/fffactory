@@ -129,7 +129,8 @@ as answering a prompt or ticking now, come later. Until then answering prompts
 stays in Paseo's clients, and stopping dispatch stays with `fffactory`. The
 MCP gateway planned over Paseo
 ([research §The MCP gateway's two questions](../research/paseo-0.20.x.md#the-mcp-gateways-two-questions))
-becomes this surface, not a second central service.
+becomes this surface, not a second central service. The read-only surface
+has shipped ([foreman §The MCP surface](../specs/foreman.md#the-mcp-surface)).
 
 ## factory.json
 
@@ -207,7 +208,8 @@ Indicative, for L1; each phase's plan fixes its own.
 ## Phases
 
 `main` stays usable after every phase; the release follows phase 6. Each
-phase's plan-chat resolves its questions; none is answered here.
+phase's plan-chat resolves its questions; one is marked answered here only once
+its phase has shipped.
 
 1. **Direction on record.** Decision 0003, this design, and pointers to it. No
    behavior; no question left open.
@@ -219,6 +221,14 @@ phase's plan-chat resolves its questions; none is answered here.
 4. **The foreman service and the MCP read surface.** A service on the
    foreman's host reads every worker's runs and serves the read-only tools.
    - The MCP transport, and how the tailnet authorizes its clients.
+     *Answered:* streamable HTTP from `fffactory-foreman.service` on the
+     foreman's host, at `/mcp` on its tailnet IPv4 address, port 6768; every
+     request authorized by tailnet identity, a user's device accepted and every
+     tagged node refused, the operator's tailnet grant deciding which users
+     reach the port
+     ([foreman §The MCP surface](../specs/foreman.md#the-mcp-surface),
+     [§Authorization](../specs/foreman.md#authorization)). Apply installs and
+     verifies it, and `fffactory status` shows it.
 5. **Dispatch across workers.** The foreman launches on any target.
    - Target choice when several workers place a repository.
    - How the foreman invokes worker-side preparation remotely: SSH and a fixed
