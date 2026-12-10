@@ -15,8 +15,12 @@ host projection; no bootstrap change comes with either. On its host, the
 foreman can read every target's runs
 ([§Reading the factory](#reading-the-factory)) and serve them to the operator
 as read-only MCP tools ([§The MCP surface](#the-mcp-surface)), to a user's
-device on the tailnet alone ([§Authorization](#authorization)); nothing
-installs or starts its service yet.
+device on the tailnet alone ([§Authorization](#authorization)). Apply
+installs its service on that host
+([host protocol §The foreman step](host-protocol.md#the-foreman-step)) and
+verifies that it reads every worker
+([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)),
+and `fffactory status` shows it ([status §Foreman](status.md#foreman)).
 
 ## Placement
 
@@ -353,7 +357,8 @@ a peer refused mid-session reads nothing more. The seam is tailnet identity:
 
 A refusal is HTTP 403 with a JSON-RPC error, code `-32001`, its message
 fffactory's words: `a tagged node is refused; the foreman answers a user's
-device only`, or `the peer could not be identified (REASON)`, never tailscaled's
+device only`, or `the peer could not be identified`, with its reason in
+parentheses unless the identity source failed, never tailscaled's
 output or an error's message. Which users reach port 6768 at all is the
 operator's tailnet grant; fffactory never manages tailnet policy.
 
@@ -393,6 +398,7 @@ the first to run it on a host.
 | The inspection: the service's state and every target read (`workerForemanInspector`), its password read as `fffactory-admin` (`ADMIN_INSTANCE_ROLE_AWS_ENV`) | host | `src/host/foreman-inspect.ts`, `src/host/secret-value.ts` |
 | The inspection's document and apply's rule over it (`foremanInspectionJson`, `parseForemanInspection`, `targetReach`, `foremanVerdict`) | domain (pure) | `src/domain/foreman.ts` |
 | Running it and judging it in apply's verification (`inspectForeman`, `verifyForeman`) | application | `src/application/inspect-foreman.ts`, `src/application/verify-factory.ts` |
+| `status` showing it, reported and never judged (`ForemanStatus`, `foremanStatus`, `foremanUnread`; `factoryStatus` running the same inspection) | domain + application | `src/domain/status.ts`, `src/application/status.ts` ([status §Foreman](status.md#foreman)) |
 | The foreman's service and its configuration from the projection (`FOREMAN_SERVICE_UNIT`, `foremanConfigurationOf`) | domain (pure) | `src/domain/foreman-installation.ts` |
 | The `foreman` install step: configuration, unit, restart and health, or removal (`workerForemanStep`) | host | `src/host/foreman-step.ts` |
 

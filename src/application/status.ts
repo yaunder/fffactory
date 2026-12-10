@@ -1,7 +1,8 @@
 /**
  * `fffactory status`: every declared host as the factory's EC2 instances, the operator's
- * tailnet view and the worker's own inspection show it now. Read-only: it takes no lock,
- * writes nothing and stores no result, so an unreachable worker's release is unknown.
+ * tailnet view and the worker's own inspection show it now, and the foreman as `host foreman
+ * inspect` on its host shows it. Read-only: it takes no lock, writes nothing and stores no
+ * result, so an unreachable worker's release, and an unreachable foreman, are unknown.
  */
 import type { AccountExpectation, CredentialSelection } from "../domain/aws-account";
 import { accountExpectation } from "../domain/aws-account";
@@ -18,8 +19,11 @@ import {
   type Release,
 } from "../domain/instance";
 import { hostName } from "../domain/resource-naming";
+import type { ForemanRead } from "../domain/foreman";
 import {
   ec2InventoryCheck,
+  foremanStatus,
+  foremanUnread,
   inspectionVerdict,
   locateWorker,
   type MachineInventory,
@@ -30,10 +34,11 @@ import {
   tailnetCheck,
   type WorkerStatus,
 } from "../domain/status";
-import type { PeerView } from "../domain/tailnet";
+import type { PeerView, WorkerAddress } from "../domain/tailnet";
 import type { CallerIdentity } from "./caller-identity";
 import { type ControlPlane, readAgents } from "./control-plane";
 import type { HostTransport } from "./host-transport";
+import { inspectForeman } from "./inspect-foreman";
 import { inspectWorker } from "./inspect-worker";
 import { inspectRepositories, type RepositoryObservation } from "./inspect-repositories";
 import { inspectDispatch } from "./inspect-dispatch";
@@ -84,6 +89,30 @@ interface Observed {
   readonly tag: string;
 }
 
+/**
+ * A worker's status, and on the foreman's host the foreman's inspection, read beside the
+ * worker's other reads once it shows an active release; undefined when it was not asked.
+ */
+interface HostStatus {
+  readonly worker: WorkerStatus;
+  readonly foreman: ForemanRead | undefined;
+}
+
+async function hostStatus(
+  deps: Pick<StatusDependencies, "transport" | "controlPlane" | "sha256">,
+  target: StatusTarget,
+  observed: Observed,
+  instance: FactoryInstance,
+  host: Host,
+): Promise<HostStatus> {
+  let foreman: Promise<ForemanRead> | undefined;
+  const asksForeman = instance.foreman?.host === host.key;
+  const worker = await workerStatus(deps, target, observed, instance, host, (address) => {
+    if (asksForeman) foreman = inspectForeman(deps.transport, address);
+  });
+  return { worker, foreman: await foreman };
+}
+
 async function workerStatus(
   {
     transport,
@@ -94,6 +123,8 @@ async function workerStatus(
   observed: Observed,
   instance: FactoryInstance,
   host: Host,
+  /** Called once the worker is reached with an active release, beside its other reads. */
+  reached: (worker: WorkerAddress) => void,
 ): Promise<WorkerStatus> {
   const hostname = hostName(target.factoryId, host.key);
   const identity = { key: host.key, hostname };
@@ -138,10 +169,14 @@ async function workerStatus(
       activity: agentActivity(undefined),
       ...verdict,
     };
-  const [repository, dispatch] = await Promise.all([
+  const reads = Promise.all([
     inspectRepositories(transport, location.worker),
     inspectDispatch(transport, location.worker),
   ]);
+  // The foreman's inspection runs as fffactory-admin, never through the activator, so it goes
+  // beside them.
+  reached(location.worker);
+  const [repository, dispatch] = await reads;
   // Only once dispatch has been read: both go through the worker's activator, which runs one
   // operation at a time. The work inspection is never asked for: it can hold the activator for
   // minutes (D12).
@@ -245,6 +280,17 @@ function assessRepositories(
 }
 
 /**
+ * The foreman as its host's status read it: none without one placed, unknown with why when its
+ * host was not asked.
+ */
+function foremanOf(instance: FactoryInstance, hosts: readonly HostStatus[]) {
+  const placed = hosts.find(({ worker }) => worker.key === instance.foreman?.host);
+  if (placed === undefined) return null;
+  const { worker, foreman } = placed;
+  return foremanStatus(worker, foreman ?? { kind: "not_read", reason: foremanUnread(worker) });
+}
+
+/**
  * Checks the account first, even though status changes nothing, then reads the EC2
  * inventory and the tailnet view once and inspects every reachable worker at once.
  */
@@ -267,14 +313,19 @@ export async function factoryStatus(
     deps.machines.list(credentials, aws.region, factoryId),
     deps.peers.view(),
   ]);
-  const workers = await Promise.all(
+  const hosts = await Promise.all(
     (instance.hosts ?? []).map((host) =>
-      workerStatus(deps, target, { inventory, view, tag }, instance, host),
+      hostStatus(deps, target, { inventory, view, tag }, instance, host),
     ),
   );
+  const workers = hosts.map(({ worker }) => worker);
   return {
     kind: "report",
     target,
-    report: statusReport([ec2InventoryCheck(inventory), tailnetCheck(view)], workers),
+    report: statusReport(
+      [ec2InventoryCheck(inventory), tailnetCheck(view)],
+      workers,
+      foremanOf(instance, hosts),
+    ),
   };
 }

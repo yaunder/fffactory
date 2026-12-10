@@ -337,6 +337,11 @@ export interface ForemanInspection {
   readonly targets: readonly InspectedTarget[] | null;
 }
 
+/** `host foreman inspect` as the CLI had it: its document, or why it was not read. */
+export type ForemanRead =
+  | { readonly kind: "inspected"; readonly inspection: ForemanInspection }
+  | { readonly kind: "not_read"; readonly reason: string };
+
 /** Each target read: `listed` is readable, unknown keeps its reason. */
 export function inspectedTargets(reads: readonly TargetRead[]): InspectedTarget[] {
   return reads.map(({ target, runs }) =>

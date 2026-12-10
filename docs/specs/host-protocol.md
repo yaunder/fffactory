@@ -1513,8 +1513,9 @@ and it never takes the host-operation lock. It reads
 ```
 
 What the foreman on this host reads
-([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)).
-Apply's verification runs it on the foreman's host over SSH, unprivileged as
+([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman),
+[status §Foreman](status.md#foreman)).
+Apply's verification, and `fffactory status`, run it on the foreman's host over SSH, unprivileged as
 `fffactory-admin`, with the active release's executable, and not through the
 activator, so it needs no root and never waits on the host-operation lock. It
 reads `/etc/fffactory/foreman.json` (root's, 0644), asks `systemctl is-active

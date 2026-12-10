@@ -6,7 +6,7 @@
  */
 import {
   FOREMAN_INSPECT_COMMAND,
-  type ForemanInspection,
+  type ForemanRead,
   parseForemanInspection,
 } from "../domain/foreman";
 import type { WorkerAddress } from "../domain/tailnet";
@@ -15,10 +15,6 @@ import { transportFailure } from "./inspect-work";
 
 /** Connecting, and the foreman reading every target, each within its own 12 s budget. */
 export const FOREMAN_INSPECT_TIMEOUT_MS = 60_000;
-
-export type ForemanRead =
-  | { readonly kind: "inspected"; readonly inspection: ForemanInspection }
-  | { readonly kind: "not_read"; readonly reason: string };
 
 const notRead = (reason: string): ForemanRead => ({ kind: "not_read", reason });
 

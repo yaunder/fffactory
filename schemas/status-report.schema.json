@@ -4,7 +4,15 @@
   "title": "fffactory status --json report, schema version 2",
   "description": "Consumers must ignore inventory check IDs, and fields, they do not know.",
   "type": "object",
-  "required": ["schema_version", "release", "status", "factory", "inventories", "workers"],
+  "required": [
+    "schema_version",
+    "release",
+    "status",
+    "factory",
+    "inventories",
+    "workers",
+    "foreman"
+  ],
   "properties": {
     "schema_version": { "const": 2 },
     "release": { "$ref": "#/$defs/release" },
@@ -20,7 +28,11 @@
       }
     },
     "inventories": { "type": "array", "items": { "$ref": "#/$defs/check" } },
-    "workers": { "type": "array", "items": { "$ref": "#/$defs/worker" } }
+    "workers": { "type": "array", "items": { "$ref": "#/$defs/worker" } },
+    "foreman": {
+      "description": "The foreman as host foreman inspect on its host shows it; null when factory.json places none. Reported, never judged: it never changes status.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/foreman" }]
+    }
   },
   "$defs": {
     "status": { "enum": ["ready", "not_ready", "error"] },
@@ -193,6 +205,57 @@
           "type": "boolean"
         }
       }
+    },
+    "foreman": {
+      "description": "state inspected: its service as systemd reports it and each target its configuration names, or targets null and reason why the configuration was not read. state unknown: not inspected, reason saying why. reason is null exactly when targets is a list.",
+      "type": "object",
+      "required": ["key", "hostname", "state", "service", "reason", "targets"],
+      "properties": {
+        "key": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "hostname": { "type": "string", "minLength": 1 },
+        "state": { "enum": ["inspected", "unknown"] },
+        "service": {
+          "enum": [
+            "active",
+            "reloading",
+            "refreshing",
+            "inactive",
+            "failed",
+            "activating",
+            "deactivating",
+            "maintenance",
+            "unknown"
+          ]
+        },
+        "reason": { "type": ["string", "null"], "minLength": 1 },
+        "targets": { "type": ["array", "null"], "items": { "$ref": "#/$defs/foreman_target" } }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "state": { "const": "unknown" } } },
+          "then": {
+            "properties": { "service": { "const": "unknown" }, "targets": { "type": "null" } }
+          }
+        },
+        {
+          "if": { "properties": { "targets": { "type": "array" } } },
+          "then": { "properties": { "reason": { "type": "null" } } },
+          "else": { "properties": { "reason": { "type": "string" } } }
+        }
+      ]
+    },
+    "foreman_target": {
+      "description": "A target the foreman reads: readable, or unknown with the reason it could not be read.",
+      "type": "object",
+      "required": ["key", "state", "reason"],
+      "properties": {
+        "key": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "state": { "enum": ["readable", "unknown"] },
+        "reason": { "type": ["string", "null"], "minLength": 1 }
+      },
+      "if": { "properties": { "state": { "const": "readable" } } },
+      "then": { "properties": { "reason": { "type": "null" } } },
+      "else": { "properties": { "reason": { "type": "string" } } }
     },
     "enrollment": {
       "type": "object",

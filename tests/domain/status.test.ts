@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { ready } from "../../src/domain/check-result";
+import type { ForemanInspection } from "../../src/domain/foreman";
 import type { HostInspection } from "../../src/domain/host-protocol";
 import type { HostKey } from "../../src/domain/instance";
 import {
   ec2InventoryCheck,
+  foremanStatus,
+  foremanUnread,
   inspectedFacts,
   inspectionVerdict,
   locateWorker,
@@ -502,5 +505,95 @@ describe("the report", () => {
     expect(statusReport([check], [worker("stopped"), worker("not_ready")]).status).toBe(
       "not_ready",
     );
+  });
+});
+
+describe("the foreman (status §Foreman)", () => {
+  const FOREMAN = { key: KEY, hostname: HOSTNAME };
+  const inspected = (
+    targets: ForemanInspection["targets"],
+    configuration: ForemanInspection["configuration"] = { state: "read" },
+    service: ForemanInspection["service"] = "active",
+  ): ForemanInspection => ({
+    protocol_version: 1,
+    hostname: HOSTNAME,
+    service,
+    configuration,
+    targets,
+  });
+
+  test("an inspected foreman carries its service and each target, readable or unknown with why", () => {
+    const targets = [
+      { key: KEY, state: "readable" as const },
+      {
+        key: "builder-2" as HostKey,
+        state: "unknown" as const,
+        reason: "Paseo could not be reached",
+      },
+    ];
+    expect(foremanStatus(FOREMAN, { kind: "inspected", inspection: inspected(targets) })).toEqual({
+      key: KEY,
+      hostname: HOSTNAME,
+      state: "inspected",
+      service: "active",
+      reason: null,
+      targets,
+    });
+  });
+
+  test("a foreman whose configuration was not read has no targets, saying why", () => {
+    const inspection = inspected(
+      null,
+      { state: "unreadable", reason: "/etc/fffactory/foreman.json is missing" },
+      "inactive",
+    );
+    expect(foremanStatus(FOREMAN, { kind: "inspected", inspection })).toEqual({
+      key: KEY,
+      hostname: HOSTNAME,
+      state: "inspected",
+      service: "inactive",
+      reason: "/etc/fffactory/foreman.json is missing",
+      targets: null,
+    });
+  });
+
+  test("a foreman not inspected is unknown, never empty", () => {
+    expect(
+      foremanStatus(FOREMAN, { kind: "not_read", reason: "SSH could not reach it: timed out" }),
+    ).toEqual({
+      key: KEY,
+      hostname: HOSTNAME,
+      state: "unknown",
+      service: "unknown",
+      reason: "SSH could not reach it: timed out",
+      targets: null,
+    });
+  });
+
+  test("why the foreman's host was not asked: stopped, not inspected, or without a release", () => {
+    const host = (status: WorkerStatus["status"], summary: string, release: string) =>
+      ({ status, summary, release }) as WorkerStatus;
+    expect(foremanUnread(host("stopped", "Stopped", "unknown"))).toBe("its host is stopped");
+    expect(foremanUnread(host("not_ready", "Offline in the tailnet", "unknown"))).toBe(
+      "its host was not inspected: Offline in the tailnet",
+    );
+    expect(foremanUnread(host("not_ready", "No release is installed", "none"))).toBe(
+      "its host has no active release",
+    );
+    expect(foremanUnread(host("not_ready", "Its active release is damaged", "broken"))).toBe(
+      "its host has no active release",
+    );
+  });
+
+  test("the report carries the foreman, null when none is placed, and is never judged by it", () => {
+    const check = ready({ id: "x", title: "X" }, "fine");
+    const foreman = foremanStatus(FOREMAN, { kind: "not_read", reason: "its host is stopped" });
+    expect(statusReport([check], []).foreman).toBeNull();
+    expect(statusReport([check], [], foreman)).toEqual({
+      status: "ready",
+      inventories: [check],
+      workers: [],
+      foreman,
+    });
   });
 });

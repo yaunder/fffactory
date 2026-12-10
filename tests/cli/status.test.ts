@@ -12,6 +12,7 @@ import {
   fakeMachineInventory,
   fakeTailnet,
   fakeTransport,
+  foremanInspectionAnswer,
   inspection,
   installed,
   machine,
@@ -77,7 +78,14 @@ const RUNNING = fakeMachineInventory({
   ],
 }).machines;
 
-function ready() {
+/** builder-1's foreman, reading each of `targets`, or unknown with the reason it maps to. */
+function foremanReads(
+  targets: Readonly<Record<string, string | null>> = { "builder-1": null, "builder-2": null },
+) {
+  return foremanInspectionAnswer(B1, targets);
+}
+
+function ready(foreman = foremanReads()) {
   return fakeTransport({
     [B1]: statusAnswers(
       readyWorker(
@@ -89,6 +97,11 @@ function ready() {
         EXAMPLE_ARCHIVE,
         B1_FOREMAN,
       ),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      foreman,
     ),
     [B2]: statusAnswers(
       readyWorker("example", "builder-2", "0.1.0", B2_PASEO_SECRET, undefined, EXAMPLE_ARCHIVE),
@@ -142,10 +155,12 @@ describe("fffactory status exit codes", () => {
     );
     expect(await run(["status"], context)).toBe(0);
     expect(err).toEqual([]);
-    expect(out.slice(-5)).toEqual([
+    expect(out.slice(-7)).toEqual([
       "Workers:",
       "  none declared",
       "  Next: Declare a host in factory.json's hosts, then create it with `fffactory apply`.",
+      "",
+      "Foreman: none placed",
       "",
       "Ready: no workers are declared.",
     ]);
@@ -160,7 +175,7 @@ describe("fffactory status exit codes", () => {
     );
     expect(await run(["status", "--json"], json.context)).toBe(0);
     const document = JSON.parse(json.out.join("\n"));
-    expect(document).toMatchObject({ status: "ready", workers: [] });
+    expect(document).toMatchObject({ status: "ready", workers: [], foreman: null });
     expect(schemaAccepts(document)).toBe(true);
   });
 
@@ -293,6 +308,8 @@ describe("fffactory status human output", () => {
         "             Machine: running (i-0000000000000000b); Tailscale: online; Release: 0.1.0; Repositories: synchronized; Dispatch: not_requested",
         "             Agents: 1 working, 2 finished (busy)",
         "",
+        "Foreman: builder-1 · unknown (its host was not inspected: Offline in the tailnet)",
+        "",
         "Not ready: 1 of 4 entries needs attention.",
       ].join("\n"),
     );
@@ -353,7 +370,7 @@ describe("fffactory status, a stopped worker (status §Workers)", () => {
   test("exits 0, shows it stopped with the start command and never connects to it", async () => {
     const { context, out, transport } = stoppedScenario();
     expect(await run(["status"], context)).toBe(0);
-    expect(out.slice(-10)).toEqual([
+    expect(out.slice(-12)).toEqual([
       "Workers:",
       `  stopped    builder-1 (${B1}): Stopped`,
       "             Machine: stopped (i-0000000000000000a); Tailscale: not_checked; Release: unknown; Repositories: unknown; Dispatch: unknown",
@@ -362,6 +379,8 @@ describe("fffactory status, a stopped worker (status §Workers)", () => {
       `  ready      builder-2 (${B2}): Ready on release 0.1.0`,
       "             Machine: running (i-0000000000000000b); Tailscale: online; Release: 0.1.0; Repositories: synchronized; Dispatch: not_requested",
       "             Agents: 1 finished (idle)",
+      "",
+      "Foreman: builder-1 · unknown (its host is stopped)",
       "",
       "Ready: 1 of 2 workers is ready; 1 is stopped.",
     ]);
@@ -628,5 +647,123 @@ describe("fffactory status --json", () => {
     const document = JSON.parse(out[0] ?? "");
     expect(schemaAccepts(document)).toBe(true);
     expect(document.workers.map((w: { release: string }) => w.release)).toEqual(["none", "broken"]);
+  });
+});
+
+describe("fffactory status, the foreman (status §Foreman)", () => {
+  /** Both workers ready; builder-1's foreman reads builder-1 and cannot read builder-2. */
+  function foremanScenario(foreman = foremanReads()) {
+    return harness(
+      store(),
+      {},
+      {
+        machines: RUNNING,
+        tailnet: fakeTailnet(peers(peer(B1), peer(B2))).tailnet,
+        transport: ready(foreman).transport,
+      },
+    );
+  }
+
+  test("shows its host, service and the workers it reads, each one it cannot read unknown with why", async () => {
+    const { context, out } = foremanScenario(
+      foremanReads({ "builder-1": null, "builder-2": "Paseo could not be reached" }),
+    );
+    // Reported, never judged: every worker ready, the report is ready.
+    expect(await run(["status"], context)).toBe(0);
+    expect(out.slice(-5)).toEqual([
+      "",
+      "Foreman: builder-1 · service active · reads 1/2 workers",
+      "  builder-2: unknown (Paseo could not be reached)",
+      "",
+      "Ready: all 2 workers are ready.",
+    ]);
+  });
+
+  test("reading every worker, one line", async () => {
+    const { context, out } = foremanScenario();
+    expect(await run(["status"], context)).toBe(0);
+    expect(out).toContain("Foreman: builder-1 · service active · reads 2/2 workers");
+  });
+
+  test("its JSON object carries each target, readable or unknown with why, and validates", async () => {
+    const { context, out } = foremanScenario(
+      foremanReads({ "builder-1": null, "builder-2": "Paseo could not be reached" }),
+    );
+    expect(await run(["status", "--json"], context)).toBe(0);
+    const document = JSON.parse(out[0] ?? "");
+    expect(schemaAccepts(document)).toBe(true);
+    expect(document.schema_version).toBe(2);
+    expect(document.foreman).toEqual({
+      key: "builder-1",
+      hostname: B1,
+      state: "inspected",
+      service: "active",
+      reason: null,
+      targets: [
+        { key: "builder-1", state: "readable", reason: null },
+        { key: "builder-2", state: "unknown", reason: "Paseo could not be reached" },
+      ],
+    });
+  });
+
+  test("an inspection that cannot be had is unknown, with why, and validates", async () => {
+    const { context, out } = foremanScenario({ kind: "completed", exitCode: 2, stdout: "" });
+    expect(await run(["status"], context)).toBe(0);
+    expect(out).toContain(
+      "Foreman: builder-1 · unknown (the foreman's inspection exited with status 2)",
+    );
+    const json = foremanScenario({ kind: "completed", exitCode: 2, stdout: "" });
+    expect(await run(["status", "--json"], json.context)).toBe(0);
+    const document = JSON.parse(json.out[0] ?? "");
+    expect(schemaAccepts(document)).toBe(true);
+    expect(document.foreman).toMatchObject({ state: "unknown", service: "unknown", targets: null });
+  });
+
+  test("none placed: its line says so and JSON's foreman is null", async () => {
+    const transport = ready();
+    const { context, out } = harness(
+      store({ foreman: undefined }),
+      {},
+      {
+        machines: RUNNING,
+        tailnet: fakeTailnet(peers(peer(B1), peer(B2))).tailnet,
+        transport: transport.transport,
+      },
+    );
+    await run(["status"], context);
+    expect(out).toContain("Foreman: none placed");
+    await run(["status", "--json"], context);
+    const document = JSON.parse(out.at(-1) ?? "");
+    expect(document.foreman).toBeNull();
+    expect(schemaAccepts(document)).toBe(true);
+    expect(transport.calls.some(({ command }) => command.includes("foreman"))).toBe(false);
+  });
+
+  test("the schema refuses a foreman object that breaks its rules", () => {
+    const base = {
+      key: "builder-1",
+      hostname: B1,
+      state: "inspected",
+      service: "active",
+      reason: null,
+      targets: [],
+    };
+    const document = (foreman: unknown) => ({ ...expected, foreman });
+    expect(schemaAccepts(document(base))).toBe(true);
+    expect(schemaAccepts(document({ ...base, reason: "x" }))).toBe(false);
+    expect(schemaAccepts(document({ ...base, targets: null }))).toBe(false);
+    expect(schemaAccepts(document({ ...base, state: "unknown", reason: "x", targets: null }))).toBe(
+      false,
+    );
+    expect(
+      schemaAccepts(
+        document({ ...base, targets: [{ key: "builder-2", state: "unknown", reason: null }] }),
+      ),
+    ).toBe(false);
+    expect(
+      schemaAccepts(
+        document({ ...base, targets: [{ key: "builder-2", state: "readable", reason: "x" }] }),
+      ),
+    ).toBe(false);
   });
 });

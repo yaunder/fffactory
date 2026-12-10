@@ -356,8 +356,32 @@ export function workAnswer(
 }
 
 /**
- * A worker answering status's read-only host protocol commands, and terminate's work
- * inspection with `work` (by default: no checkout holds any work).
+ * `host foreman inspect`'s answer on `hostname`: its service `service` and each of `targets`
+ * readable, or unknown with the reason it maps to.
+ */
+export function foremanInspectionAnswer(
+  hostname: string,
+  targets: Readonly<Record<string, string | null>>,
+  service: ForemanInspection["service"] = "active",
+): HostCommandOutcome {
+  const inspection: ForemanInspection = {
+    protocol_version: HOST_PROTOCOL_VERSION,
+    hostname,
+    service,
+    configuration: { state: "read" },
+    targets: Object.entries(targets).map(([key, reason]) =>
+      reason === null
+        ? { key: key as HostKey, state: "readable" as const }
+        : { key: key as HostKey, state: "unknown" as const, reason },
+    ),
+  };
+  return { kind: "completed", exitCode: 0, stdout: foremanInspectionJson(inspection) };
+}
+
+/**
+ * A worker answering status's read-only host protocol commands, `host foreman inspect` with
+ * `foreman` (by default as a shell that cannot find it), and terminate's work inspection with
+ * `work` (by default: no checkout holds any work).
  */
 export function statusAnswers(
   document: HostInspection,
@@ -370,8 +394,10 @@ export function statusAnswers(
     changed: false,
   },
   work: HostCommandOutcome = workAnswer(document.hostname),
+  foreman: HostCommandOutcome = NOT_FOUND,
 ): Answer {
   return (command) => {
+    if (command.includes("foreman")) return foreman;
     if (command.includes("work")) return work;
     if (command.includes("dispatch")) return dispatchAnswer(dispatch);
     return command.includes("repositories")

@@ -122,5 +122,13 @@
         ]
       }
     }
-  ]
+  ],
+  "foreman": {
+    "key": "builder-1",
+    "hostname": "example-builder-1",
+    "state": "unknown",
+    "service": "unknown",
+    "reason": "its host was not inspected: Offline in the tailnet",
+    "targets": null
+  }
 }
