@@ -45,6 +45,7 @@ import {
 } from "../../src/host/peer-identity";
 import { INSTANCE_ROLE_AWS_ENV } from "../../src/host/secret-value";
 import type { ProcessOptions, ProcessOutcome } from "../../src/infrastructure/local-tool-probe";
+import { readTarget } from "../support/fake-dispatch-target";
 
 const RELEASE = "0.0.12" as Release;
 const FACTORY = "fff-aaaa1111" as FactoryId;
@@ -378,7 +379,7 @@ describe("host foreman serve (foreman §The MCP surface)", () => {
 
   async function seams(overrides: Partial<ForemanSeams> = {}): Promise<ForemanSeams> {
     const listed: WorkerRuns = { kind: "listed", runs: [] };
-    const target: DispatchTarget = { runs: async () => listed };
+    const target: DispatchTarget = readTarget(async () => listed);
     return {
       port: await freePort(),
       address: { ipv4: async () => ({ ok: true, address: "127.0.0.1" }) },

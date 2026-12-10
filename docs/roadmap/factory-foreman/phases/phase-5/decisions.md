@@ -81,6 +81,27 @@ Settled upstream (not reopened here):
      - remove `lanes` from the projection now: a protocol change phase 6 makes moot.
    Confidence: medium
 
+✓ How a remote run is launched (amended 2026-12-10)
+   Chose (as planned): `startRun` on the dispatch-target port, launching through the target's
+     Paseo daemon with `@getpaseo/client`, as the CLI launch the local adapter makes.
+   Amendment, 2026-12-10, from task 2's required proof: the planned single request,
+     `agents.create` with `worktree: {mode: "branch-off", newBranch, base}`, does not match the CLI.
+     Paseo 0.20.3's daemon makes `newBranch` the worktree's slug with no branch name
+     (`agent/create-agent-lifecycle-dispatch.js`, `createWorktreeForRequest`), `worktree-core.js`
+     slugifies it (lowercase, `/` to `-`), and `paseo-worktree-service.js`
+     (`maybeMarkFirstAgentBranchAutoNameEligible`) marks it a placeholder renamed after the first
+     prompt: the run would not be on the dispatcher's branch. The adapter instead makes the CLI's
+     own two requests, as `paseo run --new-workspace worktree --worktree-mode branch-off` does:
+     `workspaces.create({source: {kind: "worktree", cwd, action: "branch-off", branchName,
+     baseBranch}})`, then that workspace's `agents.create({config: {provider, modeId}, labels,
+     prompt})`. A caller-named `branchName` is never renamed. A failure between the two leaves an
+     empty worktree workspace, as the CLI's launch would; it is reported `failed`.
+   Evidence: execution-backend spec §The same launch as `paseo run`; `tests/host/paseo-remote.test.ts`
+     replays the local adapter's `paseo run` arguments through the pinned `DaemonClient` and
+     compares the daemon's requests with the adapter's.
+   Confidence: high (proved against the pinned client; the server behavior read from 0.20.3's
+     published package).
+
 ✓ Target choice
    Chose: candidates are the targets that place the work's repository, were read, and have a
      free slot in the work's lane. Pick the one with the most free slots in that lane, ties in

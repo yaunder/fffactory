@@ -1,28 +1,37 @@
 /**
- * The remote Paseo adapter (`docs/specs/execution-backend.md` §Reading a remote target) against
- * a loopback fake of a worker's daemon (`support/fake-paseo-daemon.ts`), through the pinned
+ * The remote Paseo adapter (`docs/specs/execution-backend.md` §A remote target) against a
+ * loopback fake of a worker's daemon (`support/fake-paseo-daemon.ts`), through the pinned
  * `@getpaseo/client` itself: the agents it lists in fffactory's states, what a waiting one waits
- * on, every failure unknown with fffactory's reason and never an empty list, the password read
- * by its reference at each call and never shown, and the client bundled into a compiled
- * executable.
+ * on, every failure unknown with fffactory's reason and never an empty list; a launch's two
+ * requests, the local adapter's `paseo run` launch's field for field, its handle checked and
+ * every failure in fffactory's words; the password read by its reference at each call and never
+ * shown, and the client bundled into a compiled executable.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ForemanTarget } from "../../src/domain/host-projection";
-import type { HostKey, SecretReference } from "../../src/domain/instance";
-import type { WorkerRuns } from "../../src/domain/run";
+import type { HostKey, Release, SecretReference } from "../../src/domain/instance";
+import type { RunRequest, RunStart, WorkerRuns } from "../../src/domain/run";
 import { SecretMaterial } from "../../src/domain/secrets";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
+import { paseoBackend } from "../../src/host/paseo-backend";
 import { paseoDaemonUrl, paseoRemote } from "../../src/host/paseo-remote";
 import type { SecretValue } from "../../src/host/secret-value";
+import type { ProcessRunner } from "../../src/infrastructure/local-tool-probe";
 import {
   agentSnapshot,
   type FakeDaemon,
   type FakeDaemonOptions,
   fakePaseoDaemon,
+  LAUNCHED_AGENT,
+  LAUNCHED_WORKSPACE,
+  REFUSAL,
+  WORKTREE_DIRECTORY,
 } from "../support/fake-paseo-daemon";
+import { system } from "./worker-scenarios";
 
 const ROOT = join(import.meta.dir, "../..");
 /** A bearer-safe password, as the client sends it at the upgrade. */
@@ -127,7 +136,7 @@ const DISPATCHED_EPIC = {
   "factory-dispatched-at": "20261210T100000Z",
 };
 
-describe("a remote target's runs in fffactory's states (§Reading a remote target)", () => {
+describe("a remote target's runs in fffactory's states (§Reading)", () => {
   test("lists every agent, background ones too, by the local adapter's mapping", async () => {
     const at = daemon({
       agents: [
@@ -406,7 +415,7 @@ describe("a remote target's runs in fffactory's states (§Reading a remote targe
   });
 });
 
-describe("the target's password (§Reading a remote target)", () => {
+describe("the target's password (§A remote target)", () => {
   test("is read by the target's reference at every call, never kept between them", async () => {
     const at = daemon();
     const secret = secrets();
@@ -554,6 +563,377 @@ describe("anything it cannot read is unknown with a reason, never an empty list"
       for (const password of [PASSWORD, SPACED_PASSWORD, "Wrong-pw-1"])
         expect(text).not.toContain(password);
       expect(text).not.toMatch(/ws:\/\//);
+      for (const spy of logged) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of logged) spy.mockRestore();
+    }
+  });
+});
+
+/** A request to start a run, as the dispatcher makes it (`paseo-backend.test.ts`'s). */
+const REQUEST: RunRequest = {
+  launch: { kind: "epic", repository: "product", workItem: 101, attempt: "20261109T070503Z" },
+  checkout: "/workspace/repos/product",
+  base: "origin/main",
+  branch: "dispatch/epic-101-20261109T070503Z",
+  invocation: "/fff:work-epic 101\n\nWork it.",
+  agent: { provider: "codex", model: "configured-model", mode: "default" },
+};
+const LABELS = {
+  "factory-dispatch": "true",
+  "factory-repository": "product",
+  "factory-epic": "101",
+  "factory-lane": "epic",
+  "factory-dispatched-at": "20261109T070503Z",
+};
+
+/** Each creation request the daemon received, without the IDs the client draws at random. */
+const sent = (at: FakeDaemon) =>
+  at.creations.map(({ requestId: _r, idempotencyKey: _i, ...request }) => request);
+
+/** The two requests 0.20.3's daemon receives for `REQUEST`: the worktree workspace, then its agent. */
+const LAUNCH_REQUESTS = [
+  {
+    type: "workspace.create.request",
+    source: {
+      kind: "worktree",
+      cwd: "/workspace/repos/product",
+      action: "branch-off",
+      baseBranch: "origin/main",
+      branchName: "dispatch/epic-101-20261109T070503Z",
+    },
+    subscribe: true,
+  },
+  {
+    type: "agent.create.request",
+    config: {
+      provider: "codex",
+      cwd: WORKTREE_DIRECTORY,
+      modeId: "default",
+      model: "configured-model",
+    },
+    workspaceId: LAUNCHED_WORKSPACE,
+    initialPrompt: "/fff:work-epic 101\n\nWork it.",
+    labels: LABELS,
+    subscribe: true,
+  },
+];
+
+/** The local adapter's `paseo run` arguments for `request`, after the auth wrapper. */
+async function localLaunch(request: RunRequest): Promise<readonly string[]> {
+  let launched: readonly string[] = [];
+  const run: ProcessRunner = async (argv) => {
+    launched = argv;
+    return { kind: "exited", exitCode: 0, stdout: '{"agentId":"agent-1"}\n', stderr: "" };
+  };
+  const worker = {
+    ...system("/worker"),
+    run,
+    now: () => new Date(0),
+    isRoot: () => false,
+    readInput: async () => "",
+    release: "0.3.0" as Release,
+    lock: async () => ({ release: () => {} }),
+  };
+  await paseoBackend(worker, 60_000, { HOME: "/home/factory" }).startRun(request);
+  return launched.slice(launched.findIndex((arg) => arg.endsWith("/paseo-auth.sh")) + 1);
+}
+
+/** `paseo run`'s switches, which take no value. */
+const SWITCHES = new Set(["--no-wait", "--json"]);
+
+/** `paseo run`'s flags as its parser reads them: every value, `--label` repeated, the prompt last. */
+function runFlags(argv: readonly string[]) {
+  const [verb, ...rest] = argv;
+  expect(verb).toBe("run");
+  const options = rest.slice(0, -1).filter((arg) => !SWITCHES.has(arg));
+  const pairs = options.flatMap((name, at) =>
+    at % 2 === 0 ? [[name, options[at + 1] ?? ""] as const] : [],
+  );
+  const labels = Object.fromEntries(
+    pairs
+      .filter(([name]) => name === "--label")
+      .map(([, value]) => [
+        value.slice(0, value.indexOf("=")),
+        value.slice(value.indexOf("=") + 1),
+      ]),
+  );
+  const values = new Map(pairs.filter(([name]) => name !== "--label"));
+  // Any other flag changes the launch, and this proof with it.
+  expect([...values.keys()].sort()).toEqual(
+    [
+      "--base",
+      "--cwd",
+      "--mode",
+      "--new-branch",
+      "--new-workspace",
+      "--provider",
+      "--worktree-mode",
+    ].sort(),
+  );
+  expect([values.get("--new-workspace"), values.get("--worktree-mode")]).toEqual([
+    "worktree",
+    "branch-off",
+  ]);
+  const flag = (name: string) => values.get(name) ?? "";
+  return { flag, labels, prompt: rest.at(-1) ?? "" };
+}
+
+/**
+ * What `paseo run` 0.20.3 asks of its daemon for `argv`, step for step as its source does (the
+ * `run` command, `dist/chunks/chunk-IU2U62WU.js` of `@getpaseo/cli`, with the worktree source of
+ * `chunk-JPNJ6ZEH.js` and the provider parse of `chunk-SVL2NWWI.js`), through the same pinned
+ * `DaemonClient` the CLI bundles: the worktree workspace from `--cwd`, branching `--new-branch`
+ * off `--base`, then the agent in that workspace's directory, `provider/model` split at its first
+ * slash, `--mode` its mode, the labels and the prompt. No caller agent: the local launch drops
+ * `PASEO_AGENT_ID`, the only thing the CLI names one from.
+ */
+async function cliRun(url: string, argv: readonly string[]): Promise<void> {
+  const { flag, labels, prompt } = runFlags(argv);
+  const selection = flag("--provider");
+  const slash = selection.indexOf("/");
+  const client = new DaemonClient({
+    url,
+    clientId: "cli",
+    password: PASSWORD,
+    logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } as never,
+    reconnect: { enabled: false },
+  });
+  await client.connect();
+  try {
+    const created = await client.createWorkspace({
+      source: {
+        kind: "worktree",
+        cwd: flag("--cwd"),
+        action: "branch-off",
+        branchName: flag("--new-branch"),
+        baseBranch: flag("--base"),
+      },
+    });
+    const workspace = created.workspace;
+    if (workspace === null) throw new Error("no workspace");
+    await client.createAgent({
+      provider: selection.slice(0, slash),
+      cwd: workspace.workspaceDirectory ?? flag("--cwd"),
+      workspaceId: workspace.id,
+      modeId: flag("--mode"),
+      model: selection.slice(slash + 1),
+      initialPrompt: prompt,
+      labels,
+    });
+  } finally {
+    await client.close();
+  }
+}
+
+describe("launching on a remote target (§Launching)", () => {
+  test("creates a branch-off worktree workspace from the checkout, then its agent, and answers its ID", async () => {
+    const at = daemon();
+    const asked = secrets();
+    expect(await remote(at, { secret: asked }).startRun(REQUEST)).toEqual({
+      kind: "started",
+      handle: { id: LAUNCHED_AGENT },
+    });
+    expect(sent(at)).toEqual(LAUNCH_REQUESTS);
+    expect(asked.asked).toEqual([ARN]);
+    expect(await settled(at)).toBe(0);
+  });
+
+  test("its requests are the local adapter's `paseo run` launch's, field for field", async () => {
+    const argv = await localLaunch(REQUEST);
+    const cli = daemon();
+    await cliRun(cli.url, argv);
+    const remoteDaemon = daemon();
+    expect((await remote(remoteDaemon).startRun(REQUEST)).kind).toBe("started");
+    expect(sent(remoteDaemon)).toEqual(sent(cli));
+    expect(sent(cli)).toEqual(LAUNCH_REQUESTS);
+  });
+
+  test("names the run's branch, so 0.20.3 never slugifies or renames it, and never asks the agent for a worktree", async () => {
+    const at = daemon();
+    await remote(at).startRun(REQUEST);
+    const [workspace, agent] = at.creations;
+    const source = (workspace?.source ?? {}) as Record<string, unknown>;
+    expect(source.branchName).toBe(REQUEST.branch);
+    expect(source).not.toHaveProperty("worktreeSlug");
+    expect(agent).not.toHaveProperty("worktree");
+    expect(agent).not.toHaveProperty("background");
+    expect(agent).not.toHaveProperty("callerAgentId");
+  });
+
+  test("the run it started reads back as dispatched for its work, in its lane, working", async () => {
+    const at = daemon();
+    const target = remote(at);
+    expect((await target.startRun(REQUEST)).kind).toBe("started");
+    expect(await target.runs()).toEqual({
+      kind: "listed",
+      runs: [
+        {
+          id: LAUNCHED_AGENT,
+          state: "working",
+          dispatched: true,
+          work: { kind: "epic", repository: "product", workItem: 101 },
+          lane: "epic",
+        },
+      ],
+    });
+  });
+
+  test("labels an issue's launch with its number and the issue lane, never as an epic", async () => {
+    const at = daemon();
+    const issue: RunRequest = {
+      ...REQUEST,
+      launch: { kind: "issue", repository: "product", workItem: 7, attempt: "20261109T070503Z" },
+      branch: "dispatch/issue-7-20261109T070503Z",
+      invocation: "/fff:work-issue 7\n\nWork it.",
+    };
+    expect((await remote(at).startRun(issue)).kind).toBe("started");
+    expect(at.creations[1]?.labels).toEqual({
+      "factory-dispatch": "true",
+      "factory-repository": "product",
+      "factory-issue": "7",
+      "factory-lane": "issue",
+      "factory-dispatched-at": "20261109T070503Z",
+    });
+  });
+});
+
+/** Every way a launch fails, each with the reason it answers. */
+const LAUNCH_FAILURES: readonly (readonly [
+  string,
+  () => { readonly target: DispatchTarget; readonly daemon?: FakeDaemon },
+  string,
+])[] = [
+  [
+    "the connection is refused",
+    () => ({ target: remote("ws://127.0.0.1:1/ws") }),
+    "Paseo could not be reached",
+  ],
+  [
+    "the daemon never answers the hello",
+    () => {
+      const at = daemon({ behavior: "silent" });
+      return { target: remote(at, { budgetMs: 300 }), daemon: at };
+    },
+    "starting a Paseo run timed out",
+  ],
+  [
+    "the password is refused",
+    () => {
+      const at = daemon();
+      return { target: remote(at, { secret: secrets(ok("Wrong-pw-1")) }), daemon: at };
+    },
+    "Paseo refused its password",
+  ],
+  [
+    "the daemon refuses the connection for another reason",
+    () => {
+      const at = daemon({ behavior: "incompatible" });
+      return { target: remote(at), daemon: at };
+    },
+    "Paseo refused the connection",
+  ],
+  [
+    "the daemon refuses the workspace",
+    () => {
+      const at = daemon({ launch: "workspace_refused" });
+      return { target: remote(at), daemon: at };
+    },
+    "Paseo could not create the run's workspace",
+  ],
+  [
+    "the daemon never answers the workspace",
+    () => {
+      const at = daemon({ launch: "workspace_hangs" });
+      return { target: remote(at, { budgetMs: 300 }), daemon: at };
+    },
+    "starting a Paseo run timed out",
+  ],
+  [
+    "the daemon refuses the agent",
+    () => {
+      const at = daemon({ launch: "agent_refused" });
+      return { target: remote(at), daemon: at };
+    },
+    "Paseo created the run's workspace but could not start its agent",
+  ],
+  [
+    "the daemon never answers the agent",
+    () => {
+      const at = daemon({ launch: "agent_hangs" });
+      return { target: remote(at, { budgetMs: 300 }), daemon: at };
+    },
+    "starting a Paseo run timed out",
+  ],
+  [
+    "the agent's ID could be read as an option",
+    () => {
+      const at = daemon({ launch: "invalid_agent_id" });
+      return { target: remote(at), daemon: at };
+    },
+    "Paseo's answer to the run was invalid",
+  ],
+  [
+    "the password cannot be read",
+    () => ({
+      target: remote(daemon(), {
+        secret: secrets({ ok: false, reason: "reading its secret failed (AccessDeniedException)" }),
+      }),
+    }),
+    "Paseo password: reading its secret failed (AccessDeniedException)",
+  ],
+  [
+    "the password's secret is empty",
+    () => ({ target: remote(daemon(), { secret: secrets(ok(" \n")) }) }),
+    "Paseo password: its secret is empty",
+  ],
+  [
+    "reading the password outlasts the budget",
+    () => ({
+      target: remote(daemon(), { budgetMs: 200, secret: secrets(() => new Promise(() => {})) }),
+    }),
+    "starting a Paseo run timed out",
+  ],
+  [
+    "the target references no password",
+    () => ({
+      target: remote(daemon(), { target: { key: TARGET.key, hostname: TARGET.hostname } }),
+    }),
+    "Paseo password: it is not referenced",
+  ],
+];
+
+describe("a launch that fails says why in fffactory's words alone", () => {
+  test.each(LAUNCH_FAILURES)("%s", async (_, failing, reason) => {
+    const { target, daemon: at } = failing();
+    expect(await target.startRun(REQUEST)).toEqual({ kind: "failed", reason });
+    if (at !== undefined) expect(await settled(at)).toBe(0);
+  });
+
+  test("the whole launch, the password's read included, ends within the budget", async () => {
+    const at = daemon({ launch: "agent_hangs" });
+    const started = Date.now();
+    await remote(at, { budgetMs: 300 }).startRun(REQUEST);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  test("never a password, the daemon's address or its words in a result, nor anything logged", async () => {
+    const logged = [
+      spyOn(console, "log"),
+      spyOn(console, "warn"),
+      spyOn(console, "error"),
+      spyOn(console, "info"),
+      spyOn(console, "debug"),
+    ];
+    try {
+      const answers: RunStart[] = [];
+      for (const [, failing] of LAUNCH_FAILURES)
+        answers.push(await failing().target.startRun(REQUEST));
+      answers.push(await remote(daemon()).startRun(REQUEST));
+      const text = JSON.stringify(answers);
+      for (const password of [PASSWORD, "Wrong-pw-1"]) expect(text).not.toContain(password);
+      expect(text).not.toMatch(/ws:\/\//);
+      expect(text).not.toContain(REFUSAL);
       for (const spy of logged) expect(spy).not.toHaveBeenCalled();
     } finally {
       for (const spy of logged) spy.mockRestore();

@@ -42,8 +42,8 @@ holds its behavior:
 
 | # | Responsibility | Part | Today | Behavior |
 | --- | --- | --- | --- | --- |
-| R1 | Host a run: start a coding agent on a work item in a fresh worktree, with a provider, model, mode and prompt | backend | `ExecutionBackend.startRun`, asked by the dispatcher in process | [§Start](#start) |
-| R2 | List and observe runs: agent states for capacity, maintenance deferral and removal; the launch history the duplicate check reads | backend | `ExecutionBackend.runs`, asked by the dispatcher in process (each lane's runs for its capacity, the work's, an epic's or an issue's, for the duplicate check) and, read as agents, through `host control-plane activity` and `host agents`; from the foreman's host, another host's runs and what its waiting ones wait on, `DispatchTarget.runs` | [§Inspect](#inspect), [§Reading a remote target](#reading-a-remote-target) |
+| R1 | Host a run: start a coding agent on a work item in a fresh worktree, with a provider, model, mode and prompt | backend | `ExecutionBackend.startRun`, asked by the dispatcher in process; from the foreman's host, on another host, `DispatchTarget.startRun` | [§Start](#start), [§Launching](#launching) |
+| R2 | List and observe runs: agent states for capacity, maintenance deferral and removal; the launch history the duplicate check reads | backend | `ExecutionBackend.runs`, asked by the dispatcher in process (each lane's runs for its capacity, the work's, an epic's or an issue's, for the duplicate check) and, read as agents, through `host control-plane activity` and `host agents`; from the foreman's host, another host's runs and what its waiting ones wait on, `DispatchTarget.runs` | [§Inspect](#inspect), [§Reading](#reading) |
 | R3 | Isolate workspaces: create worktrees and own their paths | backend | Paseo creates them under `/home/factory/.paseo/worktrees`; `ExecutionBackend.layout` declares that root, which work inspection searches, and Paseo's `config.json`, which the collector never reads | [§Layout](#layout), [host protocol §work inspect](host-protocol.md#work-inspect), [host protocol §The collector step](host-protocol.md#the-collector-step) |
 | R4 | Supervise: a human reconnects to a run, inspects it and intervenes | backend | Paseo's clients over Tailscale | [§Connect](#connect) |
 | R5 | Trigger dispatch on a cadence | trigger | `DispatchTrigger`, its Paseo adapter running `dispatch-schedule.sh` over `paseo schedule` | [dispatch trigger](dispatch-trigger.md) |
@@ -90,7 +90,7 @@ reports in it, in any state (`inLane`); a run launched before lanes is in
 none. A run read from a remote target in `needs_input` also says what it
 waits on (`waiting`): each `PendingRequest`, its kind (`PendingKind`, `tool`
 or `question`, `PENDING_KINDS`), name, and its title and detail when it has
-them ([§Reading a remote target](#reading-a-remote-target)); the worker's own
+them ([§Reading](#reading)); the worker's own
 backend leaves it out. A worker's runs read as its agents (`workerAgents`) are
 each run's ID, state and `dispatched`, nothing else. The handle carries the backend's run ID
 alone: nothing reads a started run's workspace yet
@@ -354,19 +354,20 @@ over the fake backend, whose layout is Paseo's unless a test gives another:
 repository root, and Paseo's not searched for it) and
 `tests/host/collector-step.test.ts` (the private files it is given hidden last).
 
-## Reading a remote target
+## A remote target
 
-The foreman reads each dispatch target, every host factory.json declares
+The foreman reaches each dispatch target, every host factory.json declares
 ([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)),
-over the tailnet: what runs there and what its waiting runs wait on. It does
-so through a narrow port of its own, `DispatchTarget`
-(`src/host/dispatch-target.ts`), beside `ExecutionBackend` and not on it,
-whose maintenance and launch mean nothing remotely: `runs()` answers the
-target's runs as `WorkerRuns`, or `unknown` with fffactory's reason, never an
-empty list in its place. Starting a run on a target joins it in phase 5. The
-port is a host-side seam, as `ExecutionBackend` is: the foreman runs on a
-host as `fffactory host foreman …`, and host code never imports
-`application/`.
+over the tailnet: it reads what runs there and what its waiting runs wait on,
+and starts a run there. It does so through a narrow port of its own,
+`DispatchTarget` (`src/host/dispatch-target.ts`), beside `ExecutionBackend` and
+not on it, whose layout, registration and maintenance mean nothing remotely:
+`runs()` answers the target's runs as `WorkerRuns`, or `unknown` with
+fffactory's reason, never an empty list in its place
+([§Reading](#reading)); `startRun(request)` takes the worker backend's own
+`RunRequest` and answers its `RunStart` ([§Launching](#launching)). The port
+is a host-side seam, as `ExecutionBackend` is: the foreman runs on a host as
+`fffactory host foreman …`, and host code never imports `application/`.
 
 `dispatchTarget(target, options)` in the same file is the one place a
 target's adapter is chosen, given its budget and its password's reader,
@@ -375,11 +376,15 @@ hardwired to Paseo's until a second adapter exists
 foreman's server reaches every target through it.
 
 Its Paseo adapter, `paseoRemote(target, options)`
-(`src/host/paseo-remote.ts`), reads a `ForemanTarget` (its key, tailnet
+(`src/host/paseo-remote.ts`), reaches a `ForemanTarget` (its key, tailnet
 hostname and Paseo password reference) with `@getpaseo/client`, pinned
 exactly to `PASEO_VERSION`, the Paseo the worker installs
 (`assets/steps/control-plane/versions.env`), and needs no Paseo CLI on the
-reading host. Each `runs()`:
+foreman's host.
+
+### Reading
+
+Each `runs()`:
 
 1. reads the target's password by its reference (`paseo_password_secret`)
    through the reader it was given, at that call, and holds it only in memory
@@ -441,19 +446,99 @@ words. The client is imported at a read's start, so a command that never reads
 a target never loads it, and it bundles into the compiled executable as
 `scripts/build.ts` compiles one.
 
+### Launching
+
+Each `startRun(request)` starts the run the worker's own backend would start
+for the same `RunRequest` ([§Start](#start)), on the target. It reads the
+password and connects as a read does (steps 1 and 2 above), then makes the two
+requests `paseo run --new-workspace worktree --worktree-mode branch-off
+--new-branch BRANCH --base BASE --cwd CHECKOUT` makes, in order:
+
+1. a worktree workspace (`workspaces.create`): from the checkout (`cwd`), a
+   `branch-off` worktree on the run's branch (`branchName`), off its base
+   (`baseBranch`, `origin/BRANCH`);
+2. its agent, in that workspace (the handle's `agents.create`, which gives the
+   workspace's ID and its directory as the agent's `cwd`): provider
+   `PROVIDER/MODEL` (`config.provider`), the mode (`config.modeId`), the
+   launch's labels and the invocation as the prompt.
+
+The labels are the local adapter's, from its one definition (`launchLabels`
+in `paseo-backend.ts`): `factory-dispatch=true`, `factory-repository`, the
+work item's number by its kind (`factory-epic` or `factory-issue`),
+`factory-lane` and `factory-dispatched-at`. The agent is top-level: it names no
+caller agent, parent or background, as the local launch, without
+`PASEO_AGENT_ID`, names none. The answer is `started` with the agent's ID once
+it is an agent ID (`AGENT_ID`), and then the connection is closed. The whole
+launch, the password's read included, falls within the budget the adapter was
+made with, from when it starts.
+
+A launch that fails is `failed` with one of fffactory's reasons, never the
+client's or the daemon's message, which can name the daemon's address:
+
+| What happened | Reason |
+| --- | --- |
+| the password could not be had, or the connection failed or was refused | the read's reason for it ([§Reading](#reading)) |
+| the daemon refused the workspace, or its answer failed validation | `Paseo could not create the run's workspace` |
+| the daemon refused the agent, or its answer failed validation | `Paseo created the run's workspace but could not start its agent` |
+| the agent's ID is not an agent ID | `Paseo's answer to the run was invalid` |
+| anything, the password's read included, outlasted the budget | `starting a Paseo run timed out` |
+
+A failure after the workspace leaves it on the target without its agent, as
+`paseo run`'s own launch would. A launch that outlasts the budget may still
+complete on the daemon; it is `failed` all the same, and the next tick's
+duplicate check, over the target's runs, sees the run if it started.
+
+#### The same launch as `paseo run`
+
+A run the foreman starts must be the run the local adapter starts, so that the
+runs reader and the busy rule see it the same way: its labels, its worktree on
+its new branch from its base, and its state. The adapter therefore makes
+`paseo run`'s own requests, not one of its own design. In Paseo 0.20.3, `paseo
+run` with the flags above sends the daemon two requests through the client's
+`DaemonClient`: `createWorkspace({source: {kind: "worktree", cwd, action:
+"branch-off", branchName, baseBranch}})`, then `createAgent({provider, model,
+modeId, cwd: <the workspace's directory>, workspaceId, initialPrompt,
+labels})`. The client parses every request with the protocol's own schema
+before sending it, so the daemon receives the same `workspace.create.request`
+and `agent.create.request` from either, field for field, but for the IDs the
+client draws at random (`requestId`, `idempotencyKey`).
+
+The single request `agents.create({cwd, worktree: {mode: "branch-off",
+newBranch, base}, …})` was rejected: 0.20.3's daemon
+(`agent/create-agent-lifecycle-dispatch.js`, `createWorktreeForRequest`)
+turns `newBranch` into the worktree's slug with no branch name, so
+`worktree-core.js` slugifies it (lowercased, `/` made `-`), and
+`paseo-worktree-service.js` (`maybeMarkFirstAgentBranchAutoNameEligible`)
+marks the branch a placeholder that Paseo renames after the first prompt. The
+run would not be on the dispatcher's branch. A branch the caller names
+(`branchName`) is never renamed, and the worktree's slug is derived from it.
+
 Tested in `tests/host/paseo-remote.test.ts`, through the pinned client against
 a loopback fake of a 0.20.3 daemon (`tests/support/fake-paseo-daemon.ts`):
-every status's state, background agents asked for, the request's filter, order
-and page; a dispatched run's work and lane from its labels, and labels naming
-none; a run waiting on a tool, on a question, on a plan, each tool detail, and
-a question without its input; only `needs_input` saying what it waits on;
-every page read after the last's cursor; no agents; a password sent only in the
-hello; the password read by its reference at every call; the daemon's address;
-each unknown reason, every connection closed; no password, address or logged
-line across them all; the client's version equal to `PASEO_VERSION`; and the
-adapter compiled into an executable with `Bun.build` as `scripts/build.ts`
-compiles one (`tests/support/paseo-remote-main.ts`, the password on standard
-input), reading the fake daemon there.
+
+- **Reading.** Every status's state, background agents asked for, the
+  request's filter, order and page; a dispatched run's work and lane from its
+  labels, and labels naming none; a run waiting on a tool, on a question, on a
+  plan, each tool detail, and a question without its input; only
+  `needs_input` saying what it waits on; every page read after the last's
+  cursor; no agents; a password sent only in the hello; the password read by
+  its reference at every call; the daemon's address; each unknown reason,
+  every connection closed; no password, address or logged line across them
+  all.
+- **Launching.** The exact two requests the daemon receives; the proof that
+  they are `paseo run`'s, field for field: the local adapter's own `paseo run`
+  arguments for the same request, read as the CLI reads its flags, replayed as
+  0.20.3's `run` command makes its requests, through the pinned `DaemonClient`
+  against the same fake, and the daemon's two requests compared with the
+  adapter's; the run's branch named, with no slug, and no worktree, caller,
+  parent or background on the agent; the started run read back as dispatched
+  for its work, in its lane, working; an issue's labels; the password read by
+  its reference; each failure's reason, every connection closed, the budget
+  kept; no password, address, daemon message or logged line across them all.
+- **The client.** Its version equal to `PASEO_VERSION`, and the adapter
+  compiled into an executable with `Bun.build` as `scripts/build.ts` compiles
+  one (`tests/support/paseo-remote-main.ts`, the password on standard input),
+  reading the fake daemon there.
 
 ## The boundary
 
@@ -485,7 +570,7 @@ The allow-list is final: the Paseo adapters of the four seams and the assets
 they ship, nothing else. Everything else reaches Paseo through a seam:
 `ExecutionBackend`, `DispatchTrigger`, the operator-side `ControlPlane`
 ([control plane](control-plane.md)) or the foreman's `DispatchTarget`
-([§Reading a remote target](#reading-a-remote-target)). A new file that names Paseo's behavior
+([§A remote target](#a-remote-target)). A new file that names Paseo's behavior
 fails the check unless it is another such adapter or asset.
 
 | Entry | Names | Why it stays |
@@ -546,11 +631,11 @@ in another, and stale entries.
 | A run's request, handle and state, the work's kind and lane, the launch identity and its equality, what a waiting run waits on (`PendingRequest`, `waiting`), runs read as agents | domain (pure) | `src/domain/run.ts` |
 | The roots the work inspection searches, the repository root then the backend's workspace roots (`workRoots`), and the collector's never-read list, `factory`'s credential stores then the backend's private files (`collectorInaccessible`, `collectorServiceUnit`): rules taking the layout as input, naming no backend's path | domain (pure) | `src/domain/work-inspection.ts`, `src/domain/collector-installation.ts` |
 | The `ExecutionBackend` seam (layout, registration, runs, maintenance), `BackendLayout`, and its one selection point | host | `src/host/execution-backend.ts` |
-| The Paseo adapter: its layout, the Paseo CLI as `factory` (`paseoCli`), in its caller's environment when given, projects, the run adapter (`paseoRuns`, a work's or a lane's runs by their labels), the one mapping of Paseo's statuses both Paseo adapters call (`paseoAgentState`, `pendingDecides`) and the launch labels' names the remote one reads (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`), the launch (its flags, labels, the lane's among them, and the environment it drops), setup with the bcrypt hash, reload and the unit's restart; the Python dispatcher's lock in Paseo's home (`RETIRED_DISPATCH_LOCK`), which the dispatcher also takes until no worker runs a release from before #142 | host | `src/host/paseo-backend.ts` |
+| The Paseo adapter: its layout, the Paseo CLI as `factory` (`paseoCli`), in its caller's environment when given, projects, the run adapter (`paseoRuns`, a work's or a lane's runs by their labels), the one mapping of Paseo's statuses both Paseo adapters call (`paseoAgentState`, `pendingDecides`) and the launch labels' names the remote one reads (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`) and a launch's labels both launch with (`launchLabels`), the launch (its flags, labels, the lane's among them, and the environment it drops), setup with the bcrypt hash, reload and the unit's restart; the Python dispatcher's lock in Paseo's home (`RETIRED_DISPATCH_LOCK`), which the dispatcher also takes until no worker runs a release from before #142 | host | `src/host/paseo-backend.ts` |
 | The worker endpoints calling the seam: the control-plane actions and `host agents`, dispatch reconcile's registration, `host work inspect`'s workspace roots, and the `collector` step's private files | host | `src/host/control-plane.ts`, `src/host/dispatch.ts`, `src/host/work.ts`, `src/host/apply.ts` with `src/host/collector-step.ts`, `src/host/endpoint.ts` |
 | The dispatcher's calls: `runs` for each lane's capacity and the duplicate check, `startRun` for the launch | host | `src/host/dispatcher.ts` |
-| The foreman's port to one dispatch target, `DispatchTarget` (`runs`), and the one place its adapter is chosen (`dispatchTarget`, hardwired to Paseo's) | host | `src/host/dispatch-target.ts` |
-| The remote Paseo adapter: the target's password read by reference at each call, `@getpaseo/client` over the tailnet (`paseoDaemonUrl`), every page of agents, their labels and pending permissions as runs, every failure unknown in fffactory's words | host (driven adapter) | `src/host/paseo-remote.ts` |
+| The foreman's port to one dispatch target, `DispatchTarget` (`runs`, `startRun`), and the one place its adapter is chosen (`dispatchTarget`, hardwired to Paseo's) | host | `src/host/dispatch-target.ts` |
+| The remote Paseo adapter: the target's password read by reference at each call, `@getpaseo/client` over the tailnet (`paseoDaemonUrl`), every page of agents, their labels and pending permissions as runs, every failure unknown in fffactory's words; the launch as `paseo run` makes it, a worktree workspace then its agent, labelled by the local adapter's `launchLabels`, its failures in fffactory's words | host (driven adapter) | `src/host/paseo-remote.ts` |
 | The boundary | check | `tests/execution-backend-boundary.test.ts` |
 
 The trigger's seam and its Paseo adapter (`src/host/dispatch-trigger.ts`,
@@ -575,6 +660,9 @@ target, `DispatchTarget` and the remote Paseo adapter, the status mapping
 shared: [#196](https://github.com/yaunder/fffactory/issues/196), its
 selection point and reader on a host:
 [#198](https://github.com/yaunder/fffactory/issues/198) (epic
-[#194](https://github.com/yaunder/fffactory/issues/194)).
+[#194](https://github.com/yaunder/fffactory/issues/194)); launching on a
+remote target, `startRun` on the port, as `paseo run` launches:
+[#206](https://github.com/yaunder/fffactory/issues/206) (epic
+[#204](https://github.com/yaunder/fffactory/issues/204)).
 The `ExecutionBackend` contract:
 [#133](https://github.com/yaunder/fffactory/issues/133).

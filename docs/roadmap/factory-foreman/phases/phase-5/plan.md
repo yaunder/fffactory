@@ -22,7 +22,10 @@ node that holds no repositories.
   `startRun` for phase 5. `paseoRemote` (`src/host/paseo-remote.ts`) reads with the target's
   password over `ws://<hostname>:6767/ws`. `@getpaseo/client` 0.20.3 has `agents.create` with
   `cwd`, `worktree: {mode: "branch-off", newBranch, base}`, `labels`, `prompt`, `config.provider`
-  and `modeId`. It also has `terminals`.
+  and `modeId`, and `workspaces.create` with a worktree `source` (`branchName`, `baseBranch`)
+  whose handle creates agents in it. It also has `terminals`. (Task 2 found 0.20.3 renames the
+  branch `agents.create`'s `worktree` makes; the launch uses `workspaces.create` then the
+  workspace's `agents.create`, as `paseo run` does: decisions.md ✓ How a remote run is launched.)
 - The foreman's configuration (`/etc/fffactory/foreman.json`) has targets with their key,
   hostname, password ARN and lanes, but **no repositories and no checkout paths**. Placement
   reaches a host only through its own manifest (`/var/lib/fffactory/repositories.json`).
@@ -82,8 +85,9 @@ For each ready item, a pure rule picks the target: placed there, read, and a fre
 lane, most free first, ties in `hosts[]` order. The foreman asks that target to prepare through
 its Paseo daemon (a terminal running the fixed `fffactory host dispatch prepare ALIAS --json`
 as `factory`). Once it is prepared, the foreman launches through the same daemon
-(`agents.create`, a branch-off worktree from `origin/BRANCH`, today's labels, invocation and
-agent settings) and posts the pickup comment, naming the target. A refusal tries the next
+(`paseo run`'s two requests: `workspaces.create`, a branch-off worktree on the run's branch from
+`origin/BRANCH`, then that workspace's `agents.create` with today's labels, invocation and agent
+settings; amended 2026-12-10) and posts the pickup comment, naming the target. A refusal tries the next
 candidate. An unreadable target offers no slot, and skips any work whose repository it places.
 
 Hexagonal mapping (L1):
@@ -93,7 +97,7 @@ Hexagonal mapping (L1):
 | The foreman told every placed repository and each target's keys (`foremanTargetsOf`, `ForemanConfiguration`) | domain (pure) | `src/domain/host-projection.ts`, `src/domain/foreman.ts` |
 | Target choice, per-target capacity, duplicates across targets, the unreadable-target skip, the summary per target | domain (pure) | `src/domain/dispatch-policy.ts` |
 | The dispatch-target port: `runs`, `prepare`, `startRun` | host (port) | `src/host/dispatch-target.ts` |
-| Remote launch (`agents.create`) and remote preparation (a Paseo terminal) | host (driven adapter) | `src/host/paseo-remote.ts` |
+| Remote launch (`workspaces.create`, then the workspace's `agents.create`) and remote preparation (a Paseo terminal) | host (driven adapter) | `src/host/paseo-remote.ts` |
 | `host dispatch prepare ALIAS --json`: sync, clean checkout, fetch, at `origin/BRANCH` | host (worker side) | `src/host/dispatcher.ts` (its `prepared`, extracted) + `src/cli/commands/host.ts` |
 | The tick across targets | host (use case) | `src/host/dispatcher.ts` |
 | Adoption over the foreman's repositories (activator's `dispatch adoption`, unchanged word) | host + application | `src/host/dispatch.ts`, `src/application/apply-dispatch.ts` |
@@ -109,7 +113,9 @@ Rough cut for /fff:plan-breakdown. Each step is one commit and ships its spec de
 2. **Remote launch.** `startRun` on the dispatch-target port, through `agents.create` with
    today's labels, branch-off worktree, provider/model and mode. First, prove that
    `agents.create`'s labels and worktree match the CLI's launch. Specs: execution-backend
-   §Reading a remote target (becomes remote target).
+   §Reading a remote target (becomes remote target). Amended 2026-12-10: the proof failed for
+   `agents.create` with `worktree` (0.20.3 renames its branch); the launch is `paseo run`'s own
+   two requests, `workspaces.create` then the workspace's `agents.create`, proved field for field.
 3. **The worker-side prepare operation.** `host dispatch prepare ALIAS --json`, extracted from
    the dispatcher's `prepared`. Specs: host-protocol, dispatch.
 4. **Remote preparation.** `prepare` on the port through a Paseo terminal. First, the spike:

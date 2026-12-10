@@ -84,6 +84,7 @@ import type { ProcessRunner } from "../../src/infrastructure/local-tool-probe";
 import { sha256Text } from "../../src/infrastructure/release-tarball";
 import { ffflowGithubWorkflowQueue } from "../../src/infrastructure/ffflow-github-workflow-queue";
 import { paseoControlPlane } from "../../src/infrastructure/paseo-control-plane";
+import { readTarget } from "../support/fake-dispatch-target";
 import { fakeTransport, peer, TAG } from "../support/fake-workers";
 import {
   applyingSystem,
@@ -829,12 +830,13 @@ describe("host foreman inspect, both sides (host protocol §foreman inspect)", (
   };
   /** builder-1 read, builder-2's Paseo unreachable. */
   const seams = {
-    targetOf: (configured: ConfiguredTarget) => ({
-      runs: async (): Promise<WorkerRuns> =>
-        configured.key === "builder-1"
-          ? { kind: "listed", runs: [] }
-          : { kind: "unknown", reason: "Paseo could not be reached" },
-    }),
+    targetOf: (configured: ConfiguredTarget) =>
+      readTarget(
+        async (): Promise<WorkerRuns> =>
+          configured.key === "builder-1"
+            ? { kind: "listed", runs: [] }
+            : { kind: "unknown", reason: "Paseo could not be reached" },
+      ),
     clock: systemClock,
     budgetMs: 1_000,
   };

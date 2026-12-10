@@ -24,6 +24,7 @@ import {
   readTargets,
   systemClock,
 } from "../../src/host/foreman-read";
+import { readTarget } from "../support/fake-dispatch-target";
 
 const FACTORY = "fff-aaaa1111" as FactoryId;
 
@@ -69,14 +70,13 @@ const LEAKY = "connect ECONNREFUSED 100.64.0.7:6767 password=hunter2";
 /** Fake targets by key, recording each read as it starts. */
 function fakeTargets(answers: Readonly<Record<string, () => Promise<WorkerRuns>>>) {
   const started: string[] = [];
-  const targetOf = (configured: ConfiguredTarget): DispatchTarget => ({
-    runs: () => {
+  const targetOf = (configured: ConfiguredTarget): DispatchTarget =>
+    readTarget(() => {
       started.push(configured.key);
       const answer = answers[configured.key];
       if (answer === undefined) throw new Error(LEAKY);
       return answer();
-    },
-  });
+    });
   return { started, targetOf };
 }
 

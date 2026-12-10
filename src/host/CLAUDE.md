@@ -122,7 +122,7 @@ Rules:
   anything it cannot read; no Paseo status, field or label reaches a
   result. A launch identity is Paseo labels (`factory-dispatch`, `factory-repository`, its
   number by its kind, `factory-epic` or `factory-issue`, `factory-lane`, `factory-dispatched-at`),
-  named once (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`), never seen by a caller: a work's runs are the
+  named once (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`, a launch's together `launchLabels`), never seen by a caller: a work's runs are the
   list labelled for it,
   its lane left out so a run launched before lanes still counts, and never an epic's for an
   issue, whatever its number, and a lane's the list labelled `factory-lane=<lane>`, never a
@@ -135,10 +135,11 @@ Rules:
   hash on its standard input; the password reaches only the hash function. Reload is `daemon
   reload`; restart is the fixed Paseo systemd action.
 - `dispatch-target.ts` is the foreman's port to one dispatch target over the tailnet,
-  `DispatchTarget` (`docs/specs/execution-backend.md` §Reading a remote target), a host-side seam
+  `DispatchTarget` (`docs/specs/execution-backend.md` §A remote target), a host-side seam
   beside `ExecutionBackend`, not on it: `runs()`, the target's runs with what each `needs_input`
-  run waits on, or `unknown` with fffactory's reason, never an empty list. Phase 5 adds
-  `startRun`.
+  run waits on, or `unknown` with fffactory's reason, never an empty list; and `startRun(request)`,
+  the worker backend's own `RunRequest` started on the target, `started` with its handle or
+  `failed` with fffactory's reason.
 - `paseo-remote.ts`, its Paseo adapter (`paseoRemote(target, options)`), is the only code naming
   Paseo's client package: `@getpaseo/client`, pinned exactly to `PASEO_VERSION`
   (`tests/host/paseo-remote.test.ts` fails otherwise) and imported at a read's start, so a command
@@ -149,8 +150,14 @@ Rules:
   its one connection to `ws://<hostname>:6767/ws`, lists every agent's page, background ones
   included, and closes; the client never reconnects and logs nothing. It translates statuses
   only through `paseoAgentState` and reads a launch's labels by `paseo-backend.ts`'s names
-  (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`), never its own copy. Its reasons are fffactory's words,
-  never the client's message, which names the daemon's address, and never the password.
+  (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`), never its own copy. Each launch, within the same budget and
+  over one such connection, makes `paseo run`'s own two requests, never one of its own design: a
+  `branch-off` worktree workspace from the checkout, its branch named (`branchName`, so 0.20.3
+  never slugifies or renames it) off its base, then that workspace's agent with `PROVIDER/MODEL`,
+  the mode, the labels of `paseo-backend.ts`'s one definition (`launchLabels`) and the invocation
+  as its prompt; never `agents.create` with `worktree`, whose branch 0.20.3 renames. It answers the
+  agent's ID only once it is an `AGENT_ID`. Its reasons are fffactory's words, never the client's
+  or the daemon's message, which can name the daemon's address, and never the password.
 - `foreman-read.ts` is the foreman's reads of the factory (`docs/specs/foreman.md` §Reading the
   factory): `readForemanConfiguration` reads `/etc/fffactory/foreman.json` under the
   `WorkerSystem`'s root, missing, unreadable or invalid an error in fffactory's words, never a

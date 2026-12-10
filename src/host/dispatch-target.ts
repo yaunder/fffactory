@@ -1,12 +1,12 @@
 /**
  * One dispatch target as the foreman reaches it over the tailnet (`docs/specs/execution-backend.md`
- * §Reading a remote target): a narrow driven port the foreman owns, beside the worker-local
+ * §A remote target): a narrow driven port the foreman owns, beside the worker-local
  * `ExecutionBackend`, not an `application/` port, since the foreman runs on a host as `fffactory
- * host foreman …`. It reads the target's runs; phase 5 adds `startRun`. Its answers are in
- * fffactory's states and words, never the backend's own.
+ * host foreman …`. It reads the target's runs and starts one there. Its answers are in fffactory's
+ * states and words, never the backend's own.
  */
 import type { ForemanTarget } from "../domain/host-projection";
-import type { WorkerRuns } from "../domain/run";
+import type { RunRequest, RunStart, WorkerRuns } from "../domain/run";
 import { paseoRemote, type RemoteOptions } from "./paseo-remote";
 
 export interface DispatchTarget {
@@ -17,6 +17,11 @@ export interface DispatchTarget {
    * never an empty list in its place.
    */
   runs(): Promise<WorkerRuns>;
+  /**
+   * Starts `request`'s run on the target, as the worker's own backend would start it there: its
+   * handle, or `failed` with fffactory's reason. The whole launch ends within the adapter's budget.
+   */
+  startRun(request: RunRequest): Promise<RunStart>;
 }
 
 /** What a dispatch target's adapter is given: its budget, and how to read its password. */

@@ -186,7 +186,7 @@ with the foreman's dispatch settings and the placed repositories
 ## Reading the factory
 
 On its host, the foreman reads every target's runs through the dispatch-target
-port ([execution backend §Reading a remote target](execution-backend.md#reading-a-remote-target)),
+port ([execution backend §A remote target](execution-backend.md#a-remote-target)),
 and answers three reads from them, which its MCP tools serve
 ([§The MCP surface](#the-mcp-surface)).
 
@@ -341,7 +341,7 @@ read's shape, reading every target afresh at each call:
 No tool acts: none answers a prompt, launches, pauses or ticks.
 
 Each target is read through the one selection point,
-`dispatchTarget` ([execution backend §Reading a remote target](execution-backend.md#reading-a-remote-target)),
+`dispatchTarget` ([execution backend §A remote target](execution-backend.md#a-remote-target)),
 within 10 seconds, its password's read included, and the foreman's read of it
 within 12. The password is read with the AWS CLI run as `factory`, the
 service's account, with the instance role alone (`INSTANCE_ROLE_AWS_ENV`):

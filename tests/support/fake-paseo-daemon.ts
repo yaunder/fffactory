@@ -1,10 +1,12 @@
 /**
- * A loopback stand-in for a worker's Paseo daemon, as far as the foreman reads it over the
- * tailnet (`docs/specs/execution-backend.md` §Reading a remote target): its WebSocket at `/ws`,
+ * A loopback stand-in for a worker's Paseo daemon, as far as the foreman reaches it over the
+ * tailnet (`docs/specs/execution-backend.md` §A remote target): its WebSocket at `/ws`,
  * the password check (a bearer subprotocol checked at the upgrade, closing 4401 `Incorrect
  * password` as 0.20.3 does, or the hello's password, refused with `hello.rejected`), the
- * `server_info` status that admits a client, and `fetch_agents_request`, answered with the
- * agents it holds, `pageSize` at a time, as 0.20.3's agent directory pages them. Never a real
+ * `server_info` status that admits a client, with 0.20.3's creation lifecycle, `fetch_agents_request`,
+ * answered with the agents it holds, `pageSize` at a time, as 0.20.3's agent directory pages them,
+ * and a launch: `workspace.create.request`, answered with a worktree workspace, and
+ * `agent.create.request`, answered with a running agent it then holds, newest first. Never a real
  * daemon: it binds 127.0.0.1 on a free port, and a test points the adapter at it.
  */
 import type { Server, ServerWebSocket } from "bun";
@@ -24,10 +26,26 @@ export type DaemonBehavior =
   /** Admits the client, then never answers the agent list. */
   | "hangs";
 
+/** How the daemon answers a launch's two requests. */
+export type LaunchBehavior =
+  /** As 0.20.3 answers: the workspace, then the agent, `LAUNCHED_AGENT`. */
+  | "answers"
+  /** Refuses the workspace with `REFUSAL`. */
+  | "workspace_refused"
+  /** Never answers the workspace. */
+  | "workspace_hangs"
+  /** Creates the workspace, then refuses the agent with `REFUSAL`. */
+  | "agent_refused"
+  /** Creates the workspace, then never answers the agent. */
+  | "agent_hangs"
+  /** Creates both, the agent with an ID that could be read as an option. */
+  | "invalid_agent_id";
+
 export interface FakeDaemonOptions {
   readonly password: string;
   readonly agents?: readonly Record<string, unknown>[];
   readonly behavior?: DaemonBehavior;
+  readonly launch?: LaunchBehavior;
   readonly pageSize?: number;
 }
 
@@ -37,12 +55,22 @@ export interface FakeDaemon {
   readonly port: number;
   /** Every agent-list request received, as sent. */
   readonly requests: Record<string, unknown>[];
+  /** Every workspace and agent creation request received, as sent, in order. */
+  readonly creations: Record<string, unknown>[];
   /** How many connections were opened, and how many are still open. */
   readonly connections: { opened: number; open: number };
   stop(): Promise<void>;
 }
 
 const BEARER = "paseo.bearer.";
+
+/** The agent a launch the daemon answers creates. */
+export const LAUNCHED_AGENT = "agent-1";
+/** The workspace it creates, and its worktree's directory. */
+export const LAUNCHED_WORKSPACE = "workspace-1";
+export const WORKTREE_DIRECTORY = "/home/factory/.paseo/worktrees/product/dispatch-epic-101";
+/** What the daemon says when it refuses a creation: its address and a password, never repeated. */
+export const REFUSAL = "ws://127.0.0.1:6767/ws refused Paseo-pw-7f3e9a";
 
 interface Socket {
   readonly bearer: string | null;
@@ -98,7 +126,7 @@ function serverInfo(): string {
       serverId: "srv_fake",
       hostname: "fake",
       version: "0.20.3",
-      features: { backgroundWorkspaces: true, backgroundAgents: true },
+      features: { backgroundWorkspaces: true, backgroundAgents: true, creationLifecycle: true },
     },
   });
 }
@@ -124,12 +152,32 @@ function page(
   };
 }
 
+/** The worktree workspace 0.20.3 answers a branch-off source with, on its new branch. */
+function worktreeWorkspace(source: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: LAUNCHED_WORKSPACE,
+    projectId: "project-1",
+    projectDisplayName: "product",
+    projectRootPath: source.cwd,
+    workspaceDirectory: WORKTREE_DIRECTORY,
+    projectKind: "git",
+    workspaceKind: "worktree",
+    name: source.branchName,
+    branch: source.branchName,
+    baseBranch: source.baseBranch,
+    status: "running",
+    activityAt: null,
+  };
+}
+
 /** Starts a fake daemon on a free loopback port. */
 export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
   const behavior = options.behavior ?? "answers";
-  const agents = options.agents ?? [];
+  const launch = options.launch ?? "answers";
+  const agents = [...(options.agents ?? [])];
   const pageSize = options.pageSize ?? 200;
   const requests: Record<string, unknown>[] = [];
+  const creations: Record<string, unknown>[] = [];
   const connections = { opened: 0, open: 0 };
 
   function hello(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
@@ -157,7 +205,58 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
     ws.send(serverInfo());
   }
 
+  function createWorkspace(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    creations.push(message);
+    if (launch === "workspace_hangs") return;
+    const refused = launch === "workspace_refused";
+    ws.send(
+      session({
+        type: "workspace.create.response",
+        payload: {
+          requestId: message.requestId,
+          workspace: refused ? null : worktreeWorkspace(message.source as Record<string, unknown>),
+          setupTerminalId: null,
+          error: refused ? REFUSAL : null,
+        },
+      }),
+    );
+  }
+
+  /** The running agent a creation request makes, or none when the daemon refuses it. */
+  function launched(message: Record<string, unknown>): Record<string, unknown> | null {
+    if (launch === "agent_refused") return null;
+    const config = message.config as Record<string, unknown>;
+    return agentSnapshot({
+      id: launch === "invalid_agent_id" ? "--all" : LAUNCHED_AGENT,
+      provider: config.provider,
+      model: config.model,
+      cwd: config.cwd,
+      currentModeId: config.modeId,
+      status: "running",
+      labels: message.labels,
+    });
+  }
+
+  function createAgent(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    creations.push(message);
+    if (launch === "agent_hangs") return;
+    const agent = launched(message);
+    if (agent !== null) agents.unshift(agent);
+    ws.send(
+      session({
+        type: "agent.create.response",
+        payload: {
+          requestId: message.requestId,
+          agent,
+          error: agent === null ? REFUSAL : null,
+        },
+      }),
+    );
+  }
+
   function request(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    if (message.type === "workspace.create.request") return createWorkspace(ws, message);
+    if (message.type === "agent.create.request") return createAgent(ws, message);
     if (message.type !== "fetch_agents_request") return;
     requests.push(message);
     switch (behavior) {
@@ -230,6 +329,7 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
     url: `ws://127.0.0.1:${port}/ws`,
     port,
     requests,
+    creations,
     connections,
     stop: async () => {
       await server.stop(true);

@@ -1,0 +1,14 @@
+/**
+ * A fake `DispatchTarget` for the foreman's reads: its runs as a test answers them, and a launch
+ * it never makes, so a read that started one would fail loudly.
+ */
+import type { WorkerRuns } from "../../src/domain/run";
+import type { DispatchTarget } from "../../src/host/dispatch-target";
+
+/** The target whose runs `runs` answers, and which starts nothing. */
+export const readTarget = (runs: () => Promise<WorkerRuns>): DispatchTarget => ({
+  runs,
+  startRun: async () => {
+    throw new Error("a read started a run");
+  },
+});

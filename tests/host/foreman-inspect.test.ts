@@ -23,6 +23,7 @@ import { systemClock } from "../../src/host/foreman-read";
 import { foremanSeams } from "../../src/host/foreman-server";
 import { ADMIN_INSTANCE_ROLE_AWS_ENV } from "../../src/host/secret-value";
 import type { ProcessOptions, ProcessOutcome } from "../../src/infrastructure/local-tool-probe";
+import { readTarget } from "../support/fake-dispatch-target";
 
 const FACTORY = "fff-aaaa1111" as FactoryId;
 const BUILDER = "builder-1" as HostKey;
@@ -91,7 +92,7 @@ function targets(key: HostKey): DispatchTarget {
   };
   const runs = answers[key];
   if (runs === undefined) throw new Error(`no target ${key}`);
-  return { runs };
+  return readTarget(runs);
 }
 
 const SEAMS = {

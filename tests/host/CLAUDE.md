@@ -33,10 +33,19 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
 - Biome leaves `**/fixtures/**/*.json` alone: the fixtures are `JSON.stringify`'s output.
 - `paseo-remote.test.ts` runs the remote Paseo adapter through the pinned `@getpaseo/client`
   against `support/fake-paseo-daemon.ts`, a loopback stand-in for a 0.20.3 daemon on a free port
-  (its password check at the upgrade and in the hello, `server_info`, paged agent lists, and
-  misbehaviors: silent, hanging, malformed, refusing), never a real daemon or port 6767. It also
-  compiles `support/paseo-remote-main.ts` with `Bun.build`, as `scripts/build.ts` compiles, and
-  reads the fake daemon from that executable, the password on its standard input.
+  (its password check at the upgrade and in the hello, `server_info` with the creation lifecycle,
+  paged agent lists, a launch's workspace and agent creation, recording each request as received
+  and holding the agent it creates, and misbehaviors: silent, hanging, malformed, refusing, a
+  creation refused or never answered, an agent ID that is no agent ID), never a real daemon or
+  port 6767. Its proof that a launch is `paseo run`'s replays the local adapter's own `paseo run`
+  arguments as 0.20.3's `run` command makes its requests, through the pinned client's
+  `DaemonClient` (`@getpaseo/client/internal/daemon-client`), against the same fake, and compares
+  what the daemon received. It also compiles `support/paseo-remote-main.ts` with `Bun.build`, as
+  `scripts/build.ts` compiles, and reads the fake daemon from that executable, the password on its
+  standard input.
+- The foreman's reads and inspection take their fake `DispatchTarget`s from
+  `support/fake-dispatch-target.ts` (`readTarget`): runs as a test answers them, and a launch that
+  throws, since no read starts a run.
 - `foreman-read.test.ts` runs the foreman's reads over fake `DispatchTarget`s (one answering,
   one never answering, one rejecting with an address and a password in its message, one
   unknown, one empty) on a fake clock whose deadlines a test expires, and on the system's with a
