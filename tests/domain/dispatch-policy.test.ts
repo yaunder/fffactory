@@ -23,7 +23,6 @@ import {
   isOpen,
   isPickupMarker,
   issueBranch,
-  LANES,
   type Pickup,
   pickupComment,
   pickupCommentFailed,
@@ -38,13 +37,25 @@ import {
 import type { Run } from "../../src/domain/run";
 
 describe("capacity by lane (dispatch §Capacity)", () => {
-  test("a worker has two lanes, epic and issue, one slot each", () => {
-    expect(LANES).toEqual({ epic: 1, issue: 1 });
-    for (const lane of ["epic", "issue"] as const) {
-      expect(capacityReached(lane, 0)).toBe(false);
-      expect(capacityReached(lane, 1)).toBe(true);
-      expect(capacityReached(lane, 2)).toBe(true);
-    }
+  test("a lane holds as many dispatched runs as its configured slots", () => {
+    const lanes = { epic: 2, issue: 1 };
+    expect([0, 1, 2, 3].map((running) => capacityReached("epic", running, lanes))).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+    expect([0, 1, 2].map((running) => capacityReached("issue", running, lanes))).toEqual([
+      false,
+      true,
+      true,
+    ]);
+  });
+
+  test("a lane with 0 slots is always full, whatever the other lane holds", () => {
+    expect(capacityReached("epic", 0, { epic: 0, issue: 16 })).toBe(true);
+    expect(capacityReached("issue", 0, { epic: 16, issue: 0 })).toBe(true);
+    expect(capacityReached("epic", 15, { epic: 16, issue: 0 })).toBe(false);
   });
 
   test("counts only the lane's dispatched runs working or needing input, by the busy rule", () => {
@@ -85,8 +96,9 @@ describe("capacity by lane (dispatch §Capacity)", () => {
 
   test("a launch takes the slot it found free", () => {
     const launched: Run[] = [{ id: "agent-1", state: "working", dispatched: true, lane: "epic" }];
-    expect(capacityReached("epic", busyDispatched(launched, "epic"))).toBe(true);
-    expect(capacityReached("issue", busyDispatched(launched, "issue"))).toBe(false);
+    const lanes = { epic: 1, issue: 1 };
+    expect(capacityReached("epic", busyDispatched(launched, "epic"), lanes)).toBe(true);
+    expect(capacityReached("issue", busyDispatched(launched, "issue"), lanes)).toBe(false);
   });
 });
 

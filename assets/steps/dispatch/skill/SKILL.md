@@ -30,9 +30,11 @@ The executor provider, model and permission mode come from the host's reviewed
 `factory.json` dispatch declaration. FFFlow's implement and review subagents
 inherit that mode.
 
-A worker has two dispatch lanes, `epic` and `issue`, one agent each, so
-neither kind of work waits on the other. A full lane skips only its own kind:
-an epic with `host cap reached`, an issue with `issue lane full`.
+A worker has two dispatch lanes, `epic` and `issue`, so neither kind of work
+waits on the other. Each lane holds as many agents as the foreman's host's
+`lanes` in `factory.json` give it; a lane with none keeps the worker off that
+kind of work. A full lane skips only its own kind: an epic with `host cap
+reached`, an issue with `issue lane full`.
 
 An epic (`ready`, `ffflow-epic`) is launched as `/fff:work-epic <id>`. The
 pinned FFFlow (0.5.0) resolves tasks by the capture cartridge's `ffflow-task`

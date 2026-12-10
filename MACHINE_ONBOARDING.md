@@ -688,9 +688,10 @@ skipped when:
   login carries its `<!-- fffactory:dispatched … -->` marker. To dispatch it
   again, delete that comment on the epic's issue; an existing run or
   `epic/<id>` branch still holds it;
-- the host's epic lane is full (`host cap reached`): an epic agent dispatch
-  started is working or needs input. Wait for it to finish its turn, or answer
-  its permission request;
+- the host's epic lane is full (`host cap reached`): as many epic agents as
+  its `lanes.epic` in factory.json, started by dispatch, are working or need
+  input, or `lanes.epic` is 0. Wait for one to finish its turn, answer its
+  permission request, or raise the slots and apply;
 - a Paseo agent already dispatched for the epic still exists: the epic stays
   skipped while it does;
 - the repository fails the FFFlow adoption check, or its checkout is not
@@ -711,8 +712,9 @@ A standalone issue is skipped when:
   mentions it (`task #<n> has open PR #<p>`);
 - it is `picked up by dispatch`: delete that comment on the issue to dispatch
   it again; an existing run still holds it;
-- the host's issue lane is full (`issue lane full`): an issue agent dispatch
-  started is working or needs input. A full epic lane never holds an issue;
+- the host's issue lane is full (`issue lane full`): as many issue agents as
+  its `lanes.issue`, started by dispatch, are working or need input, or
+  `lanes.issue` is 0. A full epic lane never holds an issue;
 - a Paseo agent already dispatched for the issue still exists;
 - its repository's adoption, checkout or synchronization fails, as for an
   epic.

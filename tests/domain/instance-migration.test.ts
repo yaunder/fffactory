@@ -173,7 +173,7 @@ describe("migrateToV2 (plan-apply §Upgrade, foreman §Placement)", () => {
     expect(migration.lanes).toEqual([]);
   });
 
-  test("every host gets one slot per lane, today's fixed slots, the foreman's or not", () => {
+  test("every host gets one slot per lane, the slots dispatch had before lanes, the foreman's or not", () => {
     expect(MIGRATED_LANES).toEqual({ epic: 1, issue: 1 });
     const document = v1Document(
       host("builder-1", { dispatch: DISPATCH }),

@@ -1,17 +1,17 @@
 /**
  * The worker's dispatcher (`docs/specs/dispatch.md` §The dispatcher): `fffactory host dispatch
  * run`, which the dispatch skill runs as `factory` on the trigger's cadence. It pulls ready FFFlow
- * epics and standalone issues into runs the execution backend hosts, one at a time in each lane,
- * judged by `domain/dispatch-policy.ts` over what it reads here: GitHub through `gh`, the
- * checkouts through `git` and the release's repository programs, and the runs through
- * `ExecutionBackend.runs`. It starts a run only through `ExecutionBackend.startRun`, naming no
+ * epics and standalone issues into runs the execution backend hosts, up to each lane's slots (the
+ * dispatch projection's `lanes`), judged by `domain/dispatch-policy.ts` over what it reads here:
+ * GitHub through `gh`, the checkouts through `git` and the release's repository programs, and the
+ * runs through `ExecutionBackend.runs`. It starts a run only through `ExecutionBackend.startRun`, naming no
  * backend's command, flag or label. Its one GitHub write is the pickup comment it posts on a
  * launched work's issue; it never merges, force-pushes, deletes branches, closes, labels or edits
  * issues, deploys infrastructure or converges hosts.
  *
  * It is the Python `factory-dispatch` it replaces, ported faithfully (#107) and since extended by
  * #164 to #166 with lanes, standalone issues, the pickup comment and the host configuration's
- * read: the same commands in the environment and directory it was started with and the same exit
+ * read, and by #190 with the configured slots: the same commands in the environment and directory it was started with and the same exit
  * codes, its rules and summary as the spec now gives them; the backend acts for it in that
  * environment.
  */
@@ -33,7 +33,6 @@ import {
   isClosed,
   isOpen,
   isPickupMarker,
-  LANES,
   type PerLane,
   type PullRequest,
   pickupComment,
@@ -323,6 +322,8 @@ interface Tick {
   /** The factory's ID and the worker's host key, from its host configuration. */
   readonly worker: WorkerIdentity;
   readonly schedule: { readonly provider: string; readonly model: string; readonly mode: string };
+  /** Each lane's slots, the dispatch projection's `lanes`: the summary's `cap`. */
+  readonly lanes: PerLane;
   readonly considered: SummaryWork[];
   readonly skipped: Skipped[];
   readonly started: Started[];
@@ -530,7 +531,7 @@ async function issueReadiness(tick: Tick, reads: RepositoryReads, work: Launched
 /** Why the ready work was not launched, or undefined once it is, in its own lane. */
 async function launched(tick: Tick, reads: RepositoryReads, work: LaunchedWork) {
   const lane = laneOf(work);
-  if (capacityReached(lane, tick.running[lane])) return SKIPS.laneFull[lane];
+  if (capacityReached(lane, tick.running[lane], tick.lanes)) return SKIPS.laneFull[lane];
   if (await previouslyDispatched(tick, work)) return SKIPS.dispatched;
   const remoteRef = `origin/${reads.repository.branch}`;
   const refused = await prepared(tick, reads, remoteRef);
@@ -663,11 +664,15 @@ async function repositoryTick(tick: Tick, repository: DispatchRepository) {
   for (const issue of ascending(work.issues)) await issueTick(tick, reads, issue);
 }
 
-/** The slots taken in each lane, from the backend's runs asked for that lane. */
-async function lanesTaken(system: ApplySystem, select: BackendSelection): Promise<PerLane> {
+/** The slots taken in each of `lanes`, from the backend's runs asked for that lane. */
+async function lanesTaken(
+  system: ApplySystem,
+  select: BackendSelection,
+  lanes: PerLane,
+): Promise<PerLane> {
   const backend = select(system, AGENTS_BUDGET_MS);
   const taken: [Lane, number][] = [];
-  for (const lane of Object.keys(LANES) as Lane[]) {
+  for (const lane of Object.keys(lanes) as Lane[]) {
     const runs = await backend.runs(lane);
     if (runs.kind !== "listed")
       throw new Error(`the worker's agents could not be read: ${runs.reason}`);
@@ -681,12 +686,12 @@ async function lanesTaken(system: ApplySystem, select: BackendSelection): Promis
  * standalone issues.
  */
 async function locked(tick: Tick, select: BackendSelection, placed: readonly DispatchRepository[]) {
-  const running = await lanesTaken(tick.system, select);
+  const running = await lanesTaken(tick.system, select, tick.lanes);
   tick.running = { ...running };
   for (const repository of placed) await repositoryTick(tick, repository);
   return {
     host: tick.host,
-    cap: { ...LANES },
+    cap: { ...tick.lanes },
     running,
     considered: tick.considered,
     skipped: tick.skipped,
@@ -695,19 +700,24 @@ async function locked(tick: Tick, select: BackendSelection, placed: readonly Dis
   };
 }
 
-/** The active projection's schedule for `host`, from the declared directory; or a failure. */
-async function activeSchedule(system: ApplySystem, caller: DispatchCaller, host: string) {
+/**
+ * The active projection's schedule and lanes for `host`, from the declared directory; or a
+ * failure.
+ */
+async function activeDispatch(system: ApplySystem, caller: DispatchCaller, host: string) {
   const parsed = parseDispatchProjection(
     await readFile(join(system.root, DISPATCH_PROJECTION_PATH), "utf8"),
   );
   if (!parsed.ok) throw new Error("invalid dispatch projection");
-  const { hostname, requested, active, schedule } = parsed.projection;
+  const { hostname, requested, active, schedule, lanes } = parsed.projection;
   if (hostname !== host || !requested || !active)
     throw new Error("dispatch is not active for this host");
+  // The parser refuses a requested projection without either; these only narrow the types.
   if (schedule === null) throw new Error("dispatch schedule settings are missing");
+  if (lanes === null) throw new Error("dispatch lanes are missing");
   if ((await resolved(caller.cwd())) !== (await resolved(join(system.root, schedule.cwd))))
     throw new Error(`run from the declared dispatch directory: ${schedule.cwd}`);
-  return schedule;
+  return { schedule, lanes };
 }
 
 /** The factory's ID and this worker's host key, from the host configuration `host apply` keeps. */
@@ -754,14 +764,14 @@ async function dispatchTick(
 ): Promise<DispatchSummary> {
   const host = system.hostname().split(".")[0] ?? "";
   const placed = await placedOn(system, host);
-  const schedule = await activeSchedule(system, caller, host);
+  const { schedule, lanes } = await activeDispatch(system, caller, host);
   const worker = await workerIdentity(system, host);
   const held = await dispatchLocks(system);
   try {
     const run = asCaller(system, caller);
     const backend = () => select(system, COMMAND_TIMEOUT_MS, caller.environment);
     const tick: Tick = {
-      ...{ system, caller, run, backend, host, worker, schedule },
+      ...{ system, caller, run, backend, host, worker, schedule, lanes },
       ...{ considered: [], skipped: [], started: [], running: { epic: 0, issue: 0 } },
     };
     return await locked(tick, select, placed);
