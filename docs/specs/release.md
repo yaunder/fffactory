@@ -36,7 +36,10 @@ Every compilation leaves out the modules `scripts/unbundled.ts` lists
 (`@valibot/to-json-schema`, `effect`, `sury`), which are not installed and are
 loaded only to convert a tool's parameters written in those libraries' schemas.
 The foreman's tools take none, so none is ever loaded
-([foreman §The MCP surface](foreman.md#the-mcp-surface)).
+([foreman §The MCP surface](foreman.md#the-mcp-surface)). Code outside
+`scripts/build.ts` compiles the CLI too (the bootstrap container tests'
+fixtures, the foreman server's test); `tests/scripts/unbundled.test.ts` fails
+for any compilation of `src/cli/main.ts` that does not leave them out.
 
 The darwin-arm64 executable is ad-hoc code-signed on macOS by
 `scripts/sign-macos.sh` (`codesign --force --sign -`) with the JavaScript

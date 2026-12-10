@@ -21,6 +21,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import packageJson from "../../package.json";
+import { UNBUNDLED } from "../../scripts/unbundled";
 import { hostProjection, hostProjectionJson } from "../../src/domain/host-projection";
 import type { FactoryId, HostKey, Release, SecretReference } from "../../src/domain/instance";
 import { packAssetsDirectory } from "../../src/infrastructure/asset-bundle";
@@ -74,8 +75,12 @@ async function compiledWorker(directory: string): Promise<Uint8Array> {
   const result = await Bun.build({
     entrypoints: [join(import.meta.dir, "../../src/cli/main.ts")],
     compile: { target: "bun-linux-x64", outfile },
+    external: [...UNBUNDLED],
   });
-  if (!result.success) throw new Error("Building the worker executable failed");
+  if (!result.success) {
+    for (const log of result.logs) console.error(log);
+    throw new Error("Building the worker executable failed");
+  }
   return new Uint8Array(await readFile(outfile));
 }
 

@@ -189,7 +189,9 @@ tests them in a clean container with AWS sealed off the same way, and
 private `PATH` of stand-ins (`uname`, `gh`, `sysctl`, `sudo`, a logging `curl`), links to
 the few real tools it needs, and its own `HOME` and `TMPDIR`; it never reaches GitHub or uses
 the host's `gh`, and asserts the token appears in no output or `curl` argument. `scripts/`
-runs release scripts in a stand-in repository.
+runs release scripts in a stand-in repository, and checks that every compilation of the CLI
+leaves out `scripts/unbundled.ts`'s `UNBUNDLED` (`scripts/unbundled.test.ts`), the bootstrap
+fixtures' included, which only CI's container job runs.
 
 No test downloads or runs real Terraform:
 the installer runs against `support/fake-hashicorp-releases.ts`, a local stand-in for
