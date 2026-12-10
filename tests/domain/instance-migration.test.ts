@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { type HostKey, parseFactoryInstance } from "../../src/domain/instance";
+import { assessCompleteness, type HostKey, parseFactoryInstance } from "../../src/domain/instance";
 import {
   ambiguousDispatch,
   type FactoryInstanceV1,
+  MIGRATED_LANES,
   migrateToV2,
   parseSchemaV1,
   schemaBackupPath,
@@ -29,6 +30,15 @@ const host = (key: string, more: object = {}) => ({
   repositories: ["factory"],
   ...more,
 });
+
+const LANES = { epic: 1, issue: 1 };
+
+/** `host(key, more)` as the migration writes it: one slot per lane, where schema 2 has them. */
+const migratedHost = (key: string, more: object = {}) => {
+  const { paseo_password_secret, ...rest } = host(key, more) as Record<string, unknown>;
+  const { key: _, instance_type, root_volume_gib, ...after } = rest;
+  return { key, instance_type, root_volume_gib, lanes: LANES, paseo_password_secret, ...after };
+};
 
 /** A complete schema-1 document whose hosts are `hosts`, each with `hosts[].dispatch` as given. */
 function v1Document(...hosts: object[]): Record<string, unknown> {
@@ -137,16 +147,72 @@ describe("migrateToV2 (plan-apply §Upgrade, foreman §Placement)", () => {
   test("no host declares dispatch: no foreman", () => {
     const document = v1Document(host("builder-1"), host("builder-2"));
     const { instance, migration } = migrated(document);
-    expect(instance).toEqual({ ...document, schema_version: 2 } as never);
+    expect(instance).toEqual({
+      ...document,
+      schema_version: 2,
+      hosts: [migratedHost("builder-1"), migratedHost("builder-2")],
+    } as never);
     expect("foreman" in instance).toBe(false);
-    expect(migration).toEqual({ dropped: [], deduplicated: [] });
+    expect(migration).toEqual({
+      dropped: [],
+      lanes: keys("builder-1", "builder-2"),
+      deduplicated: [],
+    });
   });
 
-  test("no hosts at all: no foreman", () => {
+  test("no hosts at all: no foreman, and no host given lanes", () => {
     const { hosts: _, ...document } = v1Document();
     const { instance, migration } = migrated(document);
     expect(instance).toEqual({ ...document, schema_version: 2 } as never);
-    expect(migration).toEqual({ dropped: [], deduplicated: [] });
+    expect(migration).toEqual({ dropped: [], lanes: [], deduplicated: [] });
+  });
+
+  test("an empty hosts list stays empty, no host given lanes", () => {
+    const { instance, migration } = migrated(v1Document());
+    expect(instance.hosts).toEqual([]);
+    expect(migration.lanes).toEqual([]);
+  });
+
+  test("every host gets one slot per lane, today's fixed slots, the foreman's or not", () => {
+    expect(MIGRATED_LANES).toEqual({ epic: 1, issue: 1 });
+    const document = v1Document(
+      host("builder-1", { dispatch: DISPATCH }),
+      host("builder-2", { dispatch: DISABLED }),
+      host("builder-3"),
+    );
+    const { instance, migration } = migrated(document);
+    expect(instance.hosts?.map((entry) => entry.lanes)).toEqual([LANES, LANES, LANES]);
+    expect(migration.lanes).toEqual(keys("builder-1", "builder-2", "builder-3"));
+    // Each host its own object, never one shared between hosts or with MIGRATED_LANES.
+    const [first, second] = instance.hosts ?? [];
+    expect(first?.lanes).not.toBe(second?.lanes);
+    expect(first?.lanes).not.toBe(MIGRATED_LANES);
+  });
+
+  test("a host's lanes go where schema 2's host has them: right after the last of its key, instance type and root volume", () => {
+    const placed = (fields: Record<string, unknown>) => {
+      const { instance } = migrated(v1Document(fields));
+      return Object.keys(instance.hosts?.[0] ?? {});
+    };
+    expect(
+      placed({ key: "builder-1", instance_type: "m7i.xlarge", repositories: ["factory"] }),
+    ).toEqual(["key", "instance_type", "lanes", "repositories"]);
+    expect(placed({ key: "builder-1", interactive_logins: ["github"] })).toEqual([
+      "key",
+      "lanes",
+      "interactive_logins",
+    ]);
+    expect(placed({ key: "builder-1", root_volume_gib: 200 })).toEqual([
+      "key",
+      "root_volume_gib",
+      "lanes",
+    ]);
+    expect(placed({ repositories: ["factory"], root_volume_gib: 200, key: "builder-1" })).toEqual([
+      "repositories",
+      "root_volume_gib",
+      "key",
+      "lanes",
+    ]);
   });
 
   test("exactly one host enabled: it becomes the foreman, the others' disabled settings dropped", () => {
@@ -160,12 +226,18 @@ describe("migrateToV2 (plan-apply §Upgrade, foreman §Placement)", () => {
     expect(instance).toEqual({
       ...document,
       schema_version: 2,
-      hosts: [host("builder-1"), host("builder-2"), host("builder-3"), host("builder-4")],
+      hosts: [
+        migratedHost("builder-1"),
+        migratedHost("builder-2"),
+        migratedHost("builder-3"),
+        migratedHost("builder-4"),
+      ],
       foreman: { host: "builder-2", dispatch: DISPATCH },
     } as never);
     expect(migration).toEqual({
       foreman: "builder-2" as HostKey,
       dropped: keys("builder-1", "builder-4"),
+      lanes: keys("builder-1", "builder-2", "builder-3", "builder-4"),
       deduplicated: [],
     });
   });
@@ -174,8 +246,13 @@ describe("migrateToV2 (plan-apply §Upgrade, foreman §Placement)", () => {
     const document = v1Document(host("builder-1"), host("builder-2", { dispatch: DISABLED }));
     const { instance, migration } = migrated(document);
     expect(instance.foreman).toEqual({ host: "builder-2" as HostKey, dispatch: DISABLED });
-    expect(instance.hosts).toEqual([host("builder-1"), host("builder-2")] as never);
-    expect(migration).toEqual({ foreman: "builder-2" as HostKey, dropped: [], deduplicated: [] });
+    expect(instance.hosts).toEqual([migratedHost("builder-1"), migratedHost("builder-2")] as never);
+    expect(migration).toEqual({
+      foreman: "builder-2" as HostKey,
+      dropped: [],
+      lanes: keys("builder-1", "builder-2"),
+      deduplicated: [],
+    });
   });
 
   test("several enabled: refused, naming the enabled hosts", () => {
@@ -238,12 +315,13 @@ describe("migrateToV2 (plan-apply §Upgrade, foreman §Placement)", () => {
     const { instance } = migrated(document);
     expect(Object.keys(instance)).toEqual([...Object.keys(document), "foreman"]);
     expect(instance.hosts?.[0]).toEqual(
-      host("builder-1", { interactive_logins: ["github"] }) as never,
+      migratedHost("builder-1", { interactive_logins: ["github"] }) as never,
     );
     expect(Object.keys(instance.hosts?.[0] ?? {})).toEqual([
       "key",
       "instance_type",
       "root_volume_gib",
+      "lanes",
       "paseo_password_secret",
       "repositories",
       "interactive_logins",
@@ -253,14 +331,18 @@ describe("migrateToV2 (plan-apply §Upgrade, foreman §Placement)", () => {
     expect((document.hosts as { dispatch?: unknown }[])[0]?.dispatch).toEqual(DISPATCH);
   });
 
-  test("the migrated document is a valid schema-2 document", () => {
+  test("a complete schema-1 document migrates to a valid and complete schema-2 document", () => {
     const documents = [
+      v1Document(),
       v1Document(host("builder-1")),
       v1Document(host("builder-1", { dispatch: DISPATCH }), host("builder-2", { dispatch: {} })),
       v1Document(host("builder-1", { dispatch: DISABLED, repositories: ["factory", "factory"] })),
     ];
-    for (const document of documents)
-      expect(parseFactoryInstance(migrated(document).instance).valid).toBe(true);
+    for (const document of documents) {
+      const { instance } = migrated(document);
+      expect(parseFactoryInstance(instance).valid).toBe(true);
+      expect(assessCompleteness(instance)).toEqual({ complete: true, missing: [], commands: {} });
+    }
   });
 });
 

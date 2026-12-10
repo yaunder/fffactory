@@ -779,7 +779,8 @@ schema or base migration are refused until milestone M3
 from a factory.json of schema version 1, which `upgrade` migrates with the pin
 move ([plan and apply §From schema version 1](docs/specs/plan-apply.md#from-schema-version-1)):
 the review shows which host's `hosts[].dispatch` becomes the
-[foreman](docs/specs/foreman.md) and which settings are dropped, and once
+[foreman](docs/specs/foreman.md) and which settings are dropped, and that every
+host is given `"lanes": { "epic": 1, "issue": 1 }`, the slots dispatch had, and once
 approved the schema-1 text is kept beside factory.json as
 `factory.json.schema-1.bak`. If several hosts declare `hosts[].dispatch`, the
 upgrade is refused naming them: with the pinned release, keep `dispatch` on the

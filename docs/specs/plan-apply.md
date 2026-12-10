@@ -1629,7 +1629,8 @@ The minimal upgrade until milestone M3: run by a later fffactory than the
 release factory.json pins, it moves the pin to the running release and applies
 the factory's complete plan for it, as apply does, under one approval and the
 one factory-wide lock (`upgradeFactory`, `src/application/upgrade.ts`). A
-schema-1 factory.json is migrated to schema version 2 under the same approval
+schema-1 factory.json is migrated to schema version 2 under the same approval,
+every host given one dispatch slot per lane
 ([From schema version 1](#from-schema-version-1)). The
 running release's own embedded bundle is what the workers stage installs, so
 the upgrade installs the running release on every declared worker that is not
@@ -1841,6 +1842,17 @@ host places more than once, valid in schema version 1 and refused by version 2,
 is placed once, its first occurrences kept in their order: placing it again
 meant nothing more than placing it once.
 
+Every host, the foreman's or not, gains `"lanes": { "epic": 1, "issue": 1 }`
+(`MIGRATED_LANES`), which schema version 2 requires on every host
+([instance configuration §Completeness](instance-configuration.md#completeness)):
+one slot per lane, the slots dispatch had, fixed in code, under schema version
+1, so a migrated factory dispatches as it did, and a complete schema-1 document
+migrates to a complete schema-2 one. It is written where schema version 2's
+host has it, as in `examples/factory.json`: right after the last of the
+host's `key`, `instance_type` and `root_volume_gib`.
+The migration never writes other slots; an operator changes them in
+factory.json once it is schema version 2.
+
 The upgrade then goes on from the migrated document as from any schema-2 one:
 its pin is judged, and its plan is made from it with the pin moved, so dispatch
 is planned on the foreman's host alone. The review shows the migration after
@@ -1850,11 +1862,14 @@ the pin move, approved with it by the one question:
   Pin         factory.json's release pin moves from 0.2.0 to 0.3.0, written once you approve this plan, before anything is applied
   Schema      factory.json moves from schema version 1 to 2 with the pin, its schema-1 text kept first as /work/repo/.fffactory/factory.json.schema-1.bak
   Foreman     placed on builder-1, from its hosts[].dispatch; dispatch settings dropped, none enabled, from builder-2
+  Lanes       one slot per lane, epic 1 and issue 1, written on builder-1, builder-2: the slots dispatch had
   Placement   builder-1 places product once: schema version 2 refuses a repeated placement
 ```
 
 With no host declaring dispatch the `Foreman` row says `none: no host declares
-hosts[].dispatch`; the `Placement` row is shown only for a repeated placement.
+hosts[].dispatch`; the `Lanes` row, beside it, names every host given lanes,
+and is shown only when factory.json declares a host; the `Placement` row is
+shown only for a repeated placement.
 The rows name host and repository keys, which passed their format checks, and
 no dispatch setting: the `Dispatch` row shows the foreman's schedule as it
 shows any.
@@ -1972,7 +1987,7 @@ unchanged by where the plan was made.
 | Domain | `src/domain/plan.ts` | Plan IDs, the CLI/pin match guard, reading a JSON plan's resource changes and comparing them with a record's (`sameChanges`), `ChangeKind` and `changeTally`, `PlanReview` (`factoryPlanReview`, each worker's dispatch with the repositories it registers, `ReviewedDispatch`), `UnexpectedPlan`, the D11 refusals, the refusal to resize a stopped or stopping worker, or any while the EC2 inventory cannot be read (`resizeRefusal`), the saved plan record and its two kinds (`SavedFactoryPlan`, `SavedBootstrapPlan`), its freshness rule as `StaleReason`s (`planStaleness`, `stateStaleness`, `stoppedStaleness`, `archiveStaleness`, and `bootstrapStaleness`), `PlannedArchive` and the record's `creates_archive`, `FACTORY_STATE_KEY`, `PLAN_TTL_MS`. Pure; no text layout. |
 | Domain | `src/domain/backend-bootstrap.ts` | The create-only rule a bootstrap or log archive plan is read back by (`createOnlyRefusal`), and the log archive's readiness (`ArchiveReadiness`, `missingArchiveHardening`, `unreadyArchive`). Pure. |
 | Domain | `src/domain/release-compatibility.ts` | `RELEASE_COMPATIBILITY`, release precedence, upgrade's assessment of the pin, the schema version check (`schemaVersionChange`: schema version 1 migrated), the base generation and schema D11 refusals, the `PinMove` an upgrade shows (`pinMove`: a pin that is not a plain release is never carried). Pure. |
-| Domain | `src/domain/instance-migration.ts` | Schema version 1's rule (`parseSchemaV1`, over `documentIssues` and `SchemaRule` in `src/domain/instance.ts`), `migrateToV2` and the `SchemaMigration` the review shows, the ambiguity's words (`ambiguousDispatch`), and the backup's path (`schemaBackupPath`). Pure. |
+| Domain | `src/domain/instance-migration.ts` | Schema version 1's rule (`parseSchemaV1`, over `documentIssues` and `SchemaRule` in `src/domain/instance.ts`), `migrateToV2`, the lanes it gives every host (`MIGRATED_LANES`) and the `SchemaMigration` the review shows, the ambiguity's words (`ambiguousDispatch`), and the backup's path (`schemaBackupPath`). Pure. |
 | Domain | `src/domain/operation.ts` | The operation record, its key, stage transitions (upgrade's `pin` stage too), workers, repositories and control-plane outcomes. Pure. |
 | Domain | `src/domain/repository-placement.ts` | The per-worker repository manifest, fixed worker protocol commands, and completed-result parser. Pure. |
 | Domain | `src/domain/stable-host-keys.ts` | `recordedHostKeys`, reading the factory root's `host_keys` output. |
@@ -2231,15 +2246,17 @@ refused; the pin move never carrying a prerelease pin),
 by the dispatch settings' rule at its schema-1 path, `foreman` refused, a
 repeated placement allowed; `migrateToV2`'s every row, the refusal's hosts and
 words, a repeated placement placed once, every other field copied by own
-entries in its place, the migrated document valid under schema version 2; the
-backup's path), `tests/infrastructure/filesystem-instance-store.test.ts`
+entries in its place, every host given one slot per lane where schema version
+2's host has them, the migrated document valid and complete under schema
+version 2; the backup's path), `tests/infrastructure/filesystem-instance-store.test.ts`
 (`create` writing a new document, never replacing one, never following a link,
 surfacing any other failure; `entryKind` naming a regular file and nothing there,
 never following a link, a dangling one, a directory and a link to a file holding
 the same text each `other`, and surfacing any other failure),
 `tests/cli/presentation/plan.test.ts` (the pin move's preview naming both
 releases and never echoing a prerelease pin; a migration's rows, with and
-without a foreman),
+without a foreman, its `Lanes` row naming every host given lanes and absent
+without a host),
 `tests/domain/plan.test.ts` (the guard's wording for an earlier and a later pin),
 `tests/application/upgrade.test.ts` (the pin move shown with the plan for the
 running release, written under the lock once approved and before Terraform
@@ -2258,7 +2275,8 @@ before AWS: nothing to upgrade, a downgrade, no pin, base and schema D11, a
 document that is not JSON or not a valid schema-2 one; from
 schema version 1: the migration shown beside the pin move in one review, the
 plan made from the migrated document, the backup kept then the schema-2
-document written under the lock, a repeated placement placed once, ambiguous
+document written under the lock, every host written with one slot per lane, a
+repeated placement placed once, ambiguous
 dispatch and an invalid schema-1 document refused before AWS, a backup with
 other text refused before the plan, as a dangling link, a directory or a link to
 a file holding the same text are, one with the same text kept, neither
@@ -2276,8 +2294,8 @@ bucket, factory.json changed, the log archive created while the plan was shown
 naming no plan ID and rerunning `fffactory upgrade`, no terminal, a held lock
 refusing it, each with
 the pin notice before the Next block, nothing to upgrade and the other refusals
-without reaching AWS; a schema-1 factory.json's migration rows, backup and
-schema-2 document, its ambiguous dispatch and invalid document refused before
+without reaching AWS; a schema-1 factory.json's migration rows, its `Lanes`
+row among them, backup and schema-2 document carrying lanes, its ambiguous dispatch and invalid document refused before
 AWS, and a backup holding other text refused; usage),
 `tests/cli/schema-version.test.ts` (`upgrade` alone reading a schema-1
 document, by its own rule),
@@ -2290,4 +2308,5 @@ base generation).
 Introduced by v2 epic E2 ([phase 2](../roadmap/fffactory-v2-roadmap/phases/phase-2.md)), upgrade
 included; stopped workers by
 [#7](https://github.com/yaunder/fffactory/issues/7); the schema version 1 to 2
-migration by [#182](https://github.com/yaunder/fffactory/issues/182).
+migration by [#182](https://github.com/yaunder/fffactory/issues/182); the
+migration's lanes by [#188](https://github.com/yaunder/fffactory/issues/188).

@@ -517,14 +517,12 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       });
     }
 
-    // TODO(re-evaluate when #188 makes migrateToV2 write lanes): make this a `test` again. Until
-    // then the migrated document has no `hosts[].lanes`, so its plan is refused as incomplete.
-    test.failing("is migrated with the pin: the review shows the migration, and once approved its text is kept beside it and the schema-2 document written", async () => {
+    test("is migrated with the pin: the review shows the migration, and once approved its text is kept beside it and the schema-2 document written", async () => {
       const document = schemaOne(["builder-1"], { "builder-1": { enabled: false } });
       const { context, out, err, store, prompt } = cli({ document });
       expect(await run(["upgrade"], context)).toBe(0);
       expect(err).toEqual([]);
-      expect(out.slice(0, 12)).toEqual([
+      expect(out.slice(0, 13)).toEqual([
         ...HEADER,
         "",
         rule("Plan"),
@@ -535,6 +533,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
           "this plan, before anything is applied",
         `  Schema    factory.json moves from schema version 1 to 2 with the pin, its schema-1 text kept first as ${BACKUP}`,
         "  Foreman   placed on builder-1, from its hosts[].dispatch",
+        "  Lanes     one slot per lane, epic 1 and issue 1, written on builder-1: the slots dispatch had",
         "",
         "  Infrastructure   no changes",
       ]);

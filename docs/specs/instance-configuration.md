@@ -98,6 +98,8 @@ alone reads it, by version 1's rule, and migrates it to version 2 with the pin
 move, under one approval: the host whose `dispatch.enabled` is true, or the one
 host declaring `dispatch`, becomes the foreman, several hosts declaring it are
 refused, naming them, a repository a host placed more than once is placed once,
+every host is given `"lanes": { "epic": 1, "issue": 1 }`, the slots dispatch
+had, so a complete version-1 document migrates to a complete version-2 one,
 and the version-1 text is kept, create-only, as `<factory.json>.schema-1.bak`
 ([plan and apply §From schema version 1](plan-apply.md#from-schema-version-1)).
 
@@ -419,7 +421,8 @@ Tests: `tests/domain/instance.test.ts` (the schema-1 refusal, the foreman,
 duplicate placement, `hosts[].lanes`' bounds, keys and completeness),
 `tests/domain/instance-schema.test.ts` (JSON Schema agrees with the domain),
 `tests/domain/instance-migration.test.ts` (schema version 1 refuses
-`hosts[].lanes`), `tests/application/plan-factory.test.ts` and
+`hosts[].lanes`, and its migration gives every host one slot per lane, the
+migrated document complete), `tests/application/plan-factory.test.ts` and
 `tests/cli/plan-apply.test.ts` (plan and apply refuse a host without `lanes`,
 naming `hosts[i].lanes`), `tests/domain/host-removal.test.ts` (a removed
 host's lanes go with its entry), `tests/cli/schema-version.test.ts`
@@ -458,4 +461,5 @@ state bucket's refusal of its name, by
 [#110](https://github.com/yaunder/fffactory/issues/110); schema version 2, the
 foreman in place of `hosts[].dispatch`, by
 [#181](https://github.com/yaunder/fffactory/issues/181); `upgrade`'s migration
-of a schema-1 document by [#182](https://github.com/yaunder/fffactory/issues/182).
+of a schema-1 document by [#182](https://github.com/yaunder/fffactory/issues/182), its
+lanes by [#188](https://github.com/yaunder/fffactory/issues/188).

@@ -6,7 +6,8 @@
  *
  * `migrateToV2` places the foreman on the host whose dispatch is enabled, or on the one host
  * declaring dispatch when none is enabled, and refuses, naming the hosts, when that is ambiguous.
- * What it did is returned beside the document, for the upgrade's review to show.
+ * It gives every host one slot per lane (`MIGRATED_LANES`), the fixed slots dispatch had before
+ * schema version 2. What it did is returned beside the document, for the upgrade's review to show.
  */
 import {
   type DispatchSettings,
@@ -17,6 +18,7 @@ import {
   type Host,
   type HostKey,
   type Issue,
+  type Lanes,
   MIGRATED_SCHEMA_VERSION,
   SCHEMA_VERSION,
   type SchemaRule,
@@ -59,6 +61,19 @@ export function parseSchemaV1(document: unknown): InstanceV1Parse {
     : { valid: false, issues };
 }
 
+/**
+ * The lanes the migration writes on every host: one slot each, the slots dispatch had, fixed in
+ * code, before schema version 2, so a migrated factory dispatches as it did.
+ */
+export const MIGRATED_LANES: Lanes = Object.freeze({ epic: 1, issue: 1 });
+
+/**
+ * The host fields schema version 2 lays out before `lanes`: the migration writes a host's lanes
+ * right after the last of them it has, where `examples/factory.json` has them. `key` is required,
+ * so there always is one.
+ */
+const FIELDS_BEFORE_LANES: readonly string[] = ["key", "instance_type", "root_volume_gib"];
+
 /** The repositories a host placed more than once, each once, in the order first placed. */
 export interface RepeatedPlacement {
   readonly host: HostKey;
@@ -67,14 +82,17 @@ export interface RepeatedPlacement {
 
 /**
  * What the migration did, for the upgrade's review: where the foreman was placed, whose
- * dispatch settings were dropped, and which repeated placements were placed once. Host and
- * repository keys passed their format checks, so they may be shown.
+ * dispatch settings were dropped, which hosts were given `MIGRATED_LANES`, and which repeated
+ * placements were placed once. Host and repository keys passed their format checks, so they may
+ * be shown.
  */
 export interface SchemaMigration {
   /** The host whose dispatch settings became the foreman's; absent when no host declared any. */
   readonly foreman?: HostKey;
   /** Every other host that declared dispatch settings, none of them enabled: dropped. */
   readonly dropped: readonly HostKey[];
+  /** The hosts given `MIGRATED_LANES`: every host, in order. */
+  readonly lanes: readonly HostKey[];
   /** The hosts that placed a repository more than once, which schema version 2 refuses. */
   readonly deduplicated: readonly RepeatedPlacement[];
 }
@@ -118,20 +136,26 @@ function placedOnce(repositories: readonly string[]): { placed: string[]; repeat
   return { placed, repeated };
 }
 
-/** A schema-1 host as schema 2 has it, by own entries: no `dispatch`, each repository once. */
+/**
+ * A schema-1 host as schema 2 has it, by own entries: no `dispatch`, each repository once, and
+ * `MIGRATED_LANES`, a copy of its own, after the last field schema 2 lays out before them.
+ */
 function migratedHost(host: HostV1): { host: Host; repeated: string[] } {
   const once = placedOnce(host.repositories ?? []);
   const entries = Object.entries(host).flatMap(([field, value]): [string, unknown][] => {
     if (field === "dispatch") return [];
     return [[field, field === "repositories" ? once.placed : value]];
   });
+  const before = entries.findLastIndex(([field]) => FIELDS_BEFORE_LANES.includes(field));
+  entries.splice(before + 1, 0, ["lanes", { ...MIGRATED_LANES }]);
   return { host: Object.fromEntries(entries) as unknown as Host, repeated: once.repeated };
 }
 
 /**
  * factory.json schema version 2 from a valid schema-1 document (pure): every field copied by own
- * entries and in its place, `schema_version` 2, each host's `dispatch` removed and each of its
- * repositories placed once, and `foreman` last, from the host the rule picks:
+ * entries and in its place, `schema_version` 2, each host's `dispatch` removed, each of its
+ * repositories placed once and `MIGRATED_LANES` added, and `foreman` last, from the host the rule
+ * picks:
  *
  * - no host declares `dispatch`: no foreman;
  * - exactly one host's `dispatch.enabled` is true: that host, the others' settings dropped;
@@ -166,6 +190,7 @@ export function migrateToV2(v1: FactoryInstanceV1): MigrationToV2 {
       dropped: hosts
         .filter((host) => host.dispatch !== undefined && host.key !== foreman?.host)
         .map((host) => host.key),
+      lanes: hosts.map((host) => host.key),
       deduplicated: hosts.flatMap((host, index) => {
         const repeated = migrated[index]?.repeated ?? [];
         return repeated.length === 0 ? [] : [{ host: host.key, repositories: repeated }];
