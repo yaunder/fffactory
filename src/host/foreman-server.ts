@@ -200,7 +200,7 @@ export type ForemanServing =
     }
   | { readonly kind: "failed"; readonly reason: string };
 
-export interface HostForeman {
+export interface ForemanEndpoint {
   /** `host foreman serve`: reads the configuration, then serves the foreman's MCP. */
   serveForeman(): Promise<ForemanServing>;
 }
@@ -248,7 +248,7 @@ async function serve(
 export function workerForeman(
   system: Pick<ApplySystem, "root" | "run" | "release">,
   seams: ForemanSeams = foremanSeams(system),
-): HostForeman {
+): ForemanEndpoint {
   return {
     async serveForeman() {
       const configuration = await readForemanConfiguration(system);

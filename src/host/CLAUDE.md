@@ -140,9 +140,11 @@ Rules:
   run waits on, or `unknown` with fffactory's reason, never an empty list. Phase 5 adds
   `startRun`.
 - `paseo-remote.ts`, its Paseo adapter (`paseoRemote(target, options)`), is the only code naming
-  Paseo's client package and daemon port: `@getpaseo/client`, pinned exactly to `PASEO_VERSION`
+  Paseo's client package: `@getpaseo/client`, pinned exactly to `PASEO_VERSION`
   (`tests/host/paseo-remote.test.ts` fails otherwise) and imported at a read's start, so a command
-  that reads no target never loads it. Each read, within the budget it was made with, reads the
+  that reads no target never loads it. It reaches the daemon on
+  `infrastructure/paseo-control-plane.ts`'s `PASEO_PORT`, never its own copy, so the port the
+  foreman reads is the one apply's grant names (`ControlPlane.tailnetPort`). Each read, within the budget it was made with, reads the
   target's password by its reference through the reader it is given, holds it only in memory for
   its one connection to `ws://<hostname>:6767/ws`, lists every agent's page, background ones
   included, and closes; the client never reconnects and logs nothing. It translates statuses
@@ -174,8 +176,8 @@ Rules:
   (`secret-value.ts`), never `AWS_ENV`, whose home is root's; tests give their own seams. Given
   `ADMIN_INSTANCE_ROLE_AWS_ENV`, the same seams read as `fffactory-admin`, for the inspection.
 - `foreman-inspect.ts` is `host foreman inspect` (`docs/specs/host-protocol.md` §foreman
-  inspect), run unprivileged over SSH as `fffactory-admin` by apply's verification, never through
-  the activator or as root: `workerForemanInspector` reports the service's state
+  inspect), run unprivileged over SSH as `fffactory-admin` by apply's verification and `fffactory
+  status`, never through the activator or as root: `workerForemanInspector` reports the service's state
   (`inspect.ts`'s `service`) and every target through `foreman-read.ts`'s `readTargets`, each
   `readable` or `unknown` with its reason, `targets` null when the configuration is not read. It
   reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`).

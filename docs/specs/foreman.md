@@ -5,8 +5,8 @@ authority, placed on a host factory.json declares. Design:
 [factory foreman](../designs/factory-foreman.md), adopted in
 [decision 0003](../decisions/0003-factory-foreman.md).
 
-What ships so far is its placement: factory.json declares which host the
-foreman is on and the dispatch settings it runs there. A foreman co-located on
+What ships so far starts with its placement: factory.json declares which host
+the foreman is on and the dispatch settings it runs there. A foreman co-located on
 a worker is today's dispatcher, so the foreman's host dispatches for itself,
 exactly as a worker whose host requested dispatch did under schema version 1
 ([dispatch](dispatch.md)). Its host is also told which hosts the factory has
@@ -367,12 +367,16 @@ The seam is interim and replaceable whole:
 off the operator's tailnet needs it): replace tailnet identity with a proper
 auth system`.
 
-`@unverified-intent`: that `factory` may ask tailscaled for whois and its own
-address is not yet proven on a live host. Both are LocalAPI reads, which
-tailscaled grants any local account over its socket on Linux (mode `0666`, as
-observed on a factory host); this task's tests run no `tailscale`. The foreman's
-install step, which checks the service's health, and apply's verification are
-the first to run it on a host.
+`@unverified-intent`: that `factory` may ask tailscaled for whois is not yet
+proven on a live host. Both questions, whois and the host's own address, are
+LocalAPI reads, which tailscaled grants any local account over its socket on
+Linux (mode `0666`, as observed on a factory host); its tests run no
+`tailscale`. The address, `tailscale ip -4`, is proven by the foreman's install
+step: the server starts only once it answers, and the step's health check
+needs the server. Nothing apply runs asks whois: `/health` asks no identity,
+and `host foreman inspect` never asks tailscaled. An operator's MCP client is
+the first to exercise whois as `factory`
+([machine onboarding step 13](../../MACHINE_ONBOARDING.md#13-connect-an-mcp-client-to-the-foreman)).
 
 ## Layer mapping
 

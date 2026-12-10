@@ -491,9 +491,9 @@ fails the check unless it is another such adapter or asset.
 | Entry | Names | Why it stays |
 | --- | --- | --- |
 | `src/host/paseo-backend.ts` | the CLI and its handles, the auth wrapper, the unit, the package, the launch identity's labels, the environment a launch drops (`PASEO_AGENT_ID`, `PASEO_WORKSPACE_ID`), a path (the Python dispatcher's lock, `RETIRED_DISPATCH_LOCK`, until no worker runs a release from before #142) | stays: the `ExecutionBackend` adapter |
-| `src/host/paseo-remote.ts` | the client package (`@getpaseo/client`), the daemon's port (`PASEO_PORT`, 6767), and in its comments the CLI list it mirrors and the auth wrapper | stays: the `DispatchTarget` adapter |
+| `src/host/paseo-remote.ts` | the client package (`@getpaseo/client`), the daemon's port (`PASEO_PORT`, imported from `src/infrastructure/paseo-control-plane.ts`, so the port the foreman reads is the one apply's grant names), and in its comments the CLI list it mirrors and the auth wrapper | stays: the `DispatchTarget` adapter |
 | `src/host/paseo-trigger.ts` | the environment (`PASEO_HOME`, `FACTORY_PASEO_BIN`), the auth wrapper | stays: the `DispatchTrigger` adapter |
-| `src/infrastructure/paseo-control-plane.ts` | the port, by `PASEO_PORT`, which it also gives as `ControlPlane.tailnetPort`, the port the tailnet grant apply names when the foreman cannot read a worker ([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)) | stays: the operator-side `ControlPlane` adapter |
+| `src/infrastructure/paseo-control-plane.ts` | the port, by `PASEO_PORT`, its one definition, which it also gives as `ControlPlane.tailnetPort`, the port the tailnet grant apply names when the foreman cannot read a worker ([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)) | stays: the operator-side `ControlPlane` adapter |
 | `assets/steps/control-plane/**` | everything: install, config, auth wrapper, unit, pin, and their tests | stays: the backend's shipped assets |
 | `assets/steps/dispatch/dispatch-schedule.sh` and its `tests/test_dispatch_schedule.py` | the CLI, the environment, the auth wrapper | stays: the Paseo trigger's shipped reconciler |
 

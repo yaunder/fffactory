@@ -11,7 +11,7 @@ import { type HostDispatch, workerDispatch } from "./dispatch";
 import { type DispatchCaller, type HostDispatcher, workerDispatcher } from "./dispatcher";
 import { type HostWork, workerWork } from "./work";
 import type { HostCollector } from "./collection";
-import { foremanSeams, type HostForeman, workerForeman } from "./foreman-server";
+import { foremanSeams, type ForemanEndpoint, workerForeman } from "./foreman-server";
 import { type ForemanInspector, workerForemanInspector } from "./foreman-inspect";
 import { ADMIN_INSTANCE_ROLE_AWS_ENV } from "./secret-value";
 
@@ -25,7 +25,7 @@ export interface WorkerEndpoint
     HostDispatcher,
     HostWork,
     HostCollector,
-    HostForeman,
+    ForemanEndpoint,
     ForemanInspector {
   /** Whether this process runs as root, as `host apply` and `host verify` need. */
   isRoot(): boolean;

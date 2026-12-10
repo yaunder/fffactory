@@ -781,10 +781,21 @@ answers every worker.
 - HTTP 403 with `a tagged node is refused; the foreman answers a user's device
   only`: the client runs on a tagged device, such as a worker. Connect from a
   user's device instead.
-- HTTP 403 with `the peer could not be identified`, sometimes followed by a
-  reason in parentheses: the foreman's
-  tailscaled could not name the device; check it is on the tailnet and try
-  again.
+- HTTP 403 with `the peer could not be identified (tailscaled did not identify
+  it (exit status N))`: `tailscale whois`, which the foreman runs as its
+  service account, `factory`, failed, most likely because `factory` could not
+  ask the host's tailscaled who the device is. Apply never asks this, so your
+  client's request is the first to
+  ([foreman §Authorization](docs/specs/foreman.md#authorization)). Check it as
+  that account: on the foreman's host (`tailscale ssh factory@HOSTNAME`), run
+  `tailscale whois ADDRESS` with the device's tailnet address (`tailscale ip
+  -4` on the device). An error reaching tailscaled or its socket means
+  `factory` cannot use it: check that tailscaled is running there and that its
+  socket admits every local account. If it names the device, retry the
+  client.
+- HTTP 403 with `the peer could not be identified` and any other reason in
+  parentheses, or none: the foreman's tailscaled could not name the device;
+  check it is on the tailnet and try again.
 - HTTP 403 with `the foreman's MCP answers no browser page`: the client sent
   an `Origin` header, as a browser page does; use a client that does not.
 - A worker `unknown` in an answer: grant the factory's tag its own hosts on

@@ -279,9 +279,10 @@ operation of that activator and lock
 sudo -n /usr/local/libexec/fffactory-activate work inspect
 ```
 
-Apply's verification reads what the foreman reads with one more, read-only
-command, run over SSH unprivileged as `fffactory-admin`, as `host inspect` is,
-never through the activator ([foreman inspect](#foreman-inspect)):
+Apply's verification and `fffactory status` read what the foreman reads with
+one more, read-only command, run over SSH unprivileged as `fffactory-admin`, as
+`host inspect` is, never through the activator
+([foreman inspect](#foreman-inspect)):
 
 ```text
 /opt/fffactory/current/bin/fffactory host foreman inspect --json

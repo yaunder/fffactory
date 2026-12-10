@@ -2,7 +2,7 @@
  * The remote Paseo adapter (`docs/specs/execution-backend.md` §Reading a remote target): one
  * dispatch target's runs, read by the foreman over the tailnet from that host's Paseo daemon with
  * `@getpaseo/client`, pinned to the Paseo the worker installs. The only code that names Paseo's
- * client package and its daemon's port. It reads the target's password by its reference at each
+ * client package; its daemon's port is the operator-side adapter's (`PASEO_PORT`). It reads the target's password by its reference at each
  * call and holds it only in memory, for the one connection it makes; no password, address or
  * client output reaches a result, and the client logs nothing. Paseo's statuses are translated by
  * the local adapter's one mapping (`paseoAgentState`), and a launch's labels named by it.
@@ -19,14 +19,15 @@ import {
   WORK_KINDS,
   type WorkerRuns,
 } from "../domain/run";
+import { PASEO_PORT } from "../infrastructure/paseo-control-plane";
 import type { DispatchTarget } from "./dispatch-target";
 import { LAUNCH_LABEL, paseoAgentState, UNKNOWN_STATUS, WORK_ITEM_LABEL } from "./paseo-backend";
 import type { SecretValue } from "./secret-value";
 
-/** The port a worker's Paseo daemon listens on, on its tailnet address. */
-const PASEO_PORT = 6767;
-
-/** A target's daemon: its tailnet hostname on Paseo's port. */
+/**
+ * A target's daemon: its tailnet hostname on Paseo's port, the operator-side adapter's
+ * `PASEO_PORT`, the one apply's tailnet grant names (`ControlPlane.tailnetPort`).
+ */
 export const paseoDaemonUrl = (hostname: string): string => `ws://${hostname}:${PASEO_PORT}/ws`;
 
 /** Reads a secret by its reference: the target's password, as `secret-value.ts` reads one. */
