@@ -1,16 +1,27 @@
 /**
- * Dispatch policy (`docs/specs/dispatch.md` §The dispatcher, §Capacity, §The pickup comment): the
- * pure rules the worker's dispatcher (`host/dispatcher.ts`) applies to what it observed: which
- * repositories it considers, which issues are standalone work, when an epic or an issue is ready,
- * its lanes and the slots taken in each, what a launch is named and asked to do, the comment that
- * says a launch picked up its work and holds it, and the summary it prints. Its expressions are
- * the Python dispatcher's it replaces, but for every `#N` a `Depends on` line names, not only its
- * first, so readiness is otherwise unchanged by the port for the ASCII, LF or CRLF text GitHub's
- * markers are written in.
+ * Dispatch policy (`docs/specs/dispatch.md` §The dispatcher, §Capacity, §Choosing a target, §The
+ * pickup comment): the pure rules the worker's dispatcher (`host/dispatcher.ts`) applies to what it
+ * observed: which repositories it considers, which issues are standalone work, when an epic or an
+ * issue is ready, its lanes and the slots taken in each, the target work launches on among every
+ * target read, what a launch is named and asked to do, the comment that says a launch picked up its
+ * work and holds it, and the summary it prints. Its expressions are the Python dispatcher's it
+ * replaces, but for every `#N` a `Depends on` line names, not only its first, so readiness is
+ * otherwise unchanged by the port for the ASCII, LF or CRLF text GitHub's markers are written in.
  */
 import { workerActivity } from "./control-plane";
+import type { HostKey } from "./instance";
 import { array, type Fields, Invalid, record } from "./protocol-fields";
-import { inLane, type Lane, type LaunchedWork, type Run, type WorkKind } from "./run";
+import {
+  inLane,
+  type Lane,
+  type LaunchedWork,
+  laneOf,
+  launchedFor,
+  type Run,
+  WORK_KINDS,
+  type WorkerRuns,
+  type WorkKind,
+} from "./run";
 
 /**
  * A count for each lane, as the summary prints it: its slots (`cap`, the foreman's host's
@@ -250,9 +261,133 @@ export const SKIPS = {
   /** A full lane skips only its own kind of work; the epic lane's words are the Python's. */
   laneFull: { epic: "host cap reached", issue: "issue lane full" } satisfies Record<Lane, string>,
   dispatched: "existing dispatched agent",
+  /**
+   * A target placing the work's repository could not be read: a run there cannot be ruled out.
+   * One not placing it skips nothing (`targetChoice`).
+   */
+  targetUnknown: (key: HostKey) => `a target placing the repository could not be read: ${key}`,
   adoption: (error: string) => `FFFlow adoption check failed: ${error}`,
   pickedUp: "picked up by dispatch",
 } as const;
+
+/**
+ * A dispatch target as the tick chooses among them: its key, each lane's slots, and the keys of
+ * the repositories it places, none when absent. The foreman's configured target is one.
+ */
+export interface SlotTarget {
+  readonly key: HostKey;
+  readonly lanes: PerLane;
+  readonly repositories?: readonly string[];
+}
+
+/** A target and its runs as the tick read them, listed or unknown: the foreman's `TargetRead`. */
+export interface TargetRunsRead {
+  readonly target: SlotTarget;
+  readonly runs: WorkerRuns;
+}
+
+/**
+ * A target in the tick, in `hosts[]` order: listed, with its slots (`cap`), those its runs took
+ * when read (`running`), those taken once the tick's launches took theirs (`running_after`) and
+ * its runs for the duplicate check; or unknown with its reason, offering no slot.
+ */
+export type TickTarget =
+  | {
+      readonly kind: "listed";
+      readonly key: HostKey;
+      readonly repositories: readonly string[];
+      readonly cap: PerLane;
+      readonly running: PerLane;
+      readonly running_after: PerLane;
+      readonly runs: readonly Run[];
+    }
+  | {
+      readonly kind: "unknown";
+      readonly key: HostKey;
+      readonly repositories: readonly string[];
+      readonly reason: string;
+    };
+
+export type TickTargets = readonly TickTarget[];
+
+/** A count for each lane, `count` asked for each. */
+export const perLane = (count: (lane: Lane) => number): PerLane =>
+  Object.fromEntries(WORK_KINDS.map((lane) => [lane, count(lane)])) as Record<Lane, number>;
+
+/** Every target as the tick starts: each listed one's lanes counted from its own runs. */
+export function tickTargets(reads: readonly TargetRunsRead[]): TickTargets {
+  return reads.map(({ target, runs }): TickTarget => {
+    const { key } = target;
+    const repositories = target.repositories ?? [];
+    if (runs.kind === "unknown") return { kind: "unknown", key, repositories, reason: runs.reason };
+    const running = perLane((lane) => busyDispatched(runs.runs, lane));
+    return {
+      kind: "listed",
+      key,
+      repositories,
+      cap: perLane((lane) => target.lanes[lane]),
+      running,
+      running_after: running,
+      runs: runs.runs,
+    };
+  });
+}
+
+/**
+ * `targets` once a run launched on `key` took a slot in `lane`, so the next choice sees it. Only
+ * a listed target takes one; any other key is a caller's error.
+ */
+export function takeSlot(targets: TickTargets, key: HostKey, lane: Lane): TickTargets {
+  if (!targets.some((target) => target.kind === "listed" && target.key === key))
+    throw new Error(`no listed target ${key} to take a slot on`);
+  return targets.map((target) =>
+    target.kind === "listed" && target.key === key
+      ? {
+          ...target,
+          running_after: { ...target.running_after, [lane]: target.running_after[lane] + 1 },
+        }
+      : target,
+  );
+}
+
+/**
+ * Where work may launch: its candidates, in the order to try them; skipped with why; or
+ * `unplaced`, its repository placed on no target, which is no skip: it is not dispatched.
+ */
+export type TargetChoice =
+  | { readonly kind: "candidates"; readonly targets: readonly HostKey[] }
+  | { readonly kind: "skipped"; readonly reason: string }
+  | { readonly kind: "unplaced" };
+
+/**
+ * The targets `work` may launch on (`docs/specs/dispatch.md` §Choosing a target). A target
+ * placing its repository that could not be read skips it, first; an unknown target not placing
+ * it rules out nothing, so a run there (its placement changed since launch) is held only by the
+ * pickup marker and, for an epic, the remote `epic/N` branch. Then, with no listed target
+ * placing it with a free slot in its lane, its lane's full words; then a run launched for it on
+ * any listed target, placing it or not, finished or not, holds it. Otherwise the candidates, by
+ * most free slots in the lane, ties in `hosts[]` order.
+ */
+export function targetChoice(targets: TickTargets, work: LaunchedWork): TargetChoice {
+  const placing = targets.filter(({ repositories }) => repositories.includes(work.repository));
+  if (placing.length === 0) return { kind: "unplaced" };
+  const unread = placing.find((target) => target.kind === "unknown");
+  if (unread !== undefined) return { kind: "skipped", reason: SKIPS.targetUnknown(unread.key) };
+  const lane = laneOf(work);
+  const free = placing
+    .flatMap((target) => (target.kind === "listed" ? [target] : []))
+    .filter(({ running_after, cap }) => !capacityReached(lane, running_after[lane], cap))
+    .map(({ key, running_after, cap }) => ({ key, free: cap[lane] - running_after[lane] }));
+  if (free.length === 0) return { kind: "skipped", reason: SKIPS.laneFull[lane] };
+  const held = targets.some(
+    (target) => target.kind === "listed" && launchedFor(target.runs, work).length > 0,
+  );
+  if (held) return { kind: "skipped", reason: SKIPS.dispatched };
+  return {
+    kind: "candidates",
+    targets: free.sort((a, b) => b.free - a.free).map(({ key }) => key),
+  };
+}
 
 /** A launch's pickup, as its comment names it. */
 export interface Pickup {
@@ -348,6 +483,53 @@ export interface DispatchSummary {
   readonly running_after: PerLane;
 }
 
+/** A count for each lane of each listed target, by its key, in `hosts[]` order. */
+export type PerTarget = Readonly<Record<string, PerLane>>;
+
+/** A run started on a target, which it names. */
+export type TargetStarted = Started & { readonly target: HostKey };
+
+/**
+ * What one tick across targets considered, skipped and started, as it prints it: each listed
+ * target's slots by lane, and every target it could not read with its reason.
+ */
+export interface TargetsDispatchSummary {
+  readonly host: string;
+  readonly cap: PerTarget;
+  readonly running: PerTarget;
+  readonly unknown: readonly { readonly key: HostKey; readonly reason: string }[];
+  readonly considered: readonly SummaryWork[];
+  readonly skipped: readonly Skipped[];
+  readonly started: readonly TargetStarted[];
+  readonly running_after: PerTarget;
+}
+
+/** The tick's work, as its summary lists it. */
+export type TickWork = Pick<TargetsDispatchSummary, "considered" | "skipped" | "started">;
+
+/** The summary of a tick on `host` across `targets`, as they stand once its launches took theirs. */
+export function targetsDispatchSummary(
+  host: string,
+  targets: TickTargets,
+  work: TickWork,
+): TargetsDispatchSummary {
+  const listed = targets.flatMap((target) => (target.kind === "listed" ? [target] : []));
+  const per = (count: (target: (typeof listed)[number]) => PerLane): PerTarget =>
+    Object.fromEntries(listed.map((target) => [target.key, count(target)]));
+  return {
+    host,
+    cap: per(({ cap }) => cap),
+    running: per(({ running }) => running),
+    unknown: targets.flatMap((target) =>
+      target.kind === "unknown" ? [{ key: target.key, reason: target.reason }] : [],
+    ),
+    considered: work.considered,
+    skipped: work.skipped,
+    started: work.started,
+    running_after: per(({ running_after }) => running_after),
+  };
+}
+
 /** The adoption-only run's report. */
 export interface AdoptionReport {
   readonly adoption: "passed" | "failed";
@@ -356,5 +538,6 @@ export interface AdoptionReport {
 
 const json = (value: unknown) => JSON.stringify(value, null, 2);
 
-export const dispatchSummaryJson = (summary: DispatchSummary) => json(summary);
+export const dispatchSummaryJson = (summary: DispatchSummary | TargetsDispatchSummary) =>
+  json(summary);
 export const adoptionReportJson = (report: AdoptionReport) => json(report);

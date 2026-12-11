@@ -527,6 +527,67 @@ by its label, a malformed agent failing it, fields it does not know ignored,
 and a failing list's reason as the tick's one-line error; and no Paseo list
 for capacity.
 
+### Per target
+
+The foreman chooses among every dispatch target, each host factory.json
+declares ([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)),
+read through the dispatch-target port, listed or unknown with its reason
+([execution backend §Reading](execution-backend.md#reading)). Capacity is
+then per target per lane: a listed target's lanes are counted from its own
+runs by the same busy rule (`busyDispatched`) against its own configured
+`lanes` (`capacityReached`), a 0-slot lane still always full. An unknown
+target offers no slot, and one placing the repository never reads as no
+duplicate ([Choosing a target](#choosing-a-target)). These rules are pure
+(`src/domain/dispatch-policy.ts`); the dispatcher above still counts its own
+host's lanes until it reads every target
+([#210](https://github.com/yaunder/fffactory/issues/210)).
+
+### Choosing a target
+
+Every target read as the tick starts (`tickTargets`), in `hosts[]` order,
+the rules choose where a ready work item may launch (`targetChoice`), the
+first that applies deciding:
+
+1. A repository no target places is not dispatched: its work is no skip
+   (`unplaced`).
+2. A target placing the work's repository that could not be read skips it,
+   naming the first such target in `hosts[]` order: `a target placing the
+   repository could not be read: KEY` (`SKIPS.targetUnknown`). A run there
+   cannot be ruled out. Work whose repository it does not place proceeds.
+   A run on an unknown target that no longer places the repository (its
+   placement changed since launch) is not ruled out: only the pickup marker
+   and, for an epic, the remote `epic/N` branch hold the work
+   ([phase-5 decisions](../roadmap/factory-foreman/phases/phase-5/decisions.md),
+   §Capacity, duplicates and an unreadable target).
+3. No listed target placing the repository has a free slot in the work's
+   lane: `host cap reached` for an epic, `issue lane full` for an issue
+   (`SKIPS.laneFull`), as on one worker today.
+4. A run dispatch launched for the work's launch identity on any listed
+   target, placing the repository or not, finished or not, holds it
+   (`launchedFor`): `existing dispatched agent`.
+5. Otherwise its candidates are the listed targets placing the repository
+   with a free slot in its lane, ordered by most free slots there, ties in
+   `hosts[]` order. The dispatcher tries them in that order.
+
+A run launched in the tick takes its target's slot in its lane (`takeSlot`)
+before the next choice, so the next item sees it; only a listed target takes
+one.
+
+The summary of a tick across targets (`targetsDispatchSummary`) is the
+summary [above](#the-dispatcher) with `cap`, `running` and `running_after`
+per target per lane, each an object naming every listed target by its key,
+in `hosts[]` order, each naming every lane (`"cap": {"builder-1": {"epic":
+1, "issue": 1}}`); `unknown`, after `running`, lists every unknown target
+with its reason (`key`, `reason`); each `started` entry names the target it
+launched on (`target`).
+
+Tested in `tests/domain/dispatch-policy.test.ts` (each candidate rule, the
+order and its ties, slots taken within a tick and only on a listed target, a
+duplicate on another target, finished or not, and another work's run none,
+the unknown skip and an unknown target not placing the repository, a 0-slot
+lane, no candidate in each lane, which rule is said first, a repository
+placed nowhere, and the summary's shape).
+
 ## The `WorkflowQueue` connector
 
 FFFactory owns the FFFlow/GitHub readiness logic for now, isolated behind the
@@ -704,7 +765,7 @@ configuration flag alone.
 | The FFFlow/GitHub adapter over `HostTransport` | infrastructure | `src/infrastructure/ffflow-github-workflow-queue.ts` |
 | The versioned desired and observed dispatch documents, the not-requested projection that stops dispatch and how stopping ended (`DispatchStop`) | domain (pure) | `src/domain/dispatch-projection.ts` |
 | The root endpoint, asset installation, privilege drop, persisted observation, the trigger reconciled and inspected through `DispatchTrigger`, and registering the placed checkouts present on disk after the schedule | host | `src/host/dispatch.ts` |
-| Dispatch policy: the placed repositories, which issues are standalone work (`standaloneIssue`), readiness, each lane's capacity by the busy rule against its configured slots (`capacityReached`), the launch's names and invocation by kind (`workEpicInvocation`, `workIssueInvocation`, its TODO), the pickup comment and its marker's hold (`pickupComment`, `isPickupMarker`), and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
+| Dispatch policy: the placed repositories, which issues are standalone work (`standaloneIssue`), readiness, each lane's capacity by the busy rule against its configured slots (`capacityReached`), choosing a target among every target read (`tickTargets`, `targetChoice`, `takeSlot`) and the summary across targets (`targetsDispatchSummary`), the launch's names and invocation by kind (`workEpicInvocation`, `workIssueInvocation`, its TODO), the pickup comment and its marker's hold (`pickupComment`, `isPickupMarker`), and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
 | The dispatcher: epics and standalone issues (`epicTick`, `issueTick`), GitHub and Git reads as `factory`, the host configuration's factory and host key, dispatch's login and each epic's or issue's comments, the pickup comment posted after a launch, its only GitHub write, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check (also in process from root for `dispatch adoption`), the runs from the backend for each lane's capacity and the duplicate check, the checkout's preparation (`prepareCheckout`, also `host dispatch prepare`'s), the launch through its `startRun`, naming no backend's command | host | `src/host/dispatcher.ts` |
 | The preparation's document and its parser (`preparationJson`, `parsePreparation`) | domain (pure) | `src/domain/dispatch-preparation.ts` |
 | `host dispatch run [--adoption-only]` and `host dispatch prepare ALIAS --json [--hold]`, refused as root | host (driving) | `src/cli/commands/host.ts` |
@@ -739,3 +800,4 @@ with `work-issue`: [#166](https://github.com/yaunder/fffactory/issues/166).
 The checkout's preparation on request, `host dispatch prepare`:
 [#207](https://github.com/yaunder/fffactory/issues/207); held for the foreman
 to read, `--hold`: [#208](https://github.com/yaunder/fffactory/issues/208).
+Choosing a target: [#209](https://github.com/yaunder/fffactory/issues/209).

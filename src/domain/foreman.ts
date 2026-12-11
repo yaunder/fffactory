@@ -9,7 +9,7 @@
  * unless its inventory cannot be read, that the foreman cannot read fails. Pure: the host reads the targets
  * (`src/host/foreman-read.ts`), the CLI runs the inspection (`src/application/verify-factory.ts`).
  */
-import { busyDispatched, type PerLane } from "./dispatch-policy";
+import { busyDispatched, type PerLane, perLane } from "./dispatch-policy";
 import {
   canonicalForemanTarget,
   canonicalRepository,
@@ -52,7 +52,6 @@ import {
   type LaunchedWork,
   type PendingRequest,
   type Run,
-  WORK_KINDS,
   type WorkerRuns,
 } from "./run";
 import { machineFacts, type MachineInventory, thenRerunApply } from "./status";
@@ -271,9 +270,6 @@ export function stuckAgents(reads: readonly TargetRead[]): TargetStuck[] {
       })),
   }));
 }
-
-const perLane = (count: (lane: Lane) => number): PerLane =>
-  Object.fromEntries(WORK_KINDS.map((lane) => [lane, count(lane)])) as Record<Lane, number>;
 
 /** Dispatch status: the foreman's placement and settings, and each target's lane occupancy. */
 export function dispatchStatus(
