@@ -1964,7 +1964,7 @@ Every host, the foreman's or not, gains `"lanes": { "epic": 1, "issue": 1 }`
 (`MIGRATED_LANES`), which schema version 2 requires on every host
 ([instance configuration §Completeness](instance-configuration.md#completeness)):
 one slot per lane, the slots dispatch had, fixed in code, under schema version
-1, so a migrated factory dispatches as it did, and a complete schema-1 document
+1, so a migrated factory keeps its capacity, and a complete schema-1 document
 migrates to a complete schema-2 one. It is written where schema version 2's
 host has it, as in `examples/factory.json`: right after the last of the
 host's `key`, `instance_type` and `root_volume_gib`.

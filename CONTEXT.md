@@ -11,7 +11,7 @@ from factory.json and a pinned release.
 
 | Layer | What it is | In the factory |
 | --- | --- | --- |
-| Orchestration | Whatever assigns work to agents, tracks how it is going, and decides what happens next | Three peer parts on each worker: [dispatch](#dispatch) policy, the [trigger](#trigger) and the [execution backend](#execution-backend). Paseo is the trigger and the execution backend today, and its apps on phone and laptop the supervision path. |
+| Orchestration | Whatever assigns work to agents, tracks how it is going, and decides what happens next | Three peer parts: [dispatch](#dispatch) policy and the [trigger](#trigger) on the [foreman](#foreman)'s host, and the [execution backend](#execution-backend) on each worker. Paseo is the trigger and the execution backend today, and its apps on phone and laptop the supervision path. |
 | Harness | The coding agent itself | Claude Code and Codex at pinned versions, with the FFFlow plugin |
 | Dev environment | What the agent needs to build and test | Packages, user accounts, and the repositories placed on the worker |
 | Compute | Where the agent runs | EC2 instances defined in Terraform, reached over Tailscale |
@@ -106,9 +106,14 @@ The factory's one dispatch authority, placed on a host factory.json declares:
 the single worker or another node. It chooses what runs, and on which
 [dispatch target](#dispatch-target); its interface is MCP. This is the
 direction [decision 0003](docs/decisions/0003-factory-foreman.md) adopted
-([factory foreman](docs/designs/factory-foreman.md)). Its placement has
-shipped ([foreman](docs/specs/foreman.md)): factory.json's `foreman` places it
-on one host, which runs today's dispatcher for itself alone.
+([factory foreman](docs/designs/factory-foreman.md)). Shipped so far
+([foreman](docs/specs/foreman.md)): factory.json's `foreman` places it on one
+host, which may place no repositories
+([instance configuration §A host that runs only the foreman](docs/specs/instance-configuration.md#a-host-that-runs-only-the-foreman)),
+and whose dispatcher's tick chooses work across every
+[dispatch target](#dispatch-target), its own host included, and launches on
+them ([foreman §Dispatching across targets](docs/specs/foreman.md#dispatching-across-targets)).
+Moving the tick into the foreman's service is phase 6's.
 
 **Avoid:** Dispatcher or MCP gateway when referring to the factory-wide
 dispatch authority.
@@ -118,7 +123,9 @@ dispatch authority.
 A [worker](#worker) that hosts dispatched runs and keeps its checkouts but
 selects no work: the [foreman](#foreman) chooses what runs on it. The
 foreman's host, when it is a worker, is also a dispatch target. This is the
-direction [decision 0003](docs/decisions/0003-factory-foreman.md) adopted;
-until it ships, only the foreman's host dispatches, selecting its own work.
+direction [decision 0003](docs/decisions/0003-factory-foreman.md) adopted,
+and it has shipped: the foreman's host's tick chooses the work and its target
+and launches there
+([foreman §Dispatching across targets](docs/specs/foreman.md#dispatching-across-targets)).
 
 **Avoid:** Executor or runner when referring to the worker a run is launched on.

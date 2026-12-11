@@ -9,9 +9,9 @@ What ships so far starts with its placement: factory.json declares which host
 the foreman is on and the dispatch settings it runs there. The foreman's host
 runs the dispatcher, whose tick dispatches across every target, its own host
 among them ([§Dispatching across targets](#dispatching-across-targets)); a
-one-worker factory dispatches as a worker whose host requested dispatch did
-under schema version 1 ([dispatch](dispatch.md)). Its host may place no
-repositories, running only the foreman while other hosts take the work
+one-worker factory takes the same path, reaching its own host through the
+dispatch-target port. Its host may place no repositories, running only the
+foreman while other hosts take the work
 ([instance configuration §A host that runs only the foreman](instance-configuration.md#a-host-that-runs-only-the-foreman)).
 Its host is also told which hosts the factory has
 ([§What the foreman is told](#what-the-foreman-is-told)), an addition to its
@@ -341,8 +341,14 @@ dispatches across every target
   comment naming that target
   ([dispatch §The pickup comment](dispatch.md#the-pickup-comment)).
 
-A one-worker factory, the foreman on its only host, dispatches as before,
-reaching its own host through the port, the marker naming it.
+A one-worker factory, the foreman on its only host, takes the same path as
+any other: it reads, prepares and launches on its own host through the
+dispatch-target port, Paseo's client over its tailnet address, preparing in a
+Paseo terminal, the marker naming that host. An unreadable own host skips its
+repositories' work and the tick exits 0; a refused preparation skips the work
+with `no target prepared the checkout: KEY refused: REASON`. Preparing through
+the port on a worker is still `@unverified-intent`
+([execution backend §Preparing](execution-backend.md#preparing)).
 
 Tested in `tests/host/dispatcher.test.ts`: a ready epic placed only on another
 worker launched there by a foreman on its own worker, and by a foreman on a

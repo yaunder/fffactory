@@ -66,7 +66,10 @@ rules. Managing tailnet policy. Narrowing the host role's secret access (#64).
 **Constraints.** No worker bootstrap change and no new activator word. Passwords are never
 logged, printed or passed as arguments. The foreman never takes the factory-wide lock or
 mutates infrastructure. An unreadable target is never a free slot or "no duplicate". `main`
-stays usable: a one-worker factory dispatches exactly as today. Paseo stays pinned at 0.20.3.
+stays usable: a one-worker factory keeps dispatching, by the same path as any other (amended
+2026-12-11 from "exactly as today", which contradicted decisions.md §The foreman's own host:
+its unreadable tick now skips, and its preparation goes through the port). Paseo stays pinned
+at 0.20.3.
 
 **Success.** A ready epic whose repository is placed only on worker B is launched on B by a
 foreman on worker A, and also by a foreman on a node with no repositories. A duplicate is never
