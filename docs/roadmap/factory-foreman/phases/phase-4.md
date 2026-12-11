@@ -1,7 +1,7 @@
 # Phase 4: The foreman service and the MCP read surface
 
 **Kind:** design-slice
-**Status:** not-started
+**Status:** complete, merged in #203 (`epic/194`).
 **Roadmap:** docs/roadmap/factory-foreman/roadmap.md
 
 **Scope:** A long-running foreman service on the foreman's host, installed and verified by apply. It reads every worker's runs over the tailnet (the `ExecutionBackend` `runs` against a remote host's Paseo daemon with that host's password) and serves read-only MCP tools: dispatch status, runs across workers, stuck agents and what they wait on. MCP transport and tailnet authorization decided here. `fffactory status` shows the foreman. Specs: foreman, execution-backend (remote access), status, host-protocol.

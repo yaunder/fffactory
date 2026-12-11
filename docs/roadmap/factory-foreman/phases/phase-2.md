@@ -1,7 +1,7 @@
 # Phase 2: Schema v2: the foreman replaces hosts[].dispatch
 
 **Kind:** design-slice
-**Status:** not-started
+**Status:** complete, merged in #192 (`epic/180`).
 **Roadmap:** docs/roadmap/factory-foreman/roadmap.md
 
 **Scope:** factory.json schema version 2: a top-level `foreman` block (placement `host` plus the schedule, provider, model, mode and cwd `hosts[].dispatch` held) replaces `hosts[].dispatch`; validation and the published JSON Schema; `fffactory upgrade`'s narrow v1→v2 migration (moves the one dispatch-enabled host's settings, refuses when none or several are enabled, names the capability). The foreman's host runs today's dispatcher for itself only; apply's dispatch stage reads placement from `foreman` and removes dispatch from every other host. Specs: instance-configuration, plan-apply (compatibility refusals, upgrade), dispatch.

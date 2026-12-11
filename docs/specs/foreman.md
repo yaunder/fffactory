@@ -10,7 +10,10 @@ the foreman is on and the dispatch settings it runs there. The foreman's host
 runs the dispatcher, whose tick dispatches across every target, its own host
 among them ([§Dispatching across targets](#dispatching-across-targets)); a
 one-worker factory dispatches as a worker whose host requested dispatch did
-under schema version 1 ([dispatch](dispatch.md)). Its host is also told which hosts the factory has
+under schema version 1 ([dispatch](dispatch.md)). Its host may place no
+repositories, running only the foreman while other hosts take the work
+([instance configuration §A host that runs only the foreman](instance-configuration.md#a-host-that-runs-only-the-foreman)).
+Its host is also told which hosts the factory has
 ([§What the foreman is told](#what-the-foreman-is-told)), an addition to its
 host projection; no bootstrap change comes with either. On its host, the
 foreman can read every target's runs

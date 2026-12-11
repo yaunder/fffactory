@@ -906,6 +906,34 @@ describe("assessCompleteness", () => {
     );
   });
 
+  test("a foreman's host placing no repositories is valid and complete, its GitHub credential the factory-wide one (instance-configuration §A host that runs only the foreman)", () => {
+    const github = "arn:aws:secretsmanager:us-east-1:123456789012:secret:f/github-token-AbCdEf";
+    const complete = completeDocument();
+    const [worker] = complete.hosts as Record<string, unknown>[];
+    const foremanOnly = {
+      key: "foreman-1",
+      instance_type: "t3.small",
+      root_volume_gib: 20,
+      lanes: { epic: 0, issue: 0 },
+      paseo_password_secret: SECRET_ARN,
+    };
+    const document = {
+      ...complete,
+      credentials: { github_token_secret: github },
+      hosts: [foremanOnly, worker],
+      foreman: { host: "foreman-1", dispatch: DISPATCH },
+    };
+    const instance = parsed(document);
+    expect(assessCompleteness(instance)).toEqual({ complete: true, missing: [], commands: {} });
+    const accounts = deliveredAccounts(instance, "foreman-1" as HostKey);
+    expect(accounts.map(({ id, secret }) => [id, String(secret)])).toEqual([["github", github]]);
+    const { lanes: _lanes, paseo_password_secret: _password, ...bare } = foremanOnly;
+    expect(assessCompleteness(parsed({ ...document, hosts: [bare, worker] })).missing).toEqual([
+      "hosts[0].lanes",
+      "hosts[0].paseo_password_secret",
+    ]);
+  });
+
   test("an enabled dispatch declaration requires every real schedule input", () => {
     const report = assessCompleteness(parsed(withForeman("builder-1", { enabled: true })));
     expect(report.missing).toEqual([

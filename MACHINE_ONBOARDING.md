@@ -275,9 +275,14 @@ let the admin console validate it before saving.
   Tailscale authorization is the network boundary; the Paseo password is the
   application boundary.
 - **The second grant** lets the factory's tag reach its own hosts on 6767, so
-  the foreman reads every worker's agents. Without it, `fffactory apply` fails
-  its verification of the foreman for each worker it cannot read, naming this
-  grant ([plan and apply §Verifying the foreman](docs/specs/plan-apply.md#verifying-the-foreman)).
+  the foreman reads every worker's agents and prepares and launches work on
+  each, its own host included: every dispatch target needs it, and nothing else
+  between hosts
+  ([foreman §Dispatching across targets](docs/specs/foreman.md#dispatching-across-targets)).
+  Without it, `fffactory apply` fails its verification of the foreman for each
+  worker it cannot read, naming this grant
+  ([plan and apply §Verifying the foreman](docs/specs/plan-apply.md#verifying-the-foreman)),
+  and the dispatcher skips the work of every repository such a worker places.
 - **The SSH rule** lets the operator log in as `fffactory-admin`, the account
   every `fffactory` command uses on a worker, and as `factory`, the runtime
   account whose credentials [step 8](#8-enroll-the-workers-accounts) enrolls
@@ -656,6 +661,49 @@ ask for permissions through Paseo, to be answered from an enrolled client.
 Then `fffactory validate`, `fffactory plan`, and, once the plan is approved,
 `fffactory apply --plan-id ID`.
 
+**The foreman on a node of its own.** `foreman.host` may name a host that
+places no repositories, while the hosts placing them take the work
+([instance configuration §A host that runs only the foreman](docs/specs/instance-configuration.md#a-host-that-runs-only-the-foreman)).
+Declare it as any other host, with no `repositories`, and bring it up through
+steps 6 to 9 as a worker: it runs Paseo, whose schedule runs the dispatcher,
+and the foreman reaches it as a target. Completeness still asks its
+`instance_type`, `root_volume_gib`, `lanes` and `paseo_password_secret`;
+placing nothing, it never takes work, so `{ "epic": 0, "issue": 0 }` lanes say
+so. The dispatcher reads GitHub there with the factory-wide GitHub credential:
+`credentials.github_token_secret`, delivered when set and its
+`interactive_logins` does not list `github`, or else a human's `gh` login. The
+dispatch schedule's agent runs there with `foreman.dispatch`'s provider, so
+enroll its accounts as step 8 does. The second grant of [step 5](#5-prepare-the-tailnet)
+already lets it reach every worker on `tcp:6767`. Its `repository_sync` gate
+passes, placing nothing; `ffflow_adoption` checks every repository placed on
+any worker, on the foreman's node
+([dispatch §Adoption across targets](docs/specs/dispatch.md#adoption-across-targets)).
+Every launch from a foreman-only node is remote, and the foreman preparing and
+launching on another worker over the tailnet is not yet verified on a live
+factory
+([execution backend §Preparing](docs/specs/execution-backend.md#preparing)).
+
+```json
+"hosts": [
+  {
+    "key": "foreman-1",
+    "instance_type": "t3.medium",
+    "root_volume_gib": 50,
+    "lanes": { "epic": 0, "issue": 0 },
+    "paseo_password_secret": "arn:aws:secretsmanager:…"
+  },
+  {
+    "key": "builder-1",
+    "instance_type": "m7i.xlarge",
+    "root_volume_gib": 200,
+    "lanes": { "epic": 1, "issue": 1 },
+    "paseo_password_secret": "arn:aws:secretsmanager:…",
+    "repositories": ["app"]
+  }
+],
+"foreman": { "host": "foreman-1", "dispatch": { "enabled": true, … } }
+```
+
 **Done when** apply exits 0 with the repositories `synchronized` and dispatch
 `active` for the worker, its Result's `Foreman` row reading `The foreman on
 KEY reads every worker`, and `fffactory status` exits 0, its `Foreman:` line
@@ -968,6 +1016,11 @@ leaving an empty factory), declare its replacement with the size you want, and
 run `fffactory apply`; the failed-first-boot recovery above rebuilds one in
 place. A worker's root
 volume, with its credentials, checkouts and any uncommitted work, is deleted
-with its instance: treat Git as the durability boundary. Second workers, a
-rollout policy and the companion skill are M3 items
-([design §Milestones](docs/designs/fffactory-v2.md#milestones)).
+with its instance: treat Git as the durability boundary. A rollout policy and
+the companion skill are M3 items
+([design §Milestones](docs/designs/fffactory-v2.md#milestones)); a second
+worker is declared as the first, and the foreman dispatches across every worker
+([foreman §Dispatching across targets](docs/specs/foreman.md#dispatching-across-targets)),
+though its preparing and launching on another worker over the tailnet is not
+yet verified on a live factory
+([execution backend §Preparing](docs/specs/execution-backend.md#preparing)).
