@@ -686,8 +686,8 @@ merge the pull request yourself.
 
 A standalone FFFlow task works the same way: apply `ready` to an open issue
 labelled `ffflow-task` and no `epic-<id>`, and the dispatcher starts an agent
-running `/fff:work-issue <n>` in the host's `issue` lane, beside any epic
-running in the `epic` lane. Its work branch is the issue's `Branch:` line, or
+running `/fff:work-issue <n>` in the `issue` lane of a worker placing its
+repository, beside any epic running in the `epic` lane. Its work branch is the issue's `Branch:` line, or
 `issue/<n>` without one. An `epic-<id>` task is never dispatched on its own:
 mark its epic ready instead.
 
@@ -708,22 +708,33 @@ skipped when:
   login carries its `<!-- fffactory:dispatched … -->` marker. To dispatch it
   again, delete that comment on the epic's issue; an existing run or
   `epic/<id>` branch still holds it;
-- the host's epic lane is full (`host cap reached`): as many epic agents as
-  its `lanes.epic` in factory.json, started by dispatch, are working or need
-  input, or `lanes.epic` is 0. Wait for one to finish its turn, answer its
-  permission request, or raise the slots and apply;
-- a Paseo agent already dispatched for the epic still exists: the epic stays
-  skipped while it does;
-- the repository fails the FFFlow adoption check, or its checkout is not
-  clean, on its declared branch and remote: every ready epic in the
+- a worker placing its repository cannot be read (`a target placing the
+  repository could not be read: KEY`): a run there cannot be ruled out. Only
+  the work of the repositories that worker places is skipped;
+- no worker placing its repository has a free slot in the epic lane (`host
+  cap reached`): on each, as many epic agents as its `lanes.epic` in
+  factory.json, started by dispatch, are working or need input, or
+  `lanes.epic` is 0. Wait for one to finish its turn, answer its permission
+  request, or raise the slots and apply;
+- a Paseo agent already dispatched for the epic still exists, on any worker:
+  the epic stays skipped while it does;
+- the repository fails the FFFlow adoption check on its declared branch and
+  remote (`FFFlow adoption check failed: REASON`): every ready epic in the
   repository is skipped;
-- repository synchronization fails for any repository placed on the host
-  (an unadopted branch, a dirty, ahead or diverged checkout, a wrong branch
-  or remote, or a failed clone or fetch), or the checkout is still not at
-  its remote branch's tip after synchronization: the epic about to start is
-  skipped, and so is every later one, in any repository on the host, while
-  the cause remains. A checkout that is only behind is fast-forwarded, not
-  skipped.
+- no worker placing its repository prepared its checkout (`no target prepared
+  the checkout: KEY refused: REASON; KEY unknown: REASON`). Each candidate
+  worker, most free slots first, synchronizes its checkout, which must then
+  be clean, on its declared branch and remote, at its remote branch's tip. A
+  worker that refuses (an unadopted branch, a dirty, ahead or diverged
+  checkout, a wrong branch or remote, or a failed clone or fetch) or whose
+  answer cannot be had hands the epic to the next; it is skipped only once
+  every one failed, each named with why. A checkout that is only behind is
+  fast-forwarded, not refused;
+- its run could not be started on the worker that prepared it (`the epic's
+  run could not be started on KEY: REASON`): no other worker is tried this
+  tick, since the run may still start there, and its slot there stays taken
+  until the tick ends. The next run's duplicate check sees the agent if it
+  started.
 
 A standalone issue is skipped when:
 
@@ -732,16 +743,20 @@ A standalone issue is skipped when:
   mentions it (`task #<n> has open PR #<p>`);
 - it is `picked up by dispatch`: delete that comment on the issue to dispatch
   it again; an existing run still holds it;
-- the host's issue lane is full (`issue lane full`): as many issue agents as
-  its `lanes.issue`, started by dispatch, are working or need input, or
-  `lanes.issue` is 0. A full epic lane never holds an issue;
-- a Paseo agent already dispatched for the issue still exists;
-- its repository's adoption, checkout or synchronization fails, as for an
+- no worker placing its repository has a free slot in the issue lane (`issue
+  lane full`): on each, as many issue agents as its `lanes.issue`, started by
+  dispatch, are working or need input, or `lanes.issue` is 0. A full epic lane
+  never holds an issue;
+- a Paseo agent already dispatched for the issue still exists, on any worker;
+- a worker placing its repository cannot be read, its repository's adoption
+  check fails, no worker prepared its checkout, or its run could not be
+  started (`the issue's run could not be started on KEY: REASON`), as for an
   epic.
 
-A run whose worker cannot read its own agents (the execution backend's, asked
-by `fffactory host dispatch run`) fails before it starts anything, its error
-naming why ([dispatch §Capacity](docs/specs/dispatch.md#capacity)).
+A worker whose agents cannot be read never fails the run: it exits 0, its
+summary lists the worker under `unknown` with why, and the work of
+repositories it does not place proceeds
+([dispatch §Choosing a target](docs/specs/dispatch.md#choosing-a-target)).
 
 Resolve the cause; the next scheduled run considers the work again. Never
 start an agent by hand to work around a skip.

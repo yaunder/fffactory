@@ -1,8 +1,9 @@
 ---
 name: dispatch
 description: >-
-  Pull ready FFFlow epics and standalone issues on a factory host into
-  top-level agents, each in a fresh worktree of the worker's execution backend.
+  Pull ready FFFlow epics and standalone issues of a factory's repositories
+  into top-level agents on its workers, each in a fresh worktree of the chosen
+  worker's execution backend.
   Use only from the declared dispatch directory on a scheduled host; never
   deploy infrastructure or converge hosts.
 ---
@@ -17,23 +18,28 @@ directory. Never run it from a worktree the execution backend created, an
 unmerged branch, or a laptop checkout when operating a host.
 Print its JSON summary to the timeline, including considered epics and issues
 (entries carry `epic: N` or `issue: N`), skip reasons, agents started (with any
-`pickup comment failed` warning), and each dispatch lane's cap and running
-agents before and after.
+`pickup comment failed` warning) and the worker each started on, each worker's
+dispatch lanes' cap and running agents before and after, and any worker it
+could not read, with why.
 When it exits non-zero, print its one-line error instead. Do not manually start
 agents to work around a skip or a failed run.
 
-The command uses the v2 host's repository and dispatch projections, the active
-release's FFFlow adoption and repository synchronization programs, and GitHub
-issue state. A repository that fails adoption is not eligible.
+The command uses the foreman's configuration on this host (every repository a
+worker places, and every worker with its lanes), its dispatch projection, the
+active release's FFFlow adoption program, and GitHub issue state; it reaches
+every worker, this host included, through that worker's execution backend,
+which prepares the checkout there. A repository that fails adoption is not
+eligible, and a worker that cannot be read offers no slot: the work of the
+repositories it places waits for a later run.
 
 The executor provider, model and permission mode come from the host's reviewed
 `factory.json` dispatch declaration. FFFlow's implement and review subagents
 inherit that mode.
 
-A worker has two dispatch lanes, `epic` and `issue`, so neither kind of work
-waits on the other. Each lane holds as many agents as the foreman's host's
-`lanes` in `factory.json` give it; a lane with none keeps the worker off that
-kind of work. A full lane skips only its own kind: an epic with `host cap
+Each worker has two dispatch lanes, `epic` and `issue`, so neither kind of work
+waits on the other. Each lane holds as many agents as that worker's `lanes` in
+`factory.json` give it; a lane with none keeps the worker off that kind of
+work. A full lane skips only its own kind: an epic with `host cap
 reached`, an issue with `issue lane full`.
 
 An epic (`ready`, `ffflow-epic`) is launched as `/fff:work-epic <id>`. The
@@ -59,7 +65,8 @@ branch). An enrolled client can answer there. Do not silently retry or discard
 that worktree.
 
 Right after it starts an agent, the dispatcher comments on the epic's or
-issue's GitHub issue, naming the factory, worker, agent and UTC launch time,
+issue's GitHub issue, naming the factory, the worker it started on, the agent
+and the UTC launch time,
 with a hidden `<!-- fffactory:dispatched … -->` marker. Work carrying that
 marker in a comment by dispatch's own GitHub login is skipped `picked up by
 dispatch`. Re-dispatching such work is a human act: a person deletes the marker

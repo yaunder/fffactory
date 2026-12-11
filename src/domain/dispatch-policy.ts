@@ -24,8 +24,8 @@ import {
 } from "./run";
 
 /**
- * A count for each lane, as the summary prints it: its slots (`cap`, the foreman's host's
- * `hosts[].lanes` its dispatch projection carries), or the dispatched runs taking them.
+ * A count for each lane, as the summary prints it for each target: its slots (`cap`, the target's
+ * `hosts[].lanes` the foreman's configuration carries), or the dispatched runs taking them.
  */
 export type PerLane = Readonly<Record<Lane, number>>;
 
@@ -266,9 +266,24 @@ export const SKIPS = {
    * One not placing it skips nothing (`targetChoice`).
    */
   targetUnknown: (key: HostKey) => `a target placing the repository could not be read: ${key}`,
+  /** Every candidate tried, in order, refused or unknown, each with its reason. */
+  unprepared: (failures: readonly PreparationFailure[]) =>
+    `no target prepared the checkout: ${failures
+      .map(({ key, kind, reason }) => `${key} ${kind}: ${reason}`)
+      .join("; ")}`,
+  /** A run the prepared target did not start: no other target is tried (it may still start). */
+  notStarted: (kind: WorkKind, key: HostKey, reason: string) =>
+    `the ${kind}'s run could not be started on ${key}: ${reason}`,
   adoption: (error: string) => `FFFlow adoption check failed: ${error}`,
   pickedUp: "picked up by dispatch",
 } as const;
+
+/** A candidate whose preparation refused, or whose answer could not be had, with why. */
+export interface PreparationFailure {
+  readonly key: HostKey;
+  readonly kind: "refused" | "unknown";
+  readonly reason: string;
+}
 
 /**
  * A dispatch target as the tick chooses among them: its key, each lane's slots, and the keys of
@@ -394,7 +409,7 @@ export interface Pickup {
   readonly work: LaunchedWork;
   /** The factory's ID. */
   readonly factory: string;
-  /** The worker's host key. */
+  /** The host key of the target the run was launched on. */
   readonly worker: string;
   /** The started run's agent, by the backend's ID for it. */
   readonly agentId: string;
@@ -472,17 +487,6 @@ export type Started = SummaryWork & {
   readonly warning?: string;
 };
 
-/** What one tick considered, skipped and started, as it prints it, its slots by lane. */
-export interface DispatchSummary {
-  readonly host: string;
-  readonly cap: PerLane;
-  readonly running: PerLane;
-  readonly considered: readonly SummaryWork[];
-  readonly skipped: readonly Skipped[];
-  readonly started: readonly Started[];
-  readonly running_after: PerLane;
-}
-
 /** A count for each lane of each listed target, by its key, in `hosts[]` order. */
 export type PerTarget = Readonly<Record<string, PerLane>>;
 
@@ -538,6 +542,5 @@ export interface AdoptionReport {
 
 const json = (value: unknown) => JSON.stringify(value, null, 2);
 
-export const dispatchSummaryJson = (summary: DispatchSummary | TargetsDispatchSummary) =>
-  json(summary);
+export const dispatchSummaryJson = (summary: TargetsDispatchSummary) => json(summary);
 export const adoptionReportJson = (report: AdoptionReport) => json(report);

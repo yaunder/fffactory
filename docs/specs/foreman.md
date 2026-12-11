@@ -6,10 +6,11 @@ authority, placed on a host factory.json declares. Design:
 [decision 0003](../decisions/0003-factory-foreman.md).
 
 What ships so far starts with its placement: factory.json declares which host
-the foreman is on and the dispatch settings it runs there. A foreman co-located on
-a worker is today's dispatcher, so the foreman's host dispatches for itself,
-exactly as a worker whose host requested dispatch did under schema version 1
-([dispatch](dispatch.md)). Its host is also told which hosts the factory has
+the foreman is on and the dispatch settings it runs there. The foreman's host
+runs the dispatcher, whose tick dispatches across every target, its own host
+among them ([§Dispatching across targets](#dispatching-across-targets)); a
+one-worker factory dispatches as a worker whose host requested dispatch did
+under schema version 1 ([dispatch](dispatch.md)). Its host is also told which hosts the factory has
 ([§What the foreman is told](#what-the-foreman-is-told)), an addition to its
 host projection; no bootstrap change comes with either. On its host, the
 foreman can read every target's runs
@@ -310,6 +311,44 @@ the tailnet grant
   run or one launched before lanes takes no slot. An unreadable target shows
   its slots and its reason, its busy runs unknown.
 
+## Dispatching across targets
+
+The dispatcher's tick, `host dispatch run`, still runs on the foreman's host on
+its dispatch schedule (moving it into the foreman's service is phase 6's), and
+dispatches across every target
+([dispatch §The dispatcher](dispatch.md#the-dispatcher)):
+
+- it reads its repositories, its targets and every target's lanes from the
+  foreman's configuration ([§Its configuration](#its-configuration)), never
+  the host's repository manifest or the dispatch projection's `lanes`, and
+  names its factory from it;
+- it runs each repository's FFFlow adoption check on its own host, which needs
+  no checkout, and reads GitHub and each repository's remote there, so a host
+  placing no repository runs the tick as well;
+- it reads every target's runs once, through the dispatch-target port, as
+  [§Reading every target](#reading-every-target) does: one path for every
+  target, its own host's included. An unknown target never fails the tick: it
+  offers no slot and skips the work of the repositories it places, and the
+  summary lists it with its reason;
+- it chooses each ready work item's target by the dispatch rules
+  ([dispatch §Choosing a target](dispatch.md#choosing-a-target)), asks the
+  candidates in turn to prepare the checkout (a refusal or an unknown answer
+  trying the next), launches on the first prepared, never on another once
+  that launch failed, which still takes its slot there, and posts the pickup
+  comment naming that target
+  ([dispatch §The pickup comment](dispatch.md#the-pickup-comment)).
+
+A one-worker factory, the foreman on its only host, dispatches as before,
+reaching its own host through the port, the marker naming it.
+
+Tested in `tests/host/dispatcher.test.ts`: a ready epic placed only on another
+worker launched there by a foreman on its own worker, and by a foreman on a
+host placing no repository; a run on another target holding the work; an
+unreadable target skipping its repositories' work while other work proceeds;
+a refused or unknown preparation trying the next candidate; no other target
+after a failed launch, which still takes its slot; and the marker naming the
+target.
+
 ## The MCP surface
 
 `fffactory host foreman serve`
@@ -429,11 +468,12 @@ the first to exercise whois as `factory`
 | The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host | domain (pure) | `src/domain/host-projection.ts` |
 | The foreman's configuration and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
 | Reading the configuration and every target within its budget (`readForemanConfiguration`, `readTargets`, `foremanReads`) | host | `src/host/foreman-read.ts` |
+| The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher)) |
 | Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
 | The MCP server, its tools, health and refusals (`startForemanServer`), and `host foreman serve`'s composition (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
 | The authorization seam (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts` |
 | tailscaled: a peer's identity and the host's tailnet address | host (driven adapter) | `src/host/tailscaled.ts` |
-| A target's adapter chosen in one place (`dispatchTarget`) | host | `src/host/dispatch-target.ts` |
+| A target's adapter chosen in one place (`dispatchTarget`), and on a host with its password's reader and each call's budget (`hostTargets`) | host | `src/host/dispatch-target.ts` |
 | The password read as `factory` with the instance role alone (`INSTANCE_ROLE_AWS_ENV`) | host | `src/host/secret-value.ts` |
 | `host foreman serve` and `host foreman inspect` | cli | `src/cli/commands/host.ts` |
 | The inspection: the service's state and every target read (`workerForemanInspector`), its password read as `fffactory-admin` (`ADMIN_INSTANCE_ROLE_AWS_ENV`) | host | `src/host/foreman-inspect.ts`, `src/host/secret-value.ts` |

@@ -18,12 +18,12 @@ import { type ConfiguredTarget, FOREMAN_PORT, type ForemanConfiguration } from "
 import type { Release } from "../domain/instance";
 import type { ProcessRunner } from "../infrastructure/local-tool-probe";
 import type { ApplySystem } from "./apply";
-import { type DispatchTarget, dispatchTarget } from "./dispatch-target";
+import { type DispatchTarget, hostTargets } from "./dispatch-target";
 import { errorCode } from "./failures";
 import { type Clock, systemClock } from "./clock";
 import { type ForemanReads, foremanReads, readForemanConfiguration } from "./foreman-read";
 import { type Authorize, type PeerIdentities, tailnetAuthorization } from "./peer-identity";
-import { INSTANCE_ROLE_AWS_ENV, readSecretValue } from "./secret-value";
+import { INSTANCE_ROLE_AWS_ENV } from "./secret-value";
 import { type TailnetAddress, tailscaled } from "./tailscaled";
 
 /** The three read-only tools and what each tells its caller, the only ones the foreman serves. */
@@ -173,13 +173,12 @@ export function foremanSeams(
   awsEnv: Readonly<Record<string, string>> = INSTANCE_ROLE_AWS_ENV,
 ): ForemanSeams {
   const node = tailscaled(system.run);
-  const secret = (reference: Parameters<typeof readSecretValue>[1]) =>
-    readSecretValue((argv) => system.run(argv, TARGET_BUDGET_MS, { env: awsEnv }), reference);
+  const targetOf = hostTargets(system.run, awsEnv);
   return {
     port: FOREMAN_PORT,
     address: node,
     identities: node,
-    targetOf: (target) => dispatchTarget(target, { budgetMs: TARGET_BUDGET_MS, secret }),
+    targetOf: (target) => targetOf(target, TARGET_BUDGET_MS),
     clock: systemClock,
     budgetMs: READ_BUDGET_MS,
   };

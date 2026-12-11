@@ -1138,6 +1138,33 @@ describe("preparing a checkout on a remote target (§Preparing)", () => {
     expect(await settled(at)).toBe(0);
   });
 
+  test("its connection, the password's read and the hello included, ends within the adapter's own budget, never the whole 15 minutes", async () => {
+    // A target that accepts the connection but never answers its hello would otherwise hold the
+    // foreman's tick, and its dispatch lock, for the preparation's whole budget.
+    const { clock, deadlines } = fakeClock();
+    const at = daemon({ behavior: "silent", projects: [CHECKOUT] });
+    const answer = prepare(at, { clock, budgetMs: 300 });
+    const connecting = await eventually(2_000, () => deadlines.find(({ ms }) => ms === 300));
+    expect(deadlines.map(({ ms }) => ms)).toEqual([PREPARATION_BUDGET_MS, 300]);
+    connecting?.expire();
+    expect(await answer).toEqual({ kind: "unknown", reason: "preparing the checkout timed out" });
+    expect(at.preparations).toEqual([]);
+    expect(at.terminals).toEqual([]);
+    expect(deadlines.every(({ cancelled }) => cancelled)).toBe(true);
+    expect(await settled(at)).toBe(0);
+  });
+
+  test("once connected, the connection's bound is lifted: the preparation keeps its 15 minutes", async () => {
+    const { clock, deadlines } = fakeClock();
+    const at = placing({ command: { printed: [[], [], [preparationJson(PREPARED)]] } });
+    expect(await prepare(at, { clock, budgetMs: 300 })).toEqual(PREPARED);
+    // The connection's bound was cancelled once connected, never expiring a poll.
+    expect(deadlines.filter(({ ms }) => ms === 300).map(({ cancelled }) => cancelled)).toEqual([
+      true,
+    ]);
+    expect(await settled(at)).toBe(0);
+  });
+
   test("a kill the daemon never answers ends within its own bound, the answer kept", async () => {
     const { clock, deadlines } = fakeClock();
     const at = placing({
@@ -1145,7 +1172,7 @@ describe("preparing a checkout on a remote target (§Preparing)", () => {
       command: { printed: [[preparationJson(PREPARED)]] },
     });
     const answer = prepare(at, { clock });
-    const kill = await eventually(2_000, () => (deadlines.length > 1 ? deadlines[1] : undefined));
+    const kill = await eventually(2_000, () => deadlines.find(({ ms }) => ms === 10_000));
     expect(kill?.ms).toBe(10_000);
     kill?.expire();
     expect(await answer).toEqual(PREPARED);

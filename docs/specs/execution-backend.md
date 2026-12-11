@@ -42,7 +42,7 @@ holds its behavior:
 
 | # | Responsibility | Part | Today | Behavior |
 | --- | --- | --- | --- | --- |
-| R1 | Host a run: start a coding agent on a work item in a fresh worktree, with a provider, model, mode and prompt | backend | `ExecutionBackend.startRun`, asked by the dispatcher in process; from the foreman's host, on another host, `DispatchTarget.startRun` | [§Start](#start), [§Launching](#launching) |
+| R1 | Host a run: start a coding agent on a work item in a fresh worktree, with a provider, model, mode and prompt | backend | `DispatchTarget.startRun`, asked by the dispatcher on the foreman's host for every target, its own host's included; `ExecutionBackend.startRun` is the same launch made locally, the reference the remote one is proved against | [§Start](#start), [§Launching](#launching) |
 | R2 | List and observe runs: agent states for capacity, maintenance deferral and removal; the launch history the duplicate check reads | backend | `ExecutionBackend.runs`, asked by the dispatcher in process (each lane's runs for its capacity, the work's, an epic's or an issue's, for the duplicate check) and, read as agents, through `host control-plane activity` and `host agents`; from the foreman's host, another host's runs and what its waiting ones wait on, `DispatchTarget.runs` | [§Inspect](#inspect), [§Reading](#reading) |
 | R3 | Isolate workspaces: create worktrees and own their paths | backend | Paseo creates them under `/home/factory/.paseo/worktrees`; `ExecutionBackend.layout` declares that root, which work inspection searches, and Paseo's `config.json`, which the collector never reads | [§Layout](#layout), [host protocol §work inspect](host-protocol.md#work-inspect), [host protocol §The collector step](host-protocol.md#the-collector-step) |
 | R4 | Supervise: a human reconnects to a run, inspects it and intervenes | backend | Paseo's clients over Tailscale | [§Connect](#connect) |
@@ -99,16 +99,17 @@ alone: nothing reads a started run's workspace yet
 ### Start
 
 The dispatcher ([dispatch §The dispatcher](dispatch.md#the-dispatcher)) asks
-`startRun` for an epic's run: the launch identity (its kind, `epic`, so the
+the chosen target's `startRun` ([§Launching](#launching)) for an epic's run,
+the request the local `startRun` takes too: the launch identity (its kind, `epic`, so the
 epic lane, the repository's alias, the epic's number and the attempt, the UTC
-stamp `YYYYMMDDTHHMMSSZ`), the placed
-checkout, `origin/BRANCH` as the base, the branch `dispatch/epic-N-STAMP`, the
+stamp `YYYYMMDDTHHMMSSZ`), the checkout
+and `origin/BRANCH` as the base, as the target's preparation answered them, the branch `dispatch/epic-N-STAMP`, the
 `/fff:work-epic N` invocation and the schedule's provider, model and mode. A
 standalone issue's run is asked for the same way: kind `issue`, so the issue
 lane, the issue's number, the branch `dispatch/issue-N-STAMP` and the
-`/fff:work-issue N` invocation. A failure fails the tick (`the epic's run could
-not be started: REASON`, `the issue's ...`); the handle's ID is the summary's
-`agent_id`.
+`/fff:work-issue N` invocation. A failure skips the work for that tick, on
+no other target (`the epic's run could not be started on KEY: REASON`, `the
+issue's ...`), its slot on that target still taken; the handle's ID is the summary's `agent_id`.
 
 The Paseo adapter launches it with `paseo run --no-wait --json` in a new
 branch-off worktree workspace from the checkout (`--new-workspace worktree
@@ -134,8 +135,8 @@ out`) or `Paseo's answer to the run was invalid`, never Paseo's output. These
 are the Python dispatcher's arguments, environment and directory, but for the
 prompt, which says "this fresh worktree" rather than naming Paseo, the lane's
 label, and an issue's launch, which the Python dispatcher never made. Tested in `tests/host/paseo-backend.test.ts` (the exact
-arguments, directory and environment, and the failures) and end to end in
-`tests/host/dispatcher.test.ts`.
+arguments, directory and environment, and the failures); the remote launch is
+proved against these arguments ([§The same launch as `paseo run`](#the-same-launch-as-paseo-run)).
 
 ### Inspect
 
@@ -146,13 +147,15 @@ dispatch launched in it, in any state, each with that lane. The Paseo adapter
 translates Paseo's statuses ([control plane §Agent states](control-plane.md#agent-states)).
 `host control-plane activity` and `host agents`
 ([host protocol §agents](host-protocol.md#agents)) read every run as an agent
-(`workerAgents`); the dispatcher asks for each lane's runs for its capacity
-([dispatch §Capacity](dispatch.md#capacity)) and for each ready epic's or
-standalone issue's runs before launching it, refusing a duplicate when any is
-launched for the same kind of work, repository and number (`launchedFor`,
-`existing dispatched agent`). An unreadable answer fails the tick: `the
-worker's agents could not be read: REASON` for capacity, `the epic's runs
-could not be read: REASON` (`the issue's ...`) for the duplicate check.
+(`workerAgents`). The dispatcher reads every target's runs once a tick through
+`DispatchTarget.runs` ([§Reading](#reading)), its own host's included, for
+each target's capacity ([dispatch §Capacity](dispatch.md#capacity)) and the
+duplicate check, refusing a duplicate when any run on any target is launched
+for the same kind of work, repository and number (`launchedFor`, `existing
+dispatched agent`); an unreadable target is unknown, offering no slot and
+skipping the work of the repositories it places. It no longer asks a work's or
+a lane's runs, which the TODO in [§The `ExecutionBackend`
+contract](#the-executionbackend-contract) weighs.
 
 The adapter reads a work's runs by its labels:
 `paseo ls --global --background --label factory-dispatch=true --label
@@ -187,16 +190,18 @@ command the chosen backend runs falls within the budget its caller gives, from
 when it was chosen: a command that would start past it, or outlasts it, has
 failed. `environment` is the one of the process the backend acts for; a
 backend run as that process runs its commands in it, and without it in its
-own. Only the dispatcher gives one, its own, for the work's runs and the
-launch. Its answers are in fffactory's states and words, never the backend's
+own. Only the dispatcher gave one, its own, for the work's runs and the
+launch, until it launched through `DispatchTarget`
+([#210](https://github.com/yaunder/fffactory/issues/210)): no production
+caller gives one now. Its answers are in fffactory's states and words, never the backend's
 own status, field, label or output. The interface has four groups:
 
 | Group | Operation | Caller |
 | --- | --- | --- |
 | layout | `layout()`: the backend's workspace roots and private files, as data; it runs nothing ([§Layout](#layout)) | `host work inspect`, the roots; `host apply`'s `collector` step, the private files |
 | registration | `registerRepositories(checkouts)` | `host dispatch reconcile` ([dispatch §Repository registration](dispatch.md#repository-registration)) |
-| runs | `startRun(request)`: a run started for a launch identity, its handle, or `failed` with fffactory's reason ([§Start](#start)) | the dispatcher (`host dispatch run`), within 15 minutes, in its environment |
-| runs | `runs(work or lane?)`: the worker's runs in fffactory's [agent states](control-plane.md#agent-states), each with whether dispatch launched it, or only those launched for a work, or in a lane, or `unknown` with fffactory's reason ([§Inspect](#inspect)) | `host control-plane activity` (as root), and as `factory` `host agents` and the dispatcher (every lane's within 90 seconds together; the work's within 15 minutes, in its environment) |
+| runs | `startRun(request)`: a run started for a launch identity, its handle, or `failed` with fffactory's reason ([§Start](#start)) | no production caller since the dispatcher launches through `DispatchTarget` ([#210](https://github.com/yaunder/fffactory/issues/210)); the remote launch's proof replays it (`TODO(re-evaluate when phase 6 removes host dispatch run)`: drop it and `runs` by work or lane, or keep them as that proof's reference alone) |
+| runs | `runs(work or lane?)`: the worker's runs in fffactory's [agent states](control-plane.md#agent-states), each with whether dispatch launched it, or only those launched for a work, or in a lane, or `unknown` with fffactory's reason ([§Inspect](#inspect)) | `host control-plane activity` (as root), and as `factory` `host agents`; by work or lane, no production caller since #210 (the TODO above) |
 | maintenance | `install(projection, password)`, `reload()`, `restart()`: each `done`, or `failed` with fffactory's reason | `host control-plane install`, `reload`, `restart` |
 
 The worker endpoints call the seam, never a backend's commands. The
@@ -376,8 +381,12 @@ is a host-side seam, as `ExecutionBackend` is: the foreman runs on a host as
 `dispatchTarget(target, options)` in the same file is the one place a
 target's adapter is chosen, given its budget and its password's reader,
 hardwired to Paseo's until a second adapter exists
-(`TODO(re-evaluate when a second dispatch target adapter is built)`); the
-foreman's server reaches every target through it.
+(`TODO(re-evaluate when a second dispatch target adapter is built)`). On a
+host, `hostTargets` gives it each call's budget and the password's reader,
+`secret-value.ts`'s as `factory` with the instance role alone unless told
+another account: the foreman's server and inspection and the dispatcher's
+tick ([dispatch §The dispatcher](dispatch.md#the-dispatcher)) reach every
+target through it.
 
 Its Paseo adapter, `paseoRemote(target, options)`
 (`src/host/paseo-remote.ts`), reaches a `ForemanTarget` (its key, tailnet
@@ -533,7 +542,11 @@ nor the daemon is asked anything.
 Over one connection made as a read makes it (steps 1 and 2 of
 [§Reading](#reading)), all within `PREPARATION_BUDGET_MS`, 15 minutes, the
 dispatcher's own budget for a preparation, from when it starts, the password's
-read included:
+read included. Connecting, the password's read and the daemon's hello included,
+also ends within the budget the adapter was made with, a read's, so a target
+that accepts the connection but never answers its hello never holds the
+foreman's tick, and its dispatch lock, for the whole 15 minutes; once
+connected, that bound is lifted:
 
 1. the daemon's projects (`projects.list`): the checkout must be one, as the
    worker's dispatch reconcile registers every placed checkout
@@ -586,7 +599,7 @@ or anything else the terminal shows, standard error included:
 | the daemon refused the terminal | `Paseo could not start the preparation` |
 | the daemon refused the terminal's screen or list | `Paseo could not read the preparation's terminal` |
 | the terminal ended without the document for the alias asked (the command failed, or answered for another repository) | `no result document: the preparation ended without one` |
-| anything, the password's read included, outlasted 15 minutes | `preparing the checkout timed out` |
+| connecting, the password's read included, outlasted the adapter's budget, or anything outlasted 15 minutes | `preparing the checkout timed out` |
 
 `@unverified-intent`: proven only locally. On 2026-12-11
 ([research §Held until killed, confirmed locally](../research/paseo-0.20.x.md#held-until-killed-confirmed-locally)),
@@ -640,8 +653,9 @@ a loopback fake of a 0.20.3 daemon (`tests/support/fake-paseo-daemon.ts`):
   never taken; a malformed alias or path asking nothing, the password
   included; an unregistered checkout neither opened nor registered; each
   unknown reason, every terminal the adapter learned of killed and every
-  connection closed, the budget (on a clock the test expires) and the kill's
-  own bound kept; no password, address, daemon message, terminal noise or
+  connection closed, the budget (on a clock the test expires), the connection's
+  own bound, the adapter's, on a daemon that never answers its hello, lifted
+  once connected, and the kill's own bound kept; no password, address, daemon message, terminal noise or
   logged line across them all. The fake keeps to 0.20.3's terminals: a
   document cut at 80 columns without a size, and an ended command's terminal
   gone from the list, its capture empty.
@@ -743,7 +757,7 @@ in another, and stale entries.
 | The `ExecutionBackend` seam (layout, registration, runs, maintenance), `BackendLayout`, and its one selection point | host | `src/host/execution-backend.ts` |
 | The Paseo adapter: its layout, the Paseo CLI as `factory` (`paseoCli`), in its caller's environment when given, projects, the run adapter (`paseoRuns`, a work's or a lane's runs by their labels), the one mapping of Paseo's statuses both Paseo adapters call (`paseoAgentState`, `pendingDecides`) and the launch labels' names the remote one reads (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`) and a launch's labels both launch with (`launchLabels`), the launch (its flags, labels, the lane's among them, and the environment it drops), setup with the bcrypt hash, reload and the unit's restart; the Python dispatcher's lock in Paseo's home (`RETIRED_DISPATCH_LOCK`), which the dispatcher also takes until no worker runs a release from before #142 | host | `src/host/paseo-backend.ts` |
 | The worker endpoints calling the seam: the control-plane actions and `host agents`, dispatch reconcile's registration, `host work inspect`'s workspace roots, and the `collector` step's private files | host | `src/host/control-plane.ts`, `src/host/dispatch.ts`, `src/host/work.ts`, `src/host/apply.ts` with `src/host/collector-step.ts`, `src/host/endpoint.ts` |
-| The dispatcher's calls: `runs` for each lane's capacity and the duplicate check, `startRun` for the launch | host | `src/host/dispatcher.ts` |
+| The dispatcher's calls, through `DispatchTarget` for every target: `runs` for each target's capacity and the duplicate check, `prepare`, and `startRun` for the launch | host | `src/host/dispatcher.ts` |
 | The command a target prepares with (`preparationCommand`), its hold (`PREPARATION_HOLD_MS`), its document's parser and what a target answers (`TargetPreparation`) | domain (pure) | `src/domain/dispatch-preparation.ts` |
 | The foreman's port to one dispatch target, `DispatchTarget` (`runs`, `startRun`, `prepare`), and the one place its adapter is chosen (`dispatchTarget`, hardwired to Paseo's) | host | `src/host/dispatch-target.ts` |
 | The remote Paseo adapter: the target's password read by reference at each call, `@getpaseo/client` over the tailnet (`paseoDaemonUrl`), every page of agents, their labels and pending permissions as runs, every failure unknown in fffactory's words; the launch as `paseo run` makes it, a worktree workspace then its agent, labelled by the local adapter's `launchLabels`, its failures in fffactory's words; a preparation in a terminal in the registered checkout's workspace, read from its screen and always killed, every failure unknown in fffactory's words | host (driven adapter) | `src/host/paseo-remote.ts` |

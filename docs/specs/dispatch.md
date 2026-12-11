@@ -83,7 +83,10 @@ The dispatcher reads its projection with the same strict parser, so a
 projection an earlier release persisted, without `lanes`, fails its tick
 (`invalid dispatch projection`), reading no epic or issue and launching
 nothing, until the dispatch stage persists the new one: never read as a
-default.
+default. It no longer counts by them: each target's slots are the foreman's
+configuration's ([Capacity](#capacity)), and the projection's `lanes` are left
+unread (`TODO(re-evaluate when phase 6 removes the dispatch projection's
+trigger): drop lanes from the dispatch projection`).
 
 Tested in `tests/domain/dispatch-projection.test.ts` (the lanes built from the
 host's, after the schedule; the parser refusing them missing, out of range,
@@ -262,27 +265,36 @@ The launch and the duplicate check's listing are in
 
 One run, a tick, is the Python `factory-dispatch` it replaced, ported
 ([#107](https://github.com/yaunder/fffactory/issues/107)), then extended with
-lanes, standalone issues, the pickup comment and the host configuration's read
+lanes, standalone issues and the pickup comment
 ([#164](https://github.com/yaunder/fffactory/issues/164) to
-[#166](https://github.com/yaunder/fffactory/issues/166)). Its pure
-rules are `src/domain/dispatch-policy.ts`, its reads and launch
-`src/host/dispatcher.ts`. In order, it:
+[#166](https://github.com/yaunder/fffactory/issues/166)), and across every
+dispatch target ([#210](https://github.com/yaunder/fffactory/issues/210)). It
+runs on the foreman's host, the only host whose dispatch projection is active
+([foreman §Placement](foreman.md#placement)), and launches on any target, its
+own host among them. Its pure rules are `src/domain/dispatch-policy.ts`, its
+reads and launches `src/host/dispatcher.ts`. In order, it:
 
-1. Refuses root. Reads the repository manifest (`REPOSITORY_MANIFEST_PATH`)
-   for the repositories every set of its host (its hostname up to the first
-   dot) names, sorted by alias; a manifest without the host
-   (`host HOST is absent from the deployed manifest`), or one it cannot read,
-   fails the tick.
+1. Refuses root. Reads the foreman's configuration,
+   `/etc/fffactory/foreman.json`
+   ([foreman §Its configuration](foreman.md#its-configuration)), for its
+   factory's ID, which the [pickup comment](#the-pickup-comment) names, its
+   repositories, in factory.json's `repositories[]` order, and its targets,
+   each with its lanes and the repositories it places; one missing, unreadable
+   or invalid fails the tick in the configuration's own words
+   (`/etc/fffactory/foreman.json is missing`, `… is invalid: PROBLEM`), and so
+   does one placing the foreman on another host, its own target's hostname not
+   this host's (its hostname up to the first dot): `the foreman's
+   configuration is for another host`. It reads no repository manifest and no
+   host configuration.
 2. Reads the persisted dispatch projection, which must be for its host,
    requested and active (`dispatch is not active for this host`), for its
-   schedule and each lane's slots ([Capacity](#capacity)), and refuses
-   to run from any directory but the schedule's declared one
-   (`run from the declared dispatch directory: DIR`). Reads the host
-   configuration `host apply` keeps (`/var/lib/fffactory/host.json`) for the
-   factory's ID and its host key, which the [pickup comment](#the-pickup-comment)
-   names; one it cannot read (`the host configuration could not be read`) or
-   for another hostname (`the host configuration is for another worker`) fails
-   the tick.
+   schedule, and refuses to run from any directory but the schedule's
+   declared one (`run from the declared dispatch directory: DIR`). The
+   projection's `lanes` is left unread: each target's slots are the
+   configuration's ([Capacity](#capacity)) (`TODO(re-evaluate when phase 6
+   removes the dispatch projection's trigger): drop lanes from the dispatch
+   projection`). The parser still refuses a requested projection without
+   them (`invalid dispatch projection`).
 3. Takes the dispatch lock ([dispatch trigger §The trigger's contract](dispatch-trigger.md#the-triggers-contract)),
    `/home/factory/.local/state/fffactory/dispatch.lock`, in the `factory`
    account's own state directory whatever the backend, created if missing,
@@ -290,19 +302,28 @@ rules are `src/domain/dispatch-policy.ts`, its reads and launch
    `/home/factory/.paseo/factory-dispatch.lock` too (the upgrade above); either
    lock another tick holds fails the tick (`another dispatch tick holds its
    lock`), holding neither. It holds both to the tick's end.
-4. Reads the runs of each lane of its projection for [capacity](#capacity).
-5. For each repository: runs the active release's FFFlow adoption check
-   (`check-ffflow-adoption.sh REMOTE BRANCH`); a repository failing it is
-   skipped with `FFFlow adoption check failed: ` and the check's error, and its
-   issues are not read. Lists its open `ready` `ffflow-epic` issues, then its
-   open `ready` `ffflow-task` issues with their labels, of which only the
-   standalone ones count (`standaloneIssue`: no `epic-*` label, compared
-   regardless of case, and no `ffflow-epic`; an epic's task is never launched
-   alone); with neither it moves on. A checkout present on disk must be the
-   clean primary clone the manifest declares (not a link, its own Git top
-   level, the declared GitHub remote, the declared branch, nothing uncommitted
-   or untracked), or every epic and issue is considered and skipped with why.
-   Then lists its open pull requests.
+4. Reads every target's runs once, through the dispatch-target port
+   ([execution backend §A remote target](execution-backend.md#a-remote-target)),
+   its own host's too: concurrently, each within 92 seconds on the tick's
+   clock (`readTargets`, as the foreman's reads do,
+   [foreman §Reading every target](foreman.md#reading-every-target)), its
+   port's own read within 90. A target it cannot read is `unknown` with its
+   reason, which never fails the tick: it offers no slot and skips the work
+   of every repository it places ([Choosing a target](#choosing-a-target)).
+   These runs are the tick's capacity and its duplicate check alike
+   ([Capacity](#capacity)): it asks nothing per lane or per work.
+5. For each repository of the configuration that some target places (one
+   placed nowhere is passed over, nothing of it read): runs the active
+   release's FFFlow adoption check on its own host
+   (`check-ffflow-adoption.sh REMOTE BRANCH`, which bare-fetches the remote
+   and needs no checkout); a repository failing it is skipped with `FFFlow
+   adoption check failed: ` and the check's error, and its issues are not
+   read. Lists its open `ready` `ffflow-epic` issues, then its open `ready`
+   `ffflow-task` issues with their labels, of which only the standalone ones
+   count (`standaloneIssue`: no `epic-*` label, compared regardless of case,
+   and no `ffflow-epic`; an epic's task is never launched alone); with neither
+   it moves on. Then lists its open pull requests. No checkout is looked at
+   here: the target's preparation checks it.
 6. For each epic, by number: it is ready when no
    [pickup comment](#the-pickup-comment) by dispatch's own login holds it
    (`picked up by dispatch`), read first, and it has captured tasks
@@ -310,114 +331,151 @@ rules are `src/domain/dispatch-policy.ts`, its reads and launch
    issue outside the epic (`Depends on: #N` at a line's start in its body or a
    comment; every `#N` on that line counts, as in `Depends on: #3, #4`), none
    named by an open pull request's title or body (`#N`, the exact number), and
-   no remote `epic/N` branch exists.
-   A ready epic is launched unless the epic lane has no slot (`host cap
-   reached`) or the backend's `runs`, asked for the epic's work (its kind,
-   `epic`, the repository's alias and the epic's number), holds a run dispatch
-   launched for it, finished or not (`existing dispatched agent`): an epic is
-   never launched twice. That ask names no lane, so a run launched before
-   lanes still holds its epic. Before the
-   launch, it prepares the checkout, the one preparation `host dispatch prepare`
-   also runs on request ([host protocol §dispatch prepare](host-protocol.md#dispatch-prepare),
-   `prepareCheckout`): the release's repository program plans then applies the
-   placed checkouts (`sync-repositories.sh --plan`, `--apply`), the checkout is
-   checked again as above, fetched, and must be at `origin/BRANCH`; a refusal
-   skips the epic with its reason (a diverged checkout's `DIVERGED`, from
-   `--plan`).
-   It launches through the backend's `startRun`
-   ([execution backend §Start](execution-backend.md#start)): the epic's launch
-   identity, in the epic lane, the checkout, `origin/BRANCH`, the branch
-   `dispatch/epic-N-STAMP`, the `/fff:work-epic N` invocation, which tells the
-   agent to create `epic/N` from `origin/BRANCH` in "this fresh worktree"
-   (`workEpicInvocation`), and the schedule's provider, model and mode. Once
-   the run started, and only then, it posts the epic's
-   [pickup comment](#the-pickup-comment).
+   no remote `epic/N` branch exists, asked of the repository's remote by its
+   URL (`git ls-remote --heads REMOTE refs/heads/epic/N`), so a foreman's host
+   placing no repository reads it as well.
+   A ready epic's target is chosen by the rules of
+   [Choosing a target](#choosing-a-target) (`targetChoice`): a target placing
+   its repository that could not be read skips it (`a target placing the
+   repository could not be read: KEY`); no target placing it with a free slot
+   in the epic lane skips it (`host cap reached`); a run dispatch launched for
+   the epic's launch identity (its kind, `epic`, the repository's alias and
+   the epic's number) on any target read, finished or not, holds it
+   (`existing dispatched agent`): an epic is never launched twice, and a run
+   launched before lanes still holds its epic. Otherwise it asks its
+   candidates, in order, to prepare the checkout through the port
+   (`prepare`, the configuration's repository record, each within the port's
+   90 seconds to connect and the adapter's 15 minutes in all): the target
+   runs its own `host dispatch prepare ALIAS`
+   ([host protocol §dispatch prepare](host-protocol.md#dispatch-prepare),
+   `prepareCheckout`) from its own manifest: the release's repository program
+   plans then applies its placed checkouts (`sync-repositories.sh --plan`,
+   `--apply`), the checkout must be the clean primary clone its manifest
+   declares (not a link, its own Git top level, the declared GitHub remote, the
+   declared branch, nothing uncommitted or untracked), fetched, at
+   `origin/BRANCH`. A candidate that refuses (a dirty checkout's `DIRTY`, a
+   diverged one's `DIVERGED`, from `--plan`), or whose answer cannot be had
+   (`unknown`, [execution backend §Preparing](execution-backend.md#preparing)),
+   hands the epic to the next. Once every candidate failed, the epic is skipped
+   naming each, in the order tried: `no target prepared the checkout: KEY
+   refused: REASON; KEY unknown: REASON` (`SKIPS.unprepared`).
+   It launches on the first target that prepared it, through the port's
+   `startRun` within 15 minutes
+   ([execution backend §Launching](execution-backend.md#launching)): the
+   epic's launch identity, in the epic lane, the checkout and base the target
+   answered (`origin/BRANCH`), the branch `dispatch/epic-N-STAMP`, the
+   `/fff:work-epic N` invocation, which tells the agent to create `epic/N`
+   from `origin/BRANCH` in "this fresh worktree" (`workEpicInvocation`), and
+   the schedule's provider, model and mode. The run takes its slot on that
+   target (`takeSlot`) before the next choice. Once the run started, and only
+   then, it posts the epic's [pickup comment](#the-pickup-comment), naming
+   that target. A run the target did not start skips the epic for this tick,
+   `the epic's run could not be started on KEY: REASON` (`SKIPS.notStarted`),
+   still takes its slot on that target and is never tried on another: a
+   launch that failed, one that timed out above all, may still have started
+   there, so no later work this tick fills that lane past its slots, and the
+   next tick's duplicate check, over every target's runs, sees it if it did.
 7. For each standalone issue, by number, oldest first, once the repository's
    epics are done: it is ready when no pickup comment by dispatch's own login
    holds it (`picked up by dispatch`), read first, no `Depends on: #N` line in
    its body or a comment names an open issue (`externalDependencies` with no
    sibling set: `task #N has open external dependency #D`), and no open pull
-   request names it (`task #N has open PR #P`). A ready issue is launched unless
-   the issue lane has no slot (`issue lane full`), whatever the epic lane holds,
-   or the backend's `runs`, asked for its work (kind `issue`, the alias and its
-   number), holds a run dispatch launched for it, finished or not (`existing
-   dispatched agent`); an epic's run is never an issue's, whatever its number.
-   It is synchronized, checked and launched as an epic is, in the issue lane,
-   on the branch `dispatch/issue-N-STAMP`, with the `/fff:work-issue N`
-   invocation (`workIssueInvocation`, [above](#the-dispatcher-and-skill)), then
-   gets its pickup comment.
+   request names it (`task #N has open PR #P`). Its target is chosen, prepared
+   and launched as an epic's is, in the issue lane (`issue lane full` when no
+   target placing it has a free slot there, whatever the epic lane holds),
+   its launch identity kind `issue` (an epic's run is never an issue's,
+   whatever its number), on the branch `dispatch/issue-N-STAMP`, with the
+   `/fff:work-issue N` invocation (`workIssueInvocation`,
+   [above](#the-dispatcher-and-skill)), then gets its pickup comment; a run
+   not started is `the issue's run could not be started on KEY: REASON`.
 8. Prints its summary.
 
-Its commands are the Python dispatcher's, with the same arguments, in the
-environment and working directory it was started with (the scheduled agent's),
-the repository program also given `FACTORY_REPOSITORY_ROOT`; each within 15
-minutes, where the Python waited without limit. The backend acts for it in that
-environment for the work's runs and the launch, each within 15 minutes too
-([execution backend §The `ExecutionBackend` contract](execution-backend.md#the-executionbackend-contract)).
-Their output is decoded as UTF-8, leniently (a byte that is not becomes
+Its GitHub and Git commands are the Python dispatcher's, with the same
+arguments, in the environment and working directory it was started with (the
+scheduled agent's), each within 15 minutes, where the Python waited without
+limit. Their output is decoded as UTF-8, leniently (a byte that is not becomes
 U+FFFD), and stripped of the whitespace around it; output that should be JSON
 and is not, corrupt bytes included, fails the tick (`invalid JSON from gh:
-...`). Runs the backend cannot read for a work item fail the tick (`the epic's
-runs could not be read: REASON`, `the issue's ...`), and so does a run it could
-not start (`the epic's run could not be started: REASON`, `the issue's ...`),
-each reason in fffactory's words,
-never the backend's output. The manifest and the projection are read as UTF-8
-the same way.
+...`). The targets are reached through the port alone, from the one place a
+target's adapter is chosen (`hostTargets`, `dispatchTarget`), each target's
+password read as `factory` with the instance role alone
+(`INSTANCE_ROLE_AWS_ENV`), as the foreman's server reads it. A port that
+throws or rejects is answered in fffactory's words, never the error's: a
+preparation `unknown`, `preparing the checkout failed`, and a launch
+`failed`, `starting the run failed`. The configuration and the projection are
+read as UTF-8 the same way.
 
 What it prints is the agent's timeline's, not a protocol document, JSON
-indented by two spaces: `host`, `cap`, `running`, `considered` (`repository`,
-then `epic` for an epic or `issue` for a standalone issue, `summaryWork`),
-`skipped` (`repository`, `epic` or `issue` but for an adoption failure,
-`reason`), `started` (`repository`, `epic` or `issue`, `agent_id`, and
-`warning` only when its pickup comment was not posted) and `running_after`;
-exit 0. `cap`, `running` and `running_after` are per lane, each an object
-naming every lane: the lane's slots, its projection's `lanes`
-([Capacity](#capacity)), those taken when the tick read the lanes, and those
-taken once its launches took theirs, for example `"cap": {"epic": 2, "issue":
-1}`. A reason may carry a command's error, as the Python's did. Anything
-else fails the tick, exit 1: nothing on standard output, `factory dispatch:
-REASON` on one line on standard error, and what it launched before stays
-launched.
+indented by two spaces, the summary across targets
+([Choosing a target](#choosing-a-target), `targetsDispatchSummary`): `host`,
+`cap`, `running`, `unknown`, `considered` (`repository`, then `epic` for an
+epic or `issue` for a standalone issue, `summaryWork`), `skipped`
+(`repository`, `epic` or `issue` but for an adoption failure, `reason`),
+`started` (`repository`, `epic` or `issue`, `target`, the key of the target it
+launched on, `agent_id`, and `warning` only when its pickup comment was not
+posted) and `running_after`; exit 0. `cap`, `running` and `running_after` name
+every target read, by its key in `hosts[]` order, each naming every lane: its
+slots, those taken when the tick read it, and those taken once its launches
+took theirs, for example `"cap": {"builder-1": {"epic": 2, "issue": 1}}`;
+`unknown` lists every target it could not read, `key` and `reason`. A reason
+may carry a command's error, as the Python's did. Anything else fails the
+tick, exit 1: nothing on standard output, `factory dispatch: REASON` on one
+line on standard error, and what it launched before stays launched.
 
-`--adoption-only` reads only the manifest and runs only the adoption checks:
-it prints `{"adoption": "passed" | "failed", "failed_repositories": [...]}`,
-exit 0 when all passed and 2 otherwise. The activator's `dispatch adoption`
-runs the same checks in process as root, each dropped to `factory` in its
-clean environment, all within 15 minutes, and is `passed` only when every
-placed repository passed ([The `WorkflowQueue` connector](#the-workflowqueue-connector)).
+`--adoption-only` reads only the foreman's configuration and runs only the
+adoption checks, over its repositories: it prints `{"adoption": "passed" |
+"failed", "failed_repositories": [...]}`, exit 0 when all passed and 2
+otherwise. The activator's `dispatch adoption` runs the same checks in
+process as root, each dropped to `factory` in its clean environment, all
+within 15 minutes, and is `passed` only when every repository its host's
+manifest places passed ([The `WorkflowQueue` connector](#the-workflowqueue-connector)).
 
-Tested in `tests/host/dispatcher.test.ts`, in process against a worker laid out
-in a temporary root: a real local Git remote standing in for GitHub's, the
-release's real adoption check and repository program, a stand-in `gh` keeping
-the issues' comments, and a fake execution backend holding the runs (the real Paseo backend over a stand-in
-auth wrapper where a case goes through it end to end). It covers every
-scenario the Python tests held, and the exact run request and GitHub commands,
-for an epic and for a standalone issue (launched in the issue lane while an
-epic runs; an epic's task, an epic, or an issue not `ready` or no
-`ffflow-task` never launched alone; an open dependency, an open pull request,
-an existing run, dispatch's own marker and a full issue lane each holding it,
-and a full epic lane not; issues by number after the epics; a dirty checkout
-skipping them with why; through the Paseo backend, its labels and an epic's run
-of its number no duplicate),
-the caller's environment reaching them and the backend, a run for another epic
-or another repository's run for the same epic being no duplicate, the
-end-to-end launch and duplicate list through the Paseo backend, the lock and
+Tested in `tests/host/dispatcher.test.ts`, in process against the foreman's
+host laid out in a temporary root: a real local Git remote standing in for
+GitHub's, the release's real adoption check, a stand-in `gh` keeping the
+issues' comments, and fake dispatch targets
+(`tests/support/fake-dispatch-target.ts`) holding the runs, recording every
+call and the budget its port was made with, and preparing a checkout with the
+worker's own `host dispatch prepare` and the release's real repository program
+over the same root, by the target's hostname. It covers every scenario the
+Python tests held, and the exact run request and GitHub commands, for an epic
+and for a standalone issue (launched in the issue lane while an epic runs; an
+epic's task, an epic, or an issue not `ready` or no `ffflow-task` never
+launched alone; an open dependency, an open pull request, an existing run,
+dispatch's own marker and a full issue lane each holding it, and a full epic
+lane not; issues by number after the epics; a dirty checkout skipping them
+with why), the caller's environment reaching `gh`, a run for another epic or
+another repository's run for the same epic being no duplicate, the lock and
 the Python dispatcher's, the preparation `host dispatch prepare` runs on
-request (each refusal, the same as the tick's for the same checkout), the failures of a tick (the epic's runs unreadable, a
-run not started, the host configuration missing or another worker's) and output
-that is not UTF-8.
+request (each refusal, the same as the tick's target answers for the same
+checkout), and across targets: a ready epic placed only on another worker
+launched there by a foreman on its own worker, and by a foreman on a host
+placing no repository, which its manifest does not name; a run on another
+target, even one no longer placing the repository, holding the work; an
+unreadable target skipping its repositories' work while other work proceeds,
+and one never answering unknown once its budget passed; candidates by most
+free slots, ties in `hosts[]` order; a refused or unknown preparation handing
+the work to the next candidate, and every candidate failing named; a run not
+started skipping its work with no other target tried, its slot still taken,
+so the next item never fills that lane past its slots; a rejecting port's
+error never reaching a reason; the marker naming the target; and the failures
+of a tick (the foreman's configuration missing, invalid or another host's, the
+projection pending, without lanes or another worker's, the wrong directory)
+and output that is not UTF-8.
 `tests/domain/dispatch-policy.test.ts` covers the rules (a standalone issue's
 eligibility, its readiness's dependencies, its branch and invocation, the
-summary's `issue: N`), `tests/host/dispatch.test.ts` the root adoption,
-`tests/cli/host.test.ts` the command's output and exit codes, root refused
+summary's `issue: N`, the preparation and launch skip words),
+`tests/host/dispatch.test.ts` the root adoption, `tests/cli/host.test.ts` the
+command's output and exit codes, the summary across targets and root refused
 among them.
 
 ### The pickup comment
 
 Right after dispatch started a run, it comments on the work's issue (an epic's,
 or a standalone issue's), so the pickup shows on GitHub. The comment
-(`pickupComment`) names the factory by its ID, the worker by its host key, the
-run's agent by the backend's ID and the UTC launch time (to the second,
+(`pickupComment`) names the factory by its ID, the worker by the host key of
+the target the run was launched on, the run's agent by that target's ID for it
+(meaningful only with its daemon) and the UTC launch time (to the second,
 `2026-11-09T07:05:03Z`, the attempt stamp's instant), says how to let
 dispatch pick the work up again, and ends with a hidden marker:
 
@@ -430,8 +488,8 @@ The marker's pairs are separated by single spaces, each value with whitespace,
 stays one HTML comment whatever the agent's ID. It is posted with `gh issue
 comment N --repo OWNER/NAME --body-file -`, the body on standard input, never an
 argument, in the caller's environment within a command's 15 minutes, only once
-`startRun` answered `started`: a launch that fails posts nothing (and fails the
-tick). A post that fails (`gh` exiting non-zero or timing out) leaves the run
+`startRun` answered `started`: a launch that fails posts nothing (and skips
+the work). A post that fails (`gh` exiting non-zero or timing out) leaves the run
 launched and its slot taken; its `started` entry carries `warning`, `pickup
 comment failed: ` and the error, and the tick goes on and exits 0.
 
@@ -449,17 +507,19 @@ the tick before that work is launched, so missing comments never launch work
 twice.
 
 Re-dispatching held work is a human act: delete the marker comment on the
-work's issue. That lifts only the marker's hold: a run the worker's backend
-holds for it (`existing dispatched agent`) and, for an epic, its remote
+work's issue. That lifts only the marker's hold: a run any target holds for it
+(`existing dispatched agent`) and, for an epic, its remote
 `epic/N` branch still hold it. Dispatch never edits or deletes a comment, its
 own included.
 
 Tested in `tests/domain/dispatch-policy.test.ts` (the comment's text, the
 marker's encoding, recognition by author and case, the skip and failure words)
 and `tests/host/dispatcher.test.ts` with the stand-in `gh`: exactly one comment
-after the launch, its body on standard input and in no argument; dispatch's own
-marker holding the epic before its tasks are read, also for another worker's
-next tick; another author's marker holding nothing; the login read once a
+after the launch, its body on standard input and in no argument, its `worker=`
+and Worker line naming the target launched on, its factory the foreman's
+configuration's; dispatch's own marker holding the epic before its tasks are
+read, also for a next tick holding none of the runs; another author's marker
+holding nothing; the login read once a
 tick and each epic's and issue's comments; a failed post reported in the
 summary with the run launched and the tick ending; no comment when the launch
 fails; and a login or comments it cannot read failing the tick with nothing
@@ -467,65 +527,68 @@ launched.
 
 ## Capacity
 
-A worker has two dispatch lanes, `epic` and `issue`, so neither kind of work
+A target has two dispatch lanes, `epic` and `issue`, so neither kind of work
 waits on the other. Each kind of work runs in the lane named for it
 (`WorkKind`, `laneOf`), and every run dispatch launches carries its lane in its
 launch identity ([execution backend §Start](execution-backend.md#start)):
 epics in the `epic` lane, standalone issues in the `issue` lane. Each lane's
-slots, how many dispatched runs it holds at a time, are the foreman's host's
-`hosts[].lanes` in factory.json
+slots, how many dispatched runs it holds at a time on a target, are that
+host's `hosts[].lanes` in factory.json
 ([instance configuration](instance-configuration.md#document-schema-version-2)),
-which reach the dispatcher only through its persisted dispatch projection's
-`lanes` ([Activation](#activation)): never a default in the worker. With
-`"epic": 2` on the foreman's host, applied, its dispatcher runs two epics at
-once. A lane with 0 slots keeps the worker off that kind of work: it launches
-nothing there, its work skipped with the full lane's words below, and the
-summary's `cap` shows the 0.
+which reach the dispatcher only through the foreman's configuration
+([foreman §Its configuration](foreman.md#its-configuration)): never a default
+in the worker. The dispatch projection's `lanes` ([Activation](#activation))
+is still written, and left unread (`TODO(re-evaluate when phase 6 removes the
+dispatch projection's trigger): drop lanes from the dispatch projection`).
+With `"epic": 2` on a host, applied, the dispatcher runs two epics at once
+there. A lane with 0 slots keeps that target off that kind of work: it
+launches nothing there, and work placed nowhere else is skipped with the full
+lane's words below, the summary's `cap` showing the 0.
 
-Capacity is per lane. The dispatcher counts the runs holding a lane's slots
-from the execution backend's `runs` asked for each lane of its projection's
-`lanes` ([execution backend §Inspect](execution-backend.md#inspect)), every
-lane within 90 seconds together, in process, never from a Paseo status: the
-backend's adapter translates Paseo's agents as for every other gate ([control
-plane §Agent states](control-plane.md#agent-states)). It counts the lane's
-agents it launched (`dispatched`) that are `working` or `needs_input`, by the
-[busy rule](control-plane.md#the-busy-rule) (`workerActivity`,
-`busyDispatched`): an agent waiting on a permission holds the slot, and a
-`finished`, `failed` or `stopped` one never does, however long it stays
-listed. It launches in a lane while those runs, with each launch of the tick
-counted as it starts, are fewer than the lane's slots (`capacityReached`). An
-agent dispatch did not launch, such as the scheduled agent running the
-dispatcher, never counts, and neither does a run dispatch launched before
-lanes, which carries none: it counts in no lane. A full lane skips only its
-own kind of work: an epic with `host cap reached`, whatever the `issue` lane
-holds, and a standalone issue with `issue lane full`, whatever the `epic` lane
-holds.
+Capacity is per target per lane. The dispatcher counts the runs holding a
+lane's slots on a target from that target's runs, read once a tick through the
+dispatch-target port ([The dispatcher](#the-dispatcher), step 4), never from a
+Paseo status: the port's adapter translates Paseo's agents as for every other
+gate ([control plane §Agent states](control-plane.md#agent-states)). It
+counts the lane's agents it launched (`dispatched`) that are `working` or
+`needs_input`, by the [busy rule](control-plane.md#the-busy-rule)
+(`workerActivity`, `busyDispatched`): an agent waiting on a permission holds
+the slot, and a `finished`, `failed` or `stopped` one never does, however long
+it stays listed. It launches in a target's lane while those runs, with each
+launch of the tick counted as it starts (`takeSlot`), are fewer than the
+lane's slots (`capacityReached`). An agent dispatch did not launch, such as
+the scheduled agent running the dispatcher, never counts, and neither does a
+run dispatch launched before lanes, which carries none: it counts in no lane.
+A full lane skips only its own kind of work: an epic with `host cap reached`,
+whatever the `issue` lane holds, and a standalone issue with `issue lane
+full`, whatever the `epic` lane holds.
 
-When the backend cannot read a lane's agents, the tick fails (exit 1) before
-it reads an epic or an issue or launches anything, so an unreadable worker
-never reads as a free slot: `the worker's agents could not be read: REASON`,
-the backend's reason in fffactory's words, never Paseo's output. The adapter
-reads one malformed agent (no or an unknown status, a missing or malformed ID)
-as the whole list unreadable rather than skipping it, since skipping it could
-free a slot it holds, and ignores fields it does not know.
+A target whose runs cannot be read never reads as a free slot or as no
+duplicate: it is `unknown` with its reason in fffactory's words, never Paseo's
+output, the summary lists it under `unknown`, and the work of every repository
+it places is skipped (`a target placing the repository could not be read:
+KEY`), while other work proceeds. The tick no longer fails for it: one worker
+down never stops the factory. The remote adapter reads one malformed agent (an
+unknown status, a malformed ID) as the whole list unreadable rather than
+skipping it, since skipping it could free a slot it holds, and ignores fields
+it does not know ([execution backend §Reading](execution-backend.md#reading)).
 
 Tested in `tests/domain/dispatch-policy.test.ts` (each lane's count, its
 capacity by its configured slots, a lane with 0 slots always full, a run
 counting only in its own lane and one without a lane in none) and
 `tests/host/dispatcher.test.ts`: each state, dispatched or not, holding the
-slot or not; both lanes asked, within one budget; with `"epic": 2` in the
-projection, two ready epics launched in one tick, a third skipped with `host
-cap reached` and the next tick finding both slots taken, `cap` showing the
-configured slots; a lane with 0 slots launching nothing, `cap` showing it; a
-busy run without a lane filling none, a busy run in the `issue` lane leaving
-the `epic` lane free, and a run launched before lanes still holding its epic;
-the summary per lane; the agents of
-`tests/host/fixtures/activity-agents.json`, as `host agents` prints them, in
-the `epic` lane; an unknown answer failing the tick with no epic or issue read
-and nothing listed or launched; through the real Paseo adapter, each lane read
-by its label, a malformed agent failing it, fields it does not know ignored,
-and a failing list's reason as the tick's one-line error; and no Paseo list
-for capacity.
+slot or not; each target's runs read once, for every lane and the duplicate
+check; with `"epic": 2` in the configuration, two ready epics launched in one
+tick, a third skipped with `host cap reached` and the next tick finding both
+slots taken, `cap` showing the configured slots; the projection's lanes left
+unread; a lane with 0 slots launching nothing, `cap` showing it; a busy run
+without a lane filling none, a busy run in the `issue` lane leaving the `epic`
+lane free, and a run launched before lanes still holding its epic; the
+summary per target; the agents of `tests/host/fixtures/activity-agents.json`,
+as `host agents` prints them, in the `epic` lane; and a target whose runs
+cannot be read offering no slot, its work skipped with nothing prepared or
+launched and its reason in the summary. The remote adapter's reading of
+Paseo's agents is `tests/host/paseo-remote.test.ts`'s.
 
 ### Per target
 
@@ -538,9 +601,8 @@ runs by the same busy rule (`busyDispatched`) against its own configured
 `lanes` (`capacityReached`), a 0-slot lane still always full. An unknown
 target offers no slot, and one placing the repository never reads as no
 duplicate ([Choosing a target](#choosing-a-target)). These rules are pure
-(`src/domain/dispatch-policy.ts`); the dispatcher above still counts its own
-host's lanes until it reads every target
-([#210](https://github.com/yaunder/fffactory/issues/210)).
+(`src/domain/dispatch-policy.ts`); the dispatcher applies them
+([The dispatcher](#the-dispatcher)).
 
 ### Choosing a target
 
@@ -567,15 +629,19 @@ first that applies deciding:
    (`launchedFor`): `existing dispatched agent`.
 5. Otherwise its candidates are the listed targets placing the repository
    with a free slot in its lane, ordered by most free slots there, ties in
-   `hosts[]` order. The dispatcher tries them in that order.
+   `hosts[]` order. The dispatcher asks them in that order to prepare the
+   checkout, a refusal or an unknown answer handing the work to the next; once
+   every one failed, the work is skipped naming each with its reason
+   (`SKIPS.unprepared`). It launches on the first prepared, and never on
+   another once that launch failed (`SKIPS.notStarted`)
+   ([The dispatcher](#the-dispatcher), step 6).
 
 A run launched in the tick takes its target's slot in its lane (`takeSlot`)
-before the next choice, so the next item sees it; only a listed target takes
-one.
+before the next choice, so the next item sees it, and so does a launch that
+failed, which may still start there; only a listed target takes one.
 
-The summary of a tick across targets (`targetsDispatchSummary`) is the
-summary [above](#the-dispatcher) with `cap`, `running` and `running_after`
-per target per lane, each an object naming every listed target by its key,
+The tick's summary (`targetsDispatchSummary`, [above](#the-dispatcher)) has
+`cap`, `running` and `running_after` per target per lane, each an object naming every listed target by its key,
 in `hosts[]` order, each naming every lane (`"cap": {"builder-1": {"epic":
 1, "issue": 1}}`); `unknown`, after `running`, lists every unknown target
 with its reason (`key`, `reason`); each `started` entry names the target it
@@ -586,7 +652,9 @@ order and its ties, slots taken within a tick and only on a listed target, a
 duplicate on another target, finished or not, and another work's run none,
 the unknown skip and an unknown target not placing the repository, a 0-slot
 lane, no candidate in each lane, which rule is said first, a repository
-placed nowhere, and the summary's shape).
+placed nowhere, the summary's shape, and the words of every candidate failing
+to prepare and of a run not started). `tests/host/dispatcher.test.ts` runs
+them in the tick ([The dispatcher](#the-dispatcher)).
 
 ## The `WorkflowQueue` connector
 
@@ -766,7 +834,7 @@ configuration flag alone.
 | The versioned desired and observed dispatch documents, the not-requested projection that stops dispatch and how stopping ended (`DispatchStop`) | domain (pure) | `src/domain/dispatch-projection.ts` |
 | The root endpoint, asset installation, privilege drop, persisted observation, the trigger reconciled and inspected through `DispatchTrigger`, and registering the placed checkouts present on disk after the schedule | host | `src/host/dispatch.ts` |
 | Dispatch policy: the placed repositories, which issues are standalone work (`standaloneIssue`), readiness, each lane's capacity by the busy rule against its configured slots (`capacityReached`), choosing a target among every target read (`tickTargets`, `targetChoice`, `takeSlot`) and the summary across targets (`targetsDispatchSummary`), the launch's names and invocation by kind (`workEpicInvocation`, `workIssueInvocation`, its TODO), the pickup comment and its marker's hold (`pickupComment`, `isPickupMarker`), and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
-| The dispatcher: epics and standalone issues (`epicTick`, `issueTick`), GitHub and Git reads as `factory`, the host configuration's factory and host key, dispatch's login and each epic's or issue's comments, the pickup comment posted after a launch, its only GitHub write, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check (also in process from root for `dispatch adoption`), the runs from the backend for each lane's capacity and the duplicate check, the checkout's preparation (`prepareCheckout`, also `host dispatch prepare`'s), the launch through its `startRun`, naming no backend's command | host | `src/host/dispatcher.ts` |
+| The dispatcher: the foreman's configuration (its factory, repositories and targets), epics and standalone issues (`epicTick`, `issueTick`), GitHub and Git reads as `factory`, dispatch's login and each epic's or issue's comments, the pickup comment posted after a launch, naming its target, its only GitHub write, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check on its own host (also in process from root for `dispatch adoption`), every target's runs read once through the dispatch-target port (`readTargets`, `DispatchTargets`, `hostTargets`), its candidates asked in turn to prepare and the run started on the prepared one, naming no backend's command; and a worker's preparation of a checkout on request (`prepareCheckout`, `host dispatch prepare`'s) | host | `src/host/dispatcher.ts` |
 | The preparation's document and its parser (`preparationJson`, `parsePreparation`) | domain (pure) | `src/domain/dispatch-preparation.ts` |
 | `host dispatch run [--adoption-only]` and `host dispatch prepare ALIAS --json [--hold]`, refused as root | host (driving) | `src/cli/commands/host.ts` |
 | The dispatch skill | release assets | `assets/steps/dispatch/skill/` |

@@ -37,8 +37,11 @@ export interface DispatchProjection {
   readonly schedule: DispatchSchedule | null;
   /**
    * The dispatching host's slots per lane, its `hosts[].lanes` (`docs/specs/dispatch.md`
-   * §Capacity): non-null exactly when dispatch is requested, as `schedule` is.
+   * §Activation): non-null exactly when dispatch is requested, as `schedule` is. Written and
+   * parsed, but unread: the dispatcher counts every target's slots from the foreman's
+   * configuration (§Capacity).
    */
+  // TODO(re-evaluate when phase 6 removes the dispatch projection's trigger): drop lanes from the dispatch projection
   readonly lanes: Lanes | null;
 }
 

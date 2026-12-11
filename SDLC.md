@@ -138,17 +138,20 @@ that worktree and never create nested worktrees. Consequences:
 The dispatcher is the piece that makes the factory pull work rather than wait
 for a human to type a command. It is deliberately small:
 
-- The dispatch trigger on each host, a Paseo schedule today, starts a fresh
-  agent on a fixed cadence
+- The dispatch trigger on the foreman's host, a Paseo schedule today, starts a
+  fresh agent on a fixed cadence
   ([dispatch trigger](docs/specs/dispatch-trigger.md)).
 - That agent runs a factory-owned dispatch skill. The skill lists `ready`
-  issues across the repositories placed on that host, applies the readiness
+  issues across every repository some worker places, applies the readiness
   checks, counts the agents it started that are still working or waiting on
-  a person in each dispatch lane (asking the worker's own `fffactory`, whose
-  execution backend translates the agents, never reading a backend's status
-  itself), and starts at most `cap - running` new agents in each.
-- The execution backend starts each new agent in a fresh worktree off the
-  repository's declared branch with an initial prompt of
+  a person in each dispatch lane of every worker (read through the foreman's
+  port to each worker, whose execution backend's agents it translates, never
+  reading a backend's status itself), and starts new agents only into a free
+  slot of a worker placing the work's repository; a worker it cannot read
+  offers no slot.
+- The chosen worker prepares its checkout, and its execution backend starts
+  each new agent in a fresh worktree off the repository's declared branch with
+  an initial prompt of
   `/fff:work-epic <id>` for an epic, or `/fff:work-issue <n>` for a standalone
   issue. Dispatching a single task out of an epic waits until the task-level
   logic is agreed upstream.
@@ -162,7 +165,7 @@ for a human to type a command. It is deliberately small:
   repository synchronization precedent.
 
 The cap is per lane on each host: an `epic` lane and an `issue` lane, each
-with the slots the foreman's host's `hosts[].lanes` declares in factory.json,
+with the slots that host's `hosts[].lanes` declares in factory.json,
 0 keeping it off that kind of work
 ([dispatch §Capacity](docs/specs/dispatch.md#capacity)). The dispatcher
 depends on the trigger, the execution backend's worktree isolation and the
@@ -218,8 +221,10 @@ Each operator's factory.json owns its inventory; this repository holds none.
 - **Dispatch moves to the factory foreman.**
   [Decision 0003](docs/decisions/0003-factory-foreman.md) adopts one foreman
   per factory as the sole dispatch authority, with workers as its dispatch
-  targets ([design](docs/designs/factory-foreman.md)). Until its release ships,
-  the per-worker dispatcher described here is the shipped behavior.
+  targets ([design](docs/designs/factory-foreman.md)). Its tick, still the
+  dispatch skill on the foreman's host's schedule, dispatches across every
+  worker ([#210](https://github.com/yaunder/fffactory/issues/210)); moving it
+  into the foreman's service is phase 6's.
 - **`ready` label on epics and standalone issues as the human gate**, with
   computed branch, open-PR, and dependency checks at dispatch time. Epics are
   dispatched with `work-epic`, standalone issues with `work-issue`.

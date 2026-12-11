@@ -2,7 +2,7 @@
 
 What `fffactory host <subcommand>` does on a worker, where the operator's fffactory runs it
 over SSH as `fffactory-admin`, all but those run as `factory`: `host dispatch run`, which the
-dispatch skill runs, `host dispatch prepare`, which the foreman runs, `host agents`, which a release's Python dispatcher before #142 runs, and
+dispatch skill runs on the foreman's host, `host dispatch prepare`, which the foreman runs, `host agents`, which a release's Python dispatcher before #142 runs, and
 `host collect --once`, which the log archive's timer runs (`docs/specs/host-protocol.md`).
 Rules:
 
@@ -18,10 +18,8 @@ Rules:
 - Run systems tools through the injected `ProcessRunner` with a fixed environment and a
   timeout, by absolute path where a worker has one. The one exception is the dispatcher
   (`dispatcher.ts`), which runs `gh`, `git` and the release's repository programs in the
-  environment and directory it was started with (`DispatchCaller`), and has the backend act
-  for it in that environment for the work's runs and the launch (the selection's
-  `environment`), as the Python dispatcher did; its skip reasons carry a command's error, as
-  that one's did.
+  environment and directory it was started with (`DispatchCaller`), as the Python dispatcher
+  did; its skip reasons carry a command's error, as that one's did.
 - `apply`, repository reconciliation, and `verify` run as root. `host apply` runs only
   through the activator, which gives it
   no arguments and the host projection on standard input. It holds the install lock
@@ -53,38 +51,51 @@ Rules:
   launched work reaches the document), prints the activity document, and exits 1
   when the agents are unknown, so that dispatcher fails safe.
 - `dispatcher.ts` is the dispatcher (`docs/specs/dispatch.md` §The dispatcher), `host dispatch
-  run [--adoption-only]`, run as `factory` by the dispatch skill, never through the activator, so
-  a tick never waits on the install lock; it refuses root, as `host agents` does, in both the
-  command and here (so nothing it creates in `factory`'s files becomes root's). It is the Python
-  `factory-dispatch`, ported faithfully: keep its commands, their arguments, environment and
-  order, its skip reasons, summary and exit codes as they are unless the spec changes them. Its
-  rules are `domain/dispatch-policy.ts`'s; it reads commands' output as the shared
-  `ProcessRunner` decodes it, stripped (`toolText`), and tells a skippable refusal
-  (`DispatchError`) from what fails the tick. It holds `DISPATCH_LOCK`, in `factory`'s own state
-  directory, from before it reads the agents to its end, and, while Paseo's home is there, the
-  Python dispatcher's lock the adapter names (`RETIRED_DISPATCH_LOCK`, its TODO), so a Python
-  tick an upgrade overtook still excludes it; it reads each lane's slots from the persisted
-  dispatch projection's `lanes`, never a default, and the slots taken from the backend's `runs`
-  asked for that lane (`executionBackend`, every lane within `AGENTS_BUDGET_MS`), never a Paseo
-  status, so a run without a lane counts in none, asks `runs` for each ready epic's or standalone
-  issue's work for the duplicate check (`launchedFor`), and launches only through `startRun`, in
-  the work's own lane, with the invocation `domain/dispatch-policy.ts` makes for its kind
-  (`invocationFor`). Epics and standalone issues
-  share one path (`workTick`, `epicTick` and `issueTick` beside it): the same checkout checks,
-  sync, `origin/BRANCH` check, never-twice rule and pickup comment, each kind with its own
-  readiness (`READINESS`); a repository's issues are one `gh issue list` beside its epics',
-  kept by `standaloneIssue`; its summary's `cap`, `running` and `running_after` are per lane,
-  its entries `epic: N` or `issue: N` (`summaryWork`); both of those it asks of a
-  backend selected for the call within `COMMAND_TIMEOUT_MS`, in its own environment. It names no
-  backend's command, flag, label or environment. `rootAdoption` is the same adoption check, in
-  process for the activator's `dispatch adoption`, as root, each check dropped to `factory`. It
-  takes the backend selection as a parameter only so its tests can give a fake.
+  run [--adoption-only]`, run as `factory` by the dispatch skill on the foreman's host, never
+  through the activator, so a tick never waits on the install lock; it refuses root, as `host
+  agents` does, in both the command and here (so nothing it creates in `factory`'s files becomes
+  root's). It is the Python `factory-dispatch`, ported faithfully and extended across targets:
+  keep its GitHub and Git commands, their arguments, environment and order, its skip reasons,
+  summary and exit codes as they are unless the spec changes them. Its rules are
+  `domain/dispatch-policy.ts`'s; it reads commands' output as the shared `ProcessRunner` decodes
+  it, stripped (`toolText`), and tells a skippable refusal (`DispatchError`) from what fails the
+  tick. It reads the foreman's configuration (`foreman-read.ts`'s `readForemanConfiguration`,
+  missing, invalid or placing the foreman on another host a failure) for its factory ID, its
+  repositories and its targets with their lanes, never the host's manifest, host configuration
+  or the dispatch projection's `lanes` (left unread, its TODO), the projection read only for its
+  schedule, active, and the declared directory. It holds `DISPATCH_LOCK`, in `factory`'s own
+  state directory, from before it reads the targets to its end, and, while Paseo's home is
+  there, the Python dispatcher's lock the adapter names (`RETIRED_DISPATCH_LOCK`, its TODO), so a
+  Python tick an upgrade overtook still excludes it. It reads every target's runs once through
+  `DispatchTarget`, its own host's included (`readTargets`, each within its budget on the
+  injected `Clock`), for each target's capacity and the duplicate check alike, an unknown one
+  never a slot and never failing the tick; it runs each repository's adoption check on its own
+  host and reads GitHub and the remote there (the `epic/N` branch by `git ls-remote` of the
+  remote's URL), so a host placing nothing ticks too, and passes over a repository no target
+  places. Epics and standalone issues share one path (`workTick`, `epicTick` and `issueTick`
+  beside it): the same readiness reads, never-twice rule, target choice and pickup comment, each
+  kind with its own readiness (`READINESS`); a repository's issues are one `gh issue list`
+  beside its epics', kept by `standaloneIssue`. A ready item's target is `targetChoice`'s; its
+  candidates are asked in turn to `prepare` the configuration's repository record (a refusal or
+  unknown tries the next, every one failing `SKIPS.unprepared`), and the run started with
+  `startRun` on the first prepared, from the checkout and base it answered, in the work's own
+  lane, with the invocation for its kind (`invocationFor`), its slot taken (`takeSlot`); a run
+  not started is `SKIPS.notStarted`, its slot still taken and never tried elsewhere, since it may
+  still start. A port
+  that throws or rejects is answered in fffactory's words. It reaches the targets only through
+  `DispatchTargets` (`targetOf` with each call's budget, a read's or a preparation's connection
+  `TARGET_BUDGET_MS`, a launch `COMMAND_TIMEOUT_MS`, and the clock), on a host `hostTargets` and
+  `systemClock`, which it takes as a parameter only so its tests can give fakes. Its summary is
+  `targetsDispatchSummary`'s, per target per lane. It names no backend's command, flag, label or
+  environment. `--adoption-only` runs the adoption check alone over the configuration's
+  repositories; `rootAdoption` is the same check, in process for the activator's `dispatch
+  adoption`, as root, each check dropped to `factory`, over the host's manifest.
 - `host dispatch prepare ALIAS --json` is the dispatcher's preparation of one placed checkout on
   request (`docs/specs/host-protocol.md` §dispatch prepare), run as `factory` by the foreman,
   never through the activator; it refuses root, in the command and here. `prepareCheckout` is the
-  one definition, the tick's and this command's: the repository program's `--plan` then
-  `--apply`, the clean primary clone, the fetch, HEAD at `origin/BRANCH`, each command as the
-  tick's, in its caller's environment within `COMMAND_TIMEOUT_MS`. It reads only the host's own
+  one definition, which the foreman's tick asks a target for through its port: the repository
+  program's `--plan` then `--apply`, the clean primary clone, the fetch, HEAD at
+  `origin/BRANCH`, in its caller's environment within `COMMAND_TIMEOUT_MS`. It reads only the host's own
   manifest, for the alias asked (an alias not placed refused, running nothing), and needs no
   dispatch projection or host configuration; it takes no lock, neither the install lock nor
   `DISPATCH_LOCK`, which the foreman's tick holds while it asks. It answers
@@ -94,9 +105,9 @@ Rules:
   terminal's screen until the foreman kills it; a failure never holds.
 - The dispatcher's only GitHub write is the pickup comment (`docs/specs/dispatch.md` §The pickup
   comment), posted on the work's issue once `startRun` answered `started`, never before, its body
-  on `gh`'s standard input (`RunOptions.stdin`), never an argument, naming the factory ID and host
-  key read from the host configuration (`host.json`); a failed post is the started run's
-  `warning`, never the tick's failure. It reads dispatch's login at most once a tick, when a work
+  on `gh`'s standard input (`RunOptions.stdin`), never an argument, naming the factory ID the
+  foreman's configuration carries and the key of the target the run was launched on; a failed
+  post is the started run's `warning`, never the tick's failure. It reads dispatch's login at most once a tick, when a work
   item first needs it (`Tick.login`), and each epic's or issue's comments first in its readiness,
   a marker by that login holding the work; a login or comments it cannot read fail the tick. The
   comment and the hold take any work (`LaunchedWork`), an epic or a standalone issue. It never
@@ -172,7 +183,9 @@ Rules:
   the mode, the labels of `paseo-backend.ts`'s one definition (`launchLabels`) and the invocation
   as its prompt; never `agents.create` with `worktree`, whose branch 0.20.3 renames. It answers the
   agent's ID only once it is an `AGENT_ID`. Each preparation, within `PREPARATION_BUDGET_MS` (15
-  minutes) over one such connection, checks the alias and path before anything is read or asked,
+  minutes) over one such connection, its connecting, the password's read included, also within
+  the budget the adapter was made with, so a daemon never answering its hello is given up then,
+  checks the alias and path before anything is read or asked,
   finds the checkout (`placedCheckout`) among the daemon's projects, never opening one it does
   not list (0.20.3 would register it), opens its workspace, and runs there a terminal of
   `PREPARATION_COLUMNS` columns with only `preparationCommand`'s executable and arguments; it
@@ -192,8 +205,11 @@ Rules:
   target afresh, by `domain/foreman.ts`'s rules. It names no backend and takes the port for each
   target as a parameter, so its tests give fakes.
 - `dispatch-target.ts` also holds `dispatchTarget(target, options)`, the one place a target's
-  adapter is chosen, hardwired to `paseoRemote` until a second adapter exists (its TODO); the
-  foreman's server reaches every target through it, never `paseo-remote.ts` directly.
+  adapter is chosen, hardwired to `paseoRemote` until a second adapter exists (its TODO), and
+  `hostTargets(run, awsEnv?)`, a host's port to each target with each call's budget, its password
+  read by `secret-value.ts` within it, as `factory` with the instance role alone unless given
+  another account; the foreman's server and inspection and the dispatcher's tick reach every
+  target through it, never `paseo-remote.ts` directly.
 - `foreman-server.ts` is the foreman's MCP server (`docs/specs/foreman.md` §The MCP surface),
   `host foreman serve`, run as `factory` by its service, never through the activator; it never
   takes the install lock. `workerForeman` reads the configuration, then the tailnet IPv4 address
@@ -203,9 +219,9 @@ Rules:
   starts and given a silent logger; cross-origin headers are off and the legacy SSE endpoint
   disabled. Its tools are read-only, take no arguments and answer `foreman-read.ts`'s reads as
   JSON text; add no tool that acts without replacing the authorization seam (its TODO).
-  `foremanSeams` is a host's wiring: tailscaled, `dispatchTarget`, `systemClock`, and each
-  target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`
-  (`secret-value.ts`), never `AWS_ENV`, whose home is root's; tests give their own seams. Given
+  `foremanSeams` is a host's wiring: tailscaled, `hostTargets` (`dispatchTarget`, each
+  target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`,
+  `secret-value.ts`, never `AWS_ENV`, whose home is root's), `systemClock`; tests give their own seams. Given
   `ADMIN_INSTANCE_ROLE_AWS_ENV`, the same seams read as `fffactory-admin`, for the inspection.
 - `foreman-inspect.ts` is `host foreman inspect` (`docs/specs/host-protocol.md` §foreman
   inspect), run unprivileged over SSH as `fffactory-admin` by apply's verification and `fffactory

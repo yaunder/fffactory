@@ -42,6 +42,8 @@ import {
 import type { HostKey } from "../../src/domain/instance";
 import type { LaunchedWork, Run } from "../../src/domain/run";
 
+const key = (text: string) => text as HostKey;
+
 describe("capacity by lane (dispatch §Capacity)", () => {
   test("a lane holds as many dispatched runs as its configured slots", () => {
     const lanes = { epic: 2, issue: 1 };
@@ -109,7 +111,6 @@ describe("capacity by lane (dispatch §Capacity)", () => {
 });
 
 describe("choosing a target (dispatch §Choosing a target)", () => {
-  const key = (text: string) => text as HostKey;
   const epic: LaunchedWork = { kind: "epic", repository: "product", workItem: 101 };
   const issue: LaunchedWork = { kind: "issue", repository: "product", workItem: 7 };
   const busy = (lane: "epic" | "issue", count: number): Run[] =>
@@ -234,6 +235,30 @@ describe("choosing a target (dispatch §Choosing a target)", () => {
     });
     expect(SKIPS.targetUnknown(key("b"))).toBe(
       "a target placing the repository could not be read: b",
+    );
+  });
+
+  test("every candidate that failed to prepare is named with its reason, in the order tried", () => {
+    expect(
+      SKIPS.unprepared([
+        { key: key("a"), kind: "refused", reason: "/workspace/repos/product: checkout is dirty" },
+        { key: key("b"), kind: "unknown", reason: "Paseo could not be reached" },
+      ]),
+    ).toBe(
+      "no target prepared the checkout: a refused: /workspace/repos/product: checkout is dirty; " +
+        "b unknown: Paseo could not be reached",
+    );
+    expect(SKIPS.unprepared([{ key: key("a"), kind: "refused", reason: "AHEAD" }])).toBe(
+      "no target prepared the checkout: a refused: AHEAD",
+    );
+  });
+
+  test("a run its target could not start names the kind, the target and the target's reason", () => {
+    expect(SKIPS.notStarted("epic", key("b"), "starting a Paseo run timed out")).toBe(
+      "the epic's run could not be started on b: starting a Paseo run timed out",
+    );
+    expect(SKIPS.notStarted("issue", key("a"), "Paseo could not be reached")).toBe(
+      "the issue's run could not be started on a: Paseo could not be reached",
     );
   });
 
@@ -619,12 +644,13 @@ describe("how the dispatcher reads its tools' text", () => {
 });
 
 describe("the printed summaries, as JSON indented by two", () => {
-  test("the tick's summary, its slots per lane", () => {
+  test("the tick's summary, its slots per target per lane, its unknown targets apart", () => {
     expect(
       dispatchSummaryJson({
         host: "test-host",
-        cap: { epic: 1, issue: 1 },
-        running: { epic: 0, issue: 1 },
+        cap: { host: { epic: 1, issue: 1 } },
+        running: { host: { epic: 0, issue: 1 } },
+        unknown: [{ key: key("other"), reason: "Paseo could not be reached" }],
         considered: [{ repository: "product", epic: 101 }],
         skipped: [
           {
@@ -634,27 +660,70 @@ describe("the printed summaries, as JSON indented by two", () => {
           },
         ],
         started: [],
-        running_after: { epic: 0, issue: 1 },
+        running_after: { host: { epic: 0, issue: 1 } },
       }),
     ).toBe(
-      '{\n  "host": "test-host",\n  "cap": {\n    "epic": 1,\n    "issue": 1\n  },\n  "running": {\n    "epic": 0,\n    "issue": 1\n  },\n  "considered": [\n    {\n      "repository": "product",\n      "epic": 101\n    }\n  ],\n  "skipped": [\n    {\n      "repository": "product",\n      "epic": 101,\n      "reason": "checkout is not at origin/main: café 😀"\n    }\n  ],\n  "started": [],\n  "running_after": {\n    "epic": 0,\n    "issue": 1\n  }\n}',
+      [
+        "{",
+        '  "host": "test-host",',
+        '  "cap": {',
+        '    "host": {',
+        '      "epic": 1,',
+        '      "issue": 1',
+        "    }",
+        "  },",
+        '  "running": {',
+        '    "host": {',
+        '      "epic": 0,',
+        '      "issue": 1',
+        "    }",
+        "  },",
+        '  "unknown": [',
+        "    {",
+        '      "key": "other",',
+        '      "reason": "Paseo could not be reached"',
+        "    }",
+        "  ],",
+        '  "considered": [',
+        "    {",
+        '      "repository": "product",',
+        '      "epic": 101',
+        "    }",
+        "  ],",
+        '  "skipped": [',
+        "    {",
+        '      "repository": "product",',
+        '      "epic": 101,',
+        '      "reason": "checkout is not at origin/main: café 😀"',
+        "    }",
+        "  ],",
+        '  "started": [],',
+        '  "running_after": {',
+        '    "host": {',
+        '      "epic": 0,',
+        '      "issue": 1',
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"),
     );
   });
 
-  test("an issue's entries carry `issue: N` where an epic's carry `epic: N`", () => {
+  test("an issue's entries carry `issue: N` where an epic's carry `epic: N`, a start its target", () => {
     const json = dispatchSummaryJson({
       host: "test-host",
-      cap: { epic: 1, issue: 1 },
-      running: { epic: 0, issue: 0 },
+      cap: { host: { epic: 1, issue: 1 } },
+      running: { host: { epic: 0, issue: 0 } },
+      unknown: [],
       considered: [{ repository: "product", issue: 7 }],
       skipped: [{ repository: "product", issue: 8, reason: "issue lane full" }],
-      started: [{ repository: "product", issue: 7, agent_id: "agent-1" }],
-      running_after: { epic: 0, issue: 1 },
+      started: [{ repository: "product", issue: 7, target: key("host"), agent_id: "agent-1" }],
+      running_after: { host: { epic: 0, issue: 1 } },
     });
     expect(JSON.parse(json)).toMatchObject({
       considered: [{ repository: "product", issue: 7 }],
       skipped: [{ repository: "product", issue: 8, reason: "issue lane full" }],
-      started: [{ repository: "product", issue: 7, agent_id: "agent-1" }],
+      started: [{ repository: "product", issue: 7, target: "host", agent_id: "agent-1" }],
     });
     expect(json).not.toContain('"epic": 7');
   });

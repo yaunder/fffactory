@@ -325,6 +325,9 @@ async function listed(client: Client, within: Within, timeout: number): Promise<
 /**
  * One connection to the target's daemon, within `ms` from now: its password read, the client
  * loaded and connected, `use` given it, then closed; or why not, `timedOut` once the budget ends.
+ * Connecting, the password's read included, also ends within the adapter's own budget when `ms`
+ * is longer, so a daemon that never answers its hello never holds a preparation for its whole
+ * budget.
  */
 async function connected<T>(
   target: ForemanTarget,
@@ -333,11 +336,14 @@ async function connected<T>(
   timedOut: string,
   use: (client: Client, within: Within, timeout: number) => Promise<T>,
 ): Promise<T | Failed> {
-  const { within, end } = budget(ms, options.clock ?? systemClock);
+  const clock = options.clock ?? systemClock;
+  const { within, end } = budget(ms, clock);
+  const connecting = ms > options.budgetMs ? budget(options.budgetMs, clock) : undefined;
+  const reaching: Within = (work) => within(connecting?.within(work) ?? work);
   try {
-    const secret = await password(target, options.secret, within, timedOut);
+    const secret = await password(target, options.secret, reaching, timedOut);
     if (!("value" in secret)) return secret;
-    const loaded = await within(import("@getpaseo/client"));
+    const loaded = await reaching(import("@getpaseo/client"));
     if (loaded === TIMED_OUT) return { failed: timedOut };
     // The client's own timers outlast the budget, so it is the budget that ends a call.
     const timeout = ms + 1_000;
@@ -349,7 +355,7 @@ async function connected<T>(
       connectTimeoutMs: timeout,
     });
     try {
-      const refused = await within(
+      const refused = await reaching(
         client.connect().then(
           () => undefined,
           (error: unknown) => connectFailure(error),
@@ -357,11 +363,13 @@ async function connected<T>(
       );
       if (refused === TIMED_OUT) return { failed: timedOut };
       if (refused !== undefined) return { failed: refused };
+      connecting?.end();
       return await use(client, within, timeout);
     } finally {
       void client.close().catch(() => undefined);
     }
   } finally {
+    connecting?.end();
     end();
   }
 }

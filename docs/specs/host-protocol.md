@@ -289,7 +289,7 @@ one more, read-only command, run over SSH unprivileged as `fffactory-admin`, as
 ```
 
 Four subcommands go neither over SSH nor through the activator, each run as
-`factory`: the dispatch skill runs `host dispatch run`, the worker's dispatcher
+`factory`: the dispatch skill runs `host dispatch run`, the foreman's dispatcher
 ([dispatch run](#dispatch-run)); the Python dispatcher of a release before it
 runs `host agents` ([agents](#agents)); the log archive's timer runs `host
 collect --once` ([collect](#collect)); and the foreman's service runs `host
@@ -1429,8 +1429,8 @@ Unknown fails safe as busy does ([control plane §Pre-activation deferral](contr
 /opt/fffactory/current/bin/fffactory host dispatch run [--adoption-only]
 ```
 
-The worker's dispatcher ([dispatch §The dispatcher](dispatch.md#the-dispatcher)):
-the dispatch skill runs it on the worker as `factory`, from the declared
+The foreman's dispatcher ([dispatch §The dispatcher](dispatch.md#the-dispatcher)):
+the dispatch skill runs it on the foreman's host as `factory`, from the declared
 dispatch directory, with the active release's executable, and not through the
 activator, so a tick never waits on the host-operation lock and needs no root;
 the operator's fffactory never runs it. Its output is the dispatcher's, not a
@@ -1440,7 +1440,7 @@ timeline.
 | Run | Exit and output |
 | --- | --- |
 | As `factory`, the tick ran | 0, its JSON summary on standard output |
-| As `factory`, `--adoption-only` | 0 when every placed repository passed the adoption check, 2 when any failed, the adoption report on standard output |
+| As `factory`, `--adoption-only` | 0 when every repository the foreman's configuration carries passed the adoption check, 2 when any failed, the adoption report on standard output |
 | As `factory`, the tick failed | 1, nothing on standard output; `factory dispatch: <reason>` on one line on standard error |
 | As root | 1, nothing: `fffactory host dispatch run: run it as factory, never root; the dispatch skill runs it` on standard error |
 | With anything else | 1, nothing |
@@ -1540,8 +1540,8 @@ The Python dispatcher of a release before
 [#142](https://github.com/yaunder/fffactory/issues/142) read its agents here
 for its capacity check; until an upgraded worker's dispatch reconcile replaces
 it, it runs this on the new release (`TODO(re-evaluate when no worker runs a
-release from before #142)`). `host dispatch run` asks the execution backend in
-process instead ([dispatch §Capacity](dispatch.md#capacity)). The operator's
+release from before #142)`). `host dispatch run` reads every target's runs
+through the dispatch-target port instead ([dispatch §Capacity](dispatch.md#capacity)). The operator's
 fffactory never runs it. It runs on the worker as `factory`, with the active
 release's executable, and not through the activator, so it never waits on the
 host-operation lock and needs no root. It changes nothing.
@@ -1738,7 +1738,7 @@ byte and read back by the CLI side over the transport.
 | Worker | `src/host/unit-step.ts` | What the `collector` and `foreman` steps share: `systemctl` within the step's budget, and root's files written, removed and looked at. |
 | Worker | `src/host/verify.ts` | `workerVerifier`: the verifiers and enrollment checks. |
 | Worker | `src/host/dispatch.ts` | Dispatch adoption, installation, reconciliation and checked observation through the dispatch trigger, with privilege drop, and registering the placed checkouts through the execution backend after the schedule. |
-| Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host dispatch run`, the dispatcher, `host dispatch prepare`, its preparation of one checkout on request (`prepareCheckout`, the tick's own), and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
+| Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host dispatch run`, the dispatcher, `host dispatch prepare`, its preparation of one checkout on request (`prepareCheckout`, which the foreman's tick asks a target for), and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
 | Worker | `src/host/dispatch-trigger.ts`, `src/host/paseo-trigger.ts` | `DispatchTrigger` and its one selection point; `paseoTrigger`, the Paseo adapter running the schedule reconciler as `factory` ([dispatch trigger](dispatch-trigger.md)). |
 | Worker | `src/host/work.ts` | `workerWork`: the work inspection, over the worker's working trees under the repository root and the execution backend's workspace roots, as `factory`, read-only, and the archive's backlog, from the collector's checkpoint and its discovery (`discoverSources` in `src/host/collect.ts`), as root. |
 | Worker | `src/host/control-plane.ts` | `workerControlPlane`: the control-plane activity, install, reload and restart, and `host agents`: privilege, the projection and the password read by reference, the rest asked of the execution backend. |
