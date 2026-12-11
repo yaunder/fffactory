@@ -67,7 +67,8 @@ const S3_BUCKET_NAME_MAX = 63;
 /** Regions without S3's account-regional namespace, which names the log archive. */
 const NO_ACCOUNT_REGIONAL_NAMESPACE: readonly string[] = ["me-south-1", "me-central-1"];
 const REPOSITORY_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const isRepositoryKey = (value: string) => REPOSITORY_KEY.test(value);
+/** Whether `value` is a repository key, the alias a manifest places it by. */
+export const isRepositoryKey = (value: string) => REPOSITORY_KEY.test(value);
 const isHostKey = (value: string) => HOST_KEY.test(value);
 
 function parseWith<T>(expression: RegExp, message: string) {
@@ -218,13 +219,16 @@ export function readLanes(value: unknown): Lanes | undefined {
   return { epic, issue };
 }
 
+/** A host's placement: the keys of the repositories it places. */
+const placementRule = arrayOf(repositoryKey);
+
 /** The host fields every schema version has. */
 const HOST_FIELDS: Readonly<Record<string, Rule>> = {
   key: pattern(HOST_KEY, HOST_KEY_MESSAGE),
   instance_type: pattern(/^[a-z0-9-]+\.[a-z0-9]+$/, "must be an EC2 instance type"),
   root_volume_gib: integer(8, 16384),
   paseo_password_secret: secretReference,
-  repositories: arrayOf(repositoryKey),
+  repositories: placementRule,
   interactive_logins: arrayOf(text(isAccountId, `must be one of ${ACCOUNT_IDS.join(", ")}`)),
 };
 
@@ -291,6 +295,30 @@ const repositoryRule = object(
   },
   ["key", "remote", "path", "branch"],
 );
+
+/**
+ * `value` read as one of factory.json's `repositories[]` by its own rule, its fields in
+ * factory.json's order; undefined unless it passes, for the documents that carry them on (the
+ * foreman's configuration).
+ */
+export function readRepository(value: unknown): Repository | undefined {
+  const issues: Issue[] = [];
+  repositoryRule(value, ROOT, issues);
+  if (issues.length > 0) return undefined;
+  const { key, remote, path, branch } = value as Repository;
+  return { key, remote, path, branch };
+}
+
+/**
+ * `value` read as a host's placement, `hosts[].repositories`, by factory.json's own rule: its
+ * repository keys, in order; undefined unless it passes.
+ */
+export function readPlacement(value: unknown): string[] | undefined {
+  const issues: Issue[] = [];
+  placementRule(value, ROOT, issues);
+  if (issues.length > 0) return undefined;
+  return [...(value as string[])];
+}
 
 /**
  * What tells one factory.json schema version's rule from another's: version 2's

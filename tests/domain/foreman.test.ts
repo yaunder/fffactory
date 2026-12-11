@@ -36,16 +36,30 @@ const FACTORY = "fff-aaaa1111" as FactoryId;
 const ARN = (key: string) =>
   `arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-${key}-AbCdEf` as SecretReference;
 
-function target(key: string, epic = 1, issue = 1): ConfiguredTarget {
+function target(
+  key: string,
+  epic = 1,
+  issue = 1,
+  repositories?: readonly string[],
+): ConfiguredTarget {
   return {
     key: key as HostKey,
     hostname: `${FACTORY}-${key}`,
     paseo_password_secret: ARN(key),
     lanes: { epic, issue },
+    ...(repositories === undefined ? {} : { repositories }),
   };
 }
 
-const BUILDER = target("builder-1", 2, 1);
+const repository = (key: string) => ({
+  key,
+  remote: `https://github.com/example/${key}`,
+  path: `checkouts/${key}`,
+  branch: "main",
+});
+
+const BUILDER = target("builder-1", 2, 1, ["tools", "product"]);
+// A host that places nothing: factory.json declares no placement for it.
 const SPARE = target("spare-1", 1, 0);
 
 const CONFIGURATION: ForemanConfiguration = {
@@ -61,6 +75,7 @@ const CONFIGURATION: ForemanConfiguration = {
     mode: "default",
     cwd: "/home/factory",
   },
+  repositories: [repository("product"), repository("tools")],
   targets: [BUILDER, SPARE],
 };
 
@@ -128,6 +143,27 @@ describe("the foreman's configuration (foreman §Reading the factory)", () => {
     });
   });
 
+  test("it carries every placed repository and each target's keys, in order, never defaulted", () => {
+    const document = JSON.parse(foremanConfigurationText(CONFIGURATION));
+    expect(Object.keys(document)).toEqual([
+      "protocol_version",
+      "factory_id",
+      "host_key",
+      "dispatch",
+      "repositories",
+      "targets",
+    ]);
+    expect(document.repositories).toEqual([repository("product"), repository("tools")]);
+    expect(Object.keys(document.repositories[0])).toEqual(["key", "remote", "path", "branch"]);
+    expect(document.targets[0].repositories).toEqual(["tools", "product"]);
+    expect("repositories" in document.targets[1]).toBe(false);
+    const none = { ...CONFIGURATION, repositories: [], targets: [target("builder-1"), SPARE] };
+    expect(parseForemanConfiguration(foremanConfigurationText(none))).toEqual({
+      ok: true,
+      document: none,
+    });
+  });
+
   test("its text is canonical whatever order the dispatch settings came in", () => {
     const reordered = Object.fromEntries(Object.entries(CONFIGURATION.dispatch).reverse());
     expect(foremanConfigurationText({ ...CONFIGURATION, dispatch: reordered })).toBe(
@@ -176,6 +212,86 @@ describe("the foreman's configuration (foreman §Reading the factory)", () => {
     const parsed = parse();
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.kind).toBe("invalid");
+  });
+
+  const targets = (d: Record<string, unknown>) => d.targets as Record<string, unknown>[];
+  const repositories = (d: Record<string, unknown>) => d.repositories as Record<string, unknown>[];
+
+  test.each([
+    [
+      "no repositories",
+      (d: Record<string, unknown>) => delete d.repositories,
+      "repositories must be an array",
+    ],
+    [
+      "a repository not an entry",
+      (d: Record<string, unknown>) => (d.repositories = ["secret-product"]),
+      "repositories[0] is missing or malformed",
+    ],
+    [
+      "a repository without its branch",
+      (d: Record<string, unknown>) => delete repositories(d)[1]?.branch,
+      "repositories[1] is missing or malformed",
+    ],
+    [
+      "a repository with another remote than GitHub's",
+      (d: Record<string, unknown>) => {
+        (repositories(d)[0] as Record<string, unknown>).remote = "https://secret.example/product";
+      },
+      "repositories[0] is missing or malformed",
+    ],
+    [
+      "a repository's path escaping the repository root",
+      (d: Record<string, unknown>) => {
+        (repositories(d)[0] as Record<string, unknown>).path = "../secret";
+      },
+      "repositories[0] is missing or malformed",
+    ],
+    [
+      "a repository with an unknown field",
+      (d: Record<string, unknown>) => {
+        (repositories(d)[0] as Record<string, unknown>).token = "secret";
+      },
+      "repositories[0] is missing or malformed",
+    ],
+    [
+      "a repository twice",
+      (d: Record<string, unknown>) => {
+        d.repositories = [...repositories(d), { ...repository("product"), path: "secret" }];
+      },
+      "repositories name a repository twice",
+    ],
+    [
+      "a target's placement not a list of keys",
+      (d: Record<string, unknown>) => {
+        (targets(d)[0] as Record<string, unknown>).repositories = "secret-product";
+      },
+      "targets[0].repositories is missing or malformed",
+    ],
+    [
+      "a target's placement holding a malformed key",
+      (d: Record<string, unknown>) => {
+        (targets(d)[0] as Record<string, unknown>).repositories = ["-secret"];
+      },
+      "targets[0].repositories is missing or malformed",
+    ],
+    [
+      "a target naming a repository the configuration does not carry",
+      (d: Record<string, unknown>) => {
+        (targets(d)[1] as Record<string, unknown>).repositories = ["secret-product"];
+      },
+      "targets[1].repositories name a repository the configuration does not carry",
+    ],
+    [
+      "a target naming a repository twice",
+      (d: Record<string, unknown>) => {
+        (targets(d)[0] as Record<string, unknown>).repositories = ["product", "product"];
+      },
+      "targets[0].repositories name a repository twice",
+    ],
+  ])("%s is invalid, its problem quoting no value", (_, change, problem) => {
+    expect(invalid(change)).toEqual({ ok: false, kind: "invalid", problem });
+    expect(problem).not.toContain("secret");
   });
 
   test("another protocol version is refused", () => {

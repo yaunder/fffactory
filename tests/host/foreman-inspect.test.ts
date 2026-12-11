@@ -19,10 +19,11 @@ import type { FactoryId, HostKey, SecretReference } from "../../src/domain/insta
 import type { WorkerRuns } from "../../src/domain/run";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
 import { workerForemanInspector } from "../../src/host/foreman-inspect";
-import { systemClock } from "../../src/host/foreman-read";
+import { systemClock } from "../../src/host/clock";
 import { foremanSeams } from "../../src/host/foreman-server";
 import { ADMIN_INSTANCE_ROLE_AWS_ENV } from "../../src/host/secret-value";
 import type { ProcessOptions, ProcessOutcome } from "../../src/infrastructure/local-tool-probe";
+import { readTarget } from "../support/fake-dispatch-target";
 
 const FACTORY = "fff-aaaa1111" as FactoryId;
 const BUILDER = "builder-1" as HostKey;
@@ -44,6 +45,7 @@ const CONFIGURATION: ForemanConfiguration = {
   factory_id: FACTORY,
   host_key: BUILDER,
   dispatch: { enabled: true },
+  repositories: [],
   targets: [configuredTarget(BUILDER), configuredTarget(SPARE), configuredTarget(REVIEWER)],
 };
 
@@ -90,7 +92,7 @@ function targets(key: HostKey): DispatchTarget {
   };
   const runs = answers[key];
   if (runs === undefined) throw new Error(`no target ${key}`);
-  return { runs };
+  return readTarget(runs);
 }
 
 const SEAMS = {

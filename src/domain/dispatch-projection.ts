@@ -2,7 +2,7 @@
 import type { DispatchGate } from "./dispatch-readiness";
 import { DISPATCH_GATES } from "./dispatch-readiness";
 import { HOST_PROTOCOL_VERSION, remoteCommand, WORKER_PATHS } from "./host-protocol";
-import { type DispatchSettings, type Lanes, readLanes } from "./instance";
+import { type DispatchSettings, isRepositoryKey, type Lanes, readLanes } from "./instance";
 import {
   parseRepositoryRegistration,
   type RepositoryRegistration,
@@ -37,8 +37,11 @@ export interface DispatchProjection {
   readonly schedule: DispatchSchedule | null;
   /**
    * The dispatching host's slots per lane, its `hosts[].lanes` (`docs/specs/dispatch.md`
-   * §Capacity): non-null exactly when dispatch is requested, as `schedule` is.
+   * §Activation): non-null exactly when dispatch is requested, as `schedule` is. Written and
+   * parsed, but unread: the dispatcher counts every target's slots from the foreman's
+   * configuration (§Capacity).
    */
+  // TODO(re-evaluate when phase 6 removes the dispatch projection's trigger): drop lanes from the dispatch projection
   readonly lanes: Lanes | null;
 }
 
@@ -82,9 +85,15 @@ export type RecordedInspection = Exclude<
   { readonly state: "none" | "unreadable" }
 >;
 
+/**
+ * The activator's `dispatch adoption` answer: whether every repository the foreman's
+ * configuration carries passed FFFlow adoption, and the keys of those that did not, in its order.
+ * `failed_repositories` is an addition: a release before it answered without, read as none named.
+ */
 export type DispatchAdoption = {
   readonly protocol_version: typeof HOST_PROTOCOL_VERSION;
   readonly state: "passed" | "failed";
+  readonly failed_repositories: readonly string[];
 };
 
 const NON_EMPTY = /\S/;
@@ -369,8 +378,23 @@ export function parseDispatchAdoption(text: string): DispatchAdoption | undefine
     return undefined;
   }
   const item = record(value);
-  return item?.protocol_version === HOST_PROTOCOL_VERSION &&
-    (item.state === "passed" || item.state === "failed")
-    ? { protocol_version: HOST_PROTOCOL_VERSION, state: item.state }
-    : undefined;
+  if (item?.protocol_version !== HOST_PROTOCOL_VERSION) return undefined;
+  if (item.state !== "passed" && item.state !== "failed") return undefined;
+  const failed = failedRepositories(item.failed_repositories);
+  if (failed === undefined || (item.state === "passed" && failed.length > 0)) return undefined;
+  return {
+    protocol_version: HOST_PROTOCOL_VERSION,
+    state: item.state,
+    failed_repositories: failed,
+  };
+}
+
+/** The repository keys an adoption names, each once; none when absent; undefined if malformed. */
+function failedRepositories(value: unknown): readonly string[] | undefined {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return undefined;
+  const keys = value.filter(
+    (key): key is string => typeof key === "string" && isRepositoryKey(key),
+  );
+  return keys.length === value.length && new Set(keys).size === keys.length ? keys : undefined;
 }

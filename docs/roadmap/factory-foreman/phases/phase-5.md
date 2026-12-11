@@ -1,7 +1,7 @@
 # Phase 5: Dispatch across workers
 
 **Kind:** design-slice
-**Status:** not-started
+**Status:** implemented on `epic/204`, pending merge (2026-12-11). Remote preparation on a worker over the tailnet remains to be verified live: it was proved against a local Paseo 0.20.3 daemon, and its worker-side parts stay `@unverified-intent` ([execution backend §Preparing](../../../specs/execution-backend.md#preparing)). Two answers were re-planned in flight, the launch and the held preparation ([decisions](phase-5/decisions.md)). No release follows this phase: the release comes after phase 6.
 **Roadmap:** docs/roadmap/factory-foreman/roadmap.md
 
 **Scope:** The foreman's dispatcher launches on any target: `startRun` against a remote worker's Paseo; worker-side preparation (repository sync, adoption check, clean checkout) invoked remotely as a fixed operation; target choice among workers that place the repository; capacity counted per target per lane; the pickup marker names the target worker; a host that runs only the foreman (which `hosts[]` fields it needs, its GitHub credential). Specs: foreman, dispatch, execution-backend, instance-configuration.

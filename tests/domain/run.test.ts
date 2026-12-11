@@ -107,7 +107,7 @@ describe("a worker's runs as its agents (control plane §Agent states)", () => {
   });
 });
 
-describe("what a waiting run waits on (execution backend §Reading a remote target)", () => {
+describe("what a waiting run waits on (execution backend §A remote target)", () => {
   test("a pending request is a tool it asks to use or a question it asks, and nothing else", () => {
     expect(PENDING_KINDS).toEqual(["tool", "question"]);
   });

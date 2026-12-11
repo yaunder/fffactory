@@ -297,9 +297,11 @@ export function workerDispatch(
     async adoption() {
       if (!system.isRoot())
         throw new Error("host dispatch adoption must run through the activator");
+      const report = await rootAdoption(system);
       return {
         protocol_version: HOST_PROTOCOL_VERSION,
-        state: (await rootAdoption(system)) ? "passed" : "failed",
+        state: report.adoption,
+        failed_repositories: report.failed_repositories,
       };
     },
     async reconcileDispatch() {

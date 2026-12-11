@@ -21,8 +21,15 @@ import {
 /** Paseo's health as the dispatch gate reads it; the control-plane stage supplies it. */
 export type PaseoHealth = "healthy" | "unhealthy" | "unknown";
 
-/** FFFlow adoption readiness for the placed repositories, as the `WorkflowQueue` reports it. */
-export type AdoptionState = "passed" | "failed" | "unknown";
+/**
+ * FFFlow adoption of every repository placed on any target, checked on the foreman's host, as the
+ * `WorkflowQueue` reports it: failed with the keys of the repositories that did not pass (none
+ * from a release before it named them), or unknown when it could not be checked.
+ */
+export type AdoptionState =
+  | { readonly kind: "passed" }
+  | { readonly kind: "failed"; readonly repositories: readonly string[] }
+  | { readonly kind: "unknown" };
 
 /**
  * The dispatch gates, in the order they are reported. Every one must pass before apply
@@ -48,7 +55,7 @@ export interface DispatchGateInputs {
   readonly githubDelivered: boolean;
   /** Whether every placed checkout synchronized (the repository stage). */
   readonly repositorySync: RepositoryReadiness;
-  /** Whether FFFlow adoption passes for the placed repositories (the `WorkflowQueue`). */
+  /** Whether FFFlow adoption passes for every repository placed on any target (the `WorkflowQueue`). */
   readonly ffflowAdoption: AdoptionState;
   /** Paseo's health on the worker (the control-plane stage). */
   readonly paseoHealth: PaseoHealth;
@@ -99,6 +106,46 @@ function githubGate(
   );
 }
 
+/** `product`, `product and tools`, `product, tools and site`. */
+function series(names: readonly string[]): string {
+  const last = names.at(-1) ?? "";
+  return names.length < 2 ? last : `${names.slice(0, -1).join(", ")} and ${last}`;
+}
+
+/**
+ * The adoption gate: a failure names the repositories that did not pass, wherever they are placed,
+ * never the host; one that could not be checked names the foreman's host, which checks them.
+ */
+function adoptionGate(adoption: AdoptionState, hostname: string): DispatchGateResult {
+  if (adoption.kind === "passed")
+    return {
+      gate: "ffflow_adoption",
+      passed: true,
+      summary: "FFFlow adoption passes for the placed repositories",
+      nextAction: null,
+    };
+  const failed = (summary: string, nextAction: string): DispatchGateResult => ({
+    gate: "ffflow_adoption",
+    passed: false,
+    summary,
+    nextAction,
+  });
+  const placed =
+    "Adopt FFFlow (`.ffflow/config.yaml`) on the placed repositories and rerun `fffactory apply`";
+  if (adoption.kind === "unknown")
+    return failed(`FFFlow adoption could not be checked on ${hostname}`, placed);
+  const { repositories } = adoption;
+  if (repositories.length === 0)
+    return failed("A placed repository does not pass FFFlow adoption", placed);
+  const named = series(repositories);
+  return failed(
+    repositories.length === 1
+      ? `Repository ${named} does not pass FFFlow adoption`
+      : `Repositories ${named} do not pass FFFlow adoption`,
+    `Adopt FFFlow (\`.ffflow/config.yaml\`) on ${named}, then rerun \`fffactory apply\``,
+  );
+}
+
 /** Every gate's result for one worker, in `DISPATCH_GATES` order. */
 export function evaluateDispatchGates(
   inputs: DispatchGateInputs,
@@ -120,15 +167,7 @@ export function evaluateDispatchGates(
       `Some repositories on ${hostname} are not synchronized`,
       "Resolve the reported checkouts and rerun `fffactory apply`",
     ),
-    result(
-      "ffflow_adoption",
-      inputs.ffflowAdoption === "passed",
-      "FFFlow adoption passes for the placed repositories",
-      inputs.ffflowAdoption === "failed"
-        ? `A placed repository on ${hostname} does not pass FFFlow adoption`
-        : `FFFlow adoption could not be checked on ${hostname}`,
-      "Adopt FFFlow (`.ffflow/config.yaml`) on the placed repositories and rerun `fffactory apply`",
-    ),
+    adoptionGate(inputs.ffflowAdoption, hostname),
     result(
       "paseo_health",
       inputs.paseoHealth === "healthy",

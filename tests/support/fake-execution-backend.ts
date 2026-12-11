@@ -1,7 +1,7 @@
 /**
  * The worker's `ExecutionBackend` (`docs/specs/execution-backend.md` §The `ExecutionBackend`
  * contract) as an in-memory fake, and a stand-in for its selection point, so the worker's
- * endpoints and the dispatcher are tested without any backend's commands: it answers as given,
+ * endpoints are tested without any backend's commands: it answers as given,
  * keeps to the run contract (asked for some work's runs, only the dispatched runs launched for
  * it, by `launchedFor`; asked for a lane's, only the dispatched runs in it, by `inLane`), and
  * records every call and every budget and environment it was selected with. Its layout is

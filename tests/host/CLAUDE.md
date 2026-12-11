@@ -18,7 +18,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   the CLI side projects it byte for byte, the worker side parses it unchanged, and `host
   inspect` reports its control-plane part's digest apart. `projection-foreman.json`, the
   foreman's host's projection with its dispatch settings (declared out of factory.json's order,
-  projected in it) and its targets, goes the same way.
+  projected in it), the repositories placed (one placed nowhere left out) and its targets, each
+  with the keys it places, goes the same way.
   `foreman-inspection.json` and `foreman-unconfigured.json`, `host foreman inspect`'s answers
   (one target readable and one unknown; the configuration missing), are produced by the worker
   side over fake targets and read back by the CLI side over the transport.
@@ -27,15 +28,35 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   also through the `WorkflowQueue`; `dispatch-before-registration.json`, an older worker's
   without it, is read by the CLI side only.
   `activity-agents.json` is also what `host agents` prints, and the dispatcher's test
-  (`dispatcher.test.ts`) gives its agents as the backend's answer to the capacity check.
+  (`dispatcher.test.ts`) gives its agents as a target's runs for the capacity check.
   Change a document, its fixture and the CLI-side parser together.
 - Biome leaves `**/fixtures/**/*.json` alone: the fixtures are `JSON.stringify`'s output.
 - `paseo-remote.test.ts` runs the remote Paseo adapter through the pinned `@getpaseo/client`
   against `support/fake-paseo-daemon.ts`, a loopback stand-in for a 0.20.3 daemon on a free port
-  (its password check at the upgrade and in the hello, `server_info`, paged agent lists, and
-  misbehaviors: silent, hanging, malformed, refusing), never a real daemon or port 6767. It also
-  compiles `support/paseo-remote-main.ts` with `Bun.build`, as `scripts/build.ts` compiles, and
-  reads the fake daemon from that executable, the password on its standard input.
+  (its password check at the upgrade and in the hello, `server_info` with the creation lifecycle,
+  paged agent lists, a launch's workspace and agent creation, recording each request as received
+  and holding the agent it creates, and misbehaviors: silent, hanging, malformed, refusing, a
+  creation refused or never answered, an agent ID that is no agent ID), never a real daemon or
+  port 6767. For a preparation it keeps 0.20.3's terminals as the research found them: the
+  registered projects (`projects`), a checkout's workspace opened (registering a directory it
+  was never told of), one terminal per creation running a scripted command (`TerminalCommand`:
+  what it has printed by each capture, and the capture by which it exits, or never), captured as
+  rows cut at its columns with blank rows padding the screen, gone from the list with its screen
+  once its command exits, its capture then empty, killed with success even when gone, recording
+  every request (`preparations`) and terminal (`terminals`, each `answered` and `killed`), and
+  misbehaviors: projects, workspace, terminal or capture refused, a creation, capture or kill
+  never answered. Preparation tests run on a fake clock the test expires and a poll that returns
+  at once. Its proof that a launch is `paseo run`'s replays the local adapter's own `paseo run`
+  arguments as 0.20.3's `run` command makes its requests, through the pinned client's
+  `DaemonClient` (`@getpaseo/client/internal/daemon-client`), against the same fake, and compares
+  what the daemon received. It also compiles `support/paseo-remote-main.ts` with `Bun.build`, as
+  `scripts/build.ts` compiles, and reads the fake daemon from that executable, the password on its
+  standard input.
+- The foreman's reads and inspection take their fake `DispatchTarget`s from
+  `support/fake-dispatch-target.ts` (`readTarget`): runs as a test answers them, and a launch and
+  a preparation that throw, since no read starts a run or prepares a checkout. The dispatcher's
+  tick takes its from the same file (`fakeTargets`): each answering by its key as the test says,
+  every call recorded in order with its target and the budget its port was made with.
 - `foreman-read.test.ts` runs the foreman's reads over fake `DispatchTarget`s (one answering,
   one never answering, one rejecting with an address and a password in its message, one
   unknown, one empty) on a fake clock whose deadlines a test expires, and on the system's with a
@@ -87,29 +108,32 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   repository manifest and checkouts laid out under the temporary root (`placeRepositories`). It
   runs no trigger command.
 - `dispatcher.test.ts` runs the dispatcher (`host dispatch run`) in process, as the Python
-  dispatcher's tests ran it, one case for each of theirs: a worker laid out in the temporary
-  root, a real bare Git remote that `GIT_CONFIG_GLOBAL`'s `insteadOf` puts in GitHub's place,
+  dispatcher's tests ran it, one case for each of theirs and those the targets add: the
+  foreman's host laid out in the temporary root, factory `test`'s host `host` (`test-host`), with
+  the foreman's configuration (`writeForeman`: its repositories, `product` unless given, and its
+  targets, `host` placing `product` with one slot each unless given, another `other`), a real bare
+  Git remote that `GIT_CONFIG_GLOBAL`'s `insteadOf` puts in GitHub's place (for `acme/tools` too),
   the release's real FFFlow adoption check and repository program (the latter behind a wrapper
   recording each mode), a stand-in `gh` on the caller's `PATH` answering by `MOCK_READINESS`
-  (`no-epics` lists no epic, `two-epics` and `three-epics` more beside epic 101), listing and
-  viewing the test's standalone issues (`issues`, by label and state as GitHub filters) and its
-  open pull requests (`prs`) when given,
+  (`no-epics` lists no epic, `two-epics` and `three-epics` more beside epic 101; epics are
+  `acme/product`'s alone), listing and viewing the test's standalone issues (`issues`, by
+  repository, label and state as GitHub filters) and its open pull requests (`prs`) when given,
   keeping each issue's comments (a posted one, its body read from standard input, added as
-  dispatch's login's, `factory-bot`, or refused while `commentFails` is there), the host
-  configuration `host apply` keeps, of factory `test`'s worker `host`,
-  and the runs from `support/fake-execution-backend.ts`, read afresh from the test's world
-  (each dispatched run with the work it was launched for and its lane, or none for one launched
-  before lanes), whose `startRun` records the request and takes its lane's slot, its runs
-  `agent-1`, `agent-2` and on, and the persisted projection's lanes, one slot each unless a case
-  gives others. Where a case goes through the real Paseo backend end to end (the real
-  selection), a stand-in for the auth wrapper answers a work's labelled list (by repository and epic or issue, by the label its
-  number carries) and the launch from the
-  test's runs, records how it was run, and answers the adapter's own lists, a lane's among
-  them, from rows the test writes. Stand-ins are Bun scripts behind a shell wrapper with their
-  paths written in, since the adapter's own calls may get a clean
-  environment. The exact Paseo commands are
-  `paseo-backend.test.ts`'s. It holds the real dispatch lock (`flockExclusive`),
-  and the Python dispatcher's under the temporary root's Paseo home where a case needs it.
+  dispatch's login's, `factory-bot`, or refused while `commentFails` is there), and fake dispatch
+  targets (`targets`, over `support/fake-dispatch-target.ts`'s `fakeTargets`): each target's runs
+  read afresh from the test's world (`agents-KEY.json`, each dispatched run with the work it was
+  launched for and its lane, or none for one launched before lanes), its preparation the worker's
+  own `host dispatch prepare` (`prepareDispatch`) over the same root by the target's hostname, so
+  every target shares the one checkout and manifest (placing `product` on both hosts unless a case
+  names fewer), a failure read as no result document as a terminal would lose it, and its launch
+  recording the request and taking its lane's slot, its runs `agent-1`, `agent-2` and on across
+  targets; each overridable per target (`runs`, `prepare`, `startRun`) and on a clock a case
+  expires. Stand-ins are Bun scripts behind a shell wrapper with their paths written in. It holds
+  the real dispatch lock (`flockExclusive`), and the Python dispatcher's under the temporary
+  root's Paseo home where a case needs it. It runs `host dispatch prepare` (`prepareDispatch`)
+  over the same worker, from the temporary root rather than the dispatch directory: each refusal
+  from a checkout arranged for it (one case's repository program wrapped to push to the remote
+  after `--apply`), and the same refusal as the tick's target answers for the same checkout.
   `dispatch.test.ts` covers the activator's adoption over a scripted runner.
 - `paseo-trigger.test.ts` runs the Paseo trigger over a scripted runner: the reconciler's exact
   command, timeout and environment (`PASEO_HOME` and `FACTORY_PASEO_BIN` set there, and nowhere

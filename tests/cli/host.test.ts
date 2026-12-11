@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { resolve } from "node:path";
 import { run } from "../../src/cli/run";
 import { hostInspectionJson, parseHostInspection } from "../../src/domain/host-protocol";
 import {
@@ -13,10 +14,17 @@ import { type Agent, activityJson, controlPlaneActionJson } from "../../src/doma
 import { dispatchAdoptionJson, dispatchInspectionJson } from "../../src/domain/dispatch-projection";
 import {
   adoptionReportJson,
-  type DispatchSummary,
+  type TargetsDispatchSummary,
   dispatchSummaryJson,
 } from "../../src/domain/dispatch-policy";
-import type { DispatchTick } from "../../src/host/dispatcher";
+import {
+  NOT_PLACED,
+  PREPARATION_HOLD_MS,
+  type Preparation,
+  parsePreparation,
+  preparationJson,
+} from "../../src/domain/dispatch-preparation";
+import type { DispatchPreparation, DispatchTick } from "../../src/host/dispatcher";
 import { type WorkInspection, workInspectionJson } from "../../src/domain/work-inspection";
 import type { CollectionReport } from "../../src/host/collect";
 import type { HostCollection } from "../../src/host/collection";
@@ -26,6 +34,7 @@ import type { HostKey } from "../../src/domain/instance";
 import { harness } from "../support/cli-harness";
 import { fakeWorker, inspection, verification } from "../support/fake-workers";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
+import { eventually, goneWithin, killSurvivors } from "../support/processes";
 
 describe("fffactory host inspect", () => {
   test("prints the worker's inspection as the protocol's JSON document, needing no factory.json", async () => {
@@ -90,7 +99,9 @@ describe("fffactory host inspect", () => {
     expect(out).toContain("       fffactory host collect --once");
     expect(out).toContain("       fffactory host foreman serve");
     const dispatchRun = out.findIndex((line) => line.startsWith("  dispatch run "));
-    expect(out[dispatchRun + 1]).toContain("the ready FFFlow epics and standalone issues");
+    expect(out[dispatchRun + 1]).toContain("each ready FFFlow epic and standalone issue");
+    expect(out[dispatchRun + 2]).toContain("on a worker placing its repository with a free slot");
+    expect(out[dispatchRun + 4]).toContain("FFFlow adoption of the foreman's configuration's");
   });
 });
 
@@ -138,7 +149,11 @@ describe("fffactory host dispatch", () => {
     };
     const worker = fakeWorker(inspection(HOST), {
       isRoot: () => true,
-      adoption: async () => ({ protocol_version: 1, state: "failed" }),
+      adoption: async () => ({
+        protocol_version: 1,
+        state: "failed",
+        failed_repositories: ["product"],
+      }),
       reconcileDispatch: async () => pending,
       inspectDispatch: async () => ({
         protocol_version: 1,
@@ -149,7 +164,13 @@ describe("fffactory host dispatch", () => {
     });
     const adoption = harness(new MemoryInstanceStore(), {}, { worker });
     expect(await run(["host", "dispatch", "adoption"], adoption.context)).toBe(2);
-    expect(adoption.out).toEqual([dispatchAdoptionJson({ protocol_version: 1, state: "failed" })]);
+    expect(adoption.out).toEqual([
+      dispatchAdoptionJson({
+        protocol_version: 1,
+        state: "failed",
+        failed_repositories: ["product"],
+      }),
+    ]);
     const reconcile = harness(new MemoryInstanceStore(), {}, { worker });
     expect(await run(["host", "dispatch", "reconcile"], reconcile.context)).toBe(2);
     expect(reconcile.out).toEqual([dispatchInspectionJson(pending)]);
@@ -162,17 +183,33 @@ describe("fffactory host dispatch", () => {
     expect(await run(["host", "dispatch", "inspect"], context)).toBe(1);
     expect(out).toEqual([]);
   });
+
+  test("an adoption without the foreman's configuration fails, exit 1, printing no answer (dispatch §Adoption across targets)", async () => {
+    const worker = fakeWorker(inspection(HOST), {
+      isRoot: () => true,
+      adoption: async () => {
+        throw new Error("/etc/fffactory/foreman.json is missing");
+      },
+    });
+    const { context, out, err } = harness(new MemoryInstanceStore(), {}, { worker });
+    expect(await run(["host", "dispatch", "adoption"], context)).toBe(1);
+    expect(out).toEqual([]);
+    expect(err).toEqual(["fffactory: /etc/fffactory/foreman.json is missing"]);
+  });
 });
 
 describe("fffactory host dispatch run (dispatch §The dispatcher)", () => {
-  const SUMMARY: DispatchSummary = {
+  const SUMMARY: TargetsDispatchSummary = {
     host: "test-host",
-    cap: { epic: 1, issue: 1 },
-    running: { epic: 0, issue: 1 },
+    cap: { host: { epic: 1, issue: 1 }, other: { epic: 2, issue: 0 } },
+    running: { host: { epic: 0, issue: 1 }, other: { epic: 0, issue: 0 } },
+    unknown: [{ key: "third" as HostKey, reason: "Paseo could not be reached" }],
     considered: [{ repository: "product", epic: 101 }],
     skipped: [],
-    started: [{ repository: "product", epic: 101, agent_id: "agent-1" }],
-    running_after: { epic: 1, issue: 1 },
+    started: [
+      { repository: "product", epic: 101, target: "other" as HostKey, agent_id: "agent-1" },
+    ],
+    running_after: { host: { epic: 0, issue: 1 }, other: { epic: 1, issue: 0 } },
   };
 
   function dispatching(tick: DispatchTick, isRoot = false) {
@@ -195,25 +232,43 @@ describe("fffactory host dispatch run (dispatch §The dispatcher)", () => {
     expect(cli.calls).toEqual([false]);
   });
 
-  test("prints the slots of each lane: its cap, and how many ran before and after", async () => {
+  test("prints each target's slots per lane, its cap and how many ran before and after, the targets it could not read apart, and where each run started", async () => {
     const cli = dispatching({ kind: "dispatched", summary: SUMMARY });
     expect(await run(["host", "dispatch", "run"], cli.context)).toBe(0);
-    expect(JSON.parse(cli.out.join("\n"))).toMatchObject({
-      cap: { epic: 1, issue: 1 },
-      running: { epic: 0, issue: 1 },
-      running_after: { epic: 1, issue: 1 },
+    const printed = JSON.parse(cli.out.join("\n"));
+    expect(printed).toEqual({
+      host: "test-host",
+      cap: { host: { epic: 1, issue: 1 }, other: { epic: 2, issue: 0 } },
+      running: { host: { epic: 0, issue: 1 }, other: { epic: 0, issue: 0 } },
+      unknown: [{ key: "third", reason: "Paseo could not be reached" }],
+      considered: [{ repository: "product", epic: 101 }],
+      skipped: [],
+      started: [{ repository: "product", epic: 101, target: "other", agent_id: "agent-1" }],
+      running_after: { host: { epic: 0, issue: 1 }, other: { epic: 1, issue: 0 } },
     });
+    expect(Object.keys(printed)).toEqual([
+      "host",
+      "cap",
+      "running",
+      "unknown",
+      "considered",
+      "skipped",
+      "started",
+      "running_after",
+    ]);
   });
 
   test("prints a standalone issue's entries with `issue: N` where an epic's carry `epic: N`", async () => {
-    const summary: DispatchSummary = {
+    const summary: TargetsDispatchSummary = {
       ...SUMMARY,
       considered: [
         { repository: "product", epic: 101 },
         { repository: "product", issue: 7 },
       ],
       skipped: [{ repository: "product", epic: 101, reason: "host cap reached" }],
-      started: [{ repository: "product", issue: 7, agent_id: "agent-1" }],
+      started: [
+        { repository: "product", issue: 7, target: "host" as HostKey, agent_id: "agent-1" },
+      ],
     };
     const cli = dispatching({ kind: "dispatched", summary });
     expect(await run(["host", "dispatch", "run"], cli.context)).toBe(0);
@@ -223,7 +278,7 @@ describe("fffactory host dispatch run (dispatch §The dispatcher)", () => {
         { repository: "product", epic: 101 },
         { repository: "product", issue: 7 },
       ],
-      started: [{ repository: "product", issue: 7, agent_id: "agent-1" }],
+      started: [{ repository: "product", issue: 7, target: "host", agent_id: "agent-1" }],
     });
   });
 
@@ -268,6 +323,201 @@ describe("fffactory host dispatch run (dispatch §The dispatcher)", () => {
       expect({ out: cli.out, calls: cli.calls }).toEqual({ out: [], calls: [] });
     }
   });
+});
+
+describe("fffactory host dispatch prepare (host protocol §dispatch prepare)", () => {
+  const PREPARED: Preparation = {
+    kind: "prepared",
+    repository: "product",
+    checkout: "/workspace/repos/product",
+    base: "origin/main",
+  };
+
+  function preparing(preparation: DispatchPreparation, isRoot = false) {
+    const calls: string[] = [];
+    /** Each hold asked, with how many lines standard output held when it began. */
+    const holds: { readonly ms: number; readonly printed: number }[] = [];
+    const worker = fakeWorker(inspection(HOST), {
+      isRoot: () => isRoot,
+      prepareDispatch: async (alias) => {
+        calls.push(alias);
+        return preparation;
+      },
+    });
+    const cli = harness(
+      new MemoryInstanceStore(),
+      {},
+      {
+        worker,
+        sleep: async (ms) => {
+          holds.push({ ms, printed: cli.out.length });
+        },
+      },
+    );
+    return { ...cli, calls, holds };
+  }
+
+  test("prints the prepared document on one line, exit 0", async () => {
+    const cli = preparing(PREPARED);
+    expect(await run(["host", "dispatch", "prepare", "product", "--json"], cli.context)).toBe(0);
+    expect(cli.out).toEqual([preparationJson(PREPARED)]);
+    expect(cli.err).toEqual([]);
+    expect(cli.calls).toEqual(["product"]);
+    expect(parsePreparation(cli.out.join("\n"))).toEqual({ ok: true, preparation: PREPARED });
+  });
+
+  test.each(["DIVERGED product local main diverged from origin/main; left untouched", NOT_PLACED])(
+    "prints a refusal as its document, exit 0: %s",
+    async (reason) => {
+      const refused: Preparation = { kind: "refused", repository: "product", reason };
+      const cli = preparing(refused);
+      expect(await run(["host", "dispatch", "prepare", "product", "--json"], cli.context)).toBe(0);
+      expect(cli.out).toEqual([preparationJson(refused)]);
+      expect(cli.err).toEqual([]);
+    },
+  );
+
+  test("a failure prints nothing on standard output and its reason on one line, exit 1", async () => {
+    const cli = preparing({ kind: "failed", reason: "the repository manifest is not JSON" });
+    expect(await run(["host", "dispatch", "prepare", "product", "--json"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host dispatch prepare: the repository manifest is not JSON",
+    ]);
+  });
+
+  test("refuses root, before anything is read", async () => {
+    const cli = preparing(PREPARED, true);
+    expect(await run(["host", "dispatch", "prepare", "product", "--json"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.calls).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host dispatch prepare: run it as factory, never root; the foreman runs it",
+    ]);
+  });
+
+  test("needs --json and one repository alias, never echoing what it was given", async () => {
+    for (const args of [
+      ["host", "dispatch", "prepare", "product"],
+      ["host", "dispatch", "prepare", "--json"],
+      ["host", "dispatch", "prepare", "product", "other", "--json"],
+      ["host", "dispatch", "prepare", "product", "--json", "--force"],
+      ["host", "dispatch", "prepare", "../secret-value", "--json"],
+      ["host", "dispatch", "prepare", "-secret-value", "--json"],
+    ]) {
+      const cli = preparing(PREPARED);
+      expect(await run(args, cli.context)).toBe(1);
+      expect({ out: cli.out, calls: cli.calls }).toEqual({ out: [], calls: [] });
+      expect(cli.err.join("\n")).not.toContain("secret-value");
+    }
+  });
+
+  test("--help names it", async () => {
+    const { context, out } = harness(new MemoryInstanceStore());
+    expect(await run(["host", "--help"], context)).toBe(0);
+    expect(out).toContain("       fffactory host dispatch prepare ALIAS --json [--hold]");
+  });
+
+  test("never holds without --hold", async () => {
+    const cli = preparing(PREPARED);
+    expect(await run(["host", "dispatch", "prepare", "product", "--json"], cli.context)).toBe(0);
+    expect(cli.holds).toEqual([]);
+  });
+
+  test.each([
+    PREPARED,
+    { kind: "refused", repository: "product", reason: NOT_PLACED } satisfies Preparation,
+  ])(
+    "with --hold, prints its one document, then holds, printing nothing more: $kind",
+    async (preparation) => {
+      const cli = preparing(preparation);
+      const args = ["host", "dispatch", "prepare", "product", "--json", "--hold"];
+      expect(await run(args, cli.context)).toBe(0);
+      expect(cli.out).toEqual([preparationJson(preparation)]);
+      expect(cli.err).toEqual([]);
+      expect(cli.holds).toEqual([{ ms: PREPARATION_HOLD_MS, printed: 1 }]);
+    },
+  );
+
+  test("with --hold, a failure never holds: its one line, exit 1", async () => {
+    const cli = preparing({ kind: "failed", reason: "the repository manifest is not JSON" });
+    const args = ["host", "dispatch", "prepare", "product", "--json", "--hold"];
+    expect(await run(args, cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host dispatch prepare: the repository manifest is not JSON",
+    ]);
+    expect(cli.holds).toEqual([]);
+  });
+
+  test.each([
+    [["host", "dispatch", "prepare", "product", "--hold"]],
+    [["host", "dispatch", "prepare", "--json", "--hold"]],
+    [["host", "dispatch", "prepare", "product", "--json", "--hold", "--hold=1"]],
+  ])("with --hold, a refused invocation never holds: %p", async (args) => {
+    const cli = preparing(PREPARED);
+    expect(await run(args, cli.context)).toBe(1);
+    expect({ out: cli.out, calls: cli.calls, holds: cli.holds }).toEqual({
+      out: [],
+      calls: [],
+      holds: [],
+    });
+  });
+
+  test("with --hold, root is refused and never holds", async () => {
+    const cli = preparing(PREPARED, true);
+    const args = ["host", "dispatch", "prepare", "product", "--json", "--hold"];
+    expect(await run(args, cli.context)).toBe(1);
+    expect({ out: cli.out, calls: cli.calls, holds: cli.holds }).toEqual({
+      out: [],
+      calls: [],
+      holds: [],
+    });
+  });
+});
+
+describe("fffactory host dispatch prepare --hold, killed (host protocol §dispatch prepare)", () => {
+  const HOLD_MAIN = resolve(import.meta.dir, "../support/prepare-hold-main.ts");
+  const DOCUMENT = preparationJson({
+    kind: "prepared",
+    repository: "product",
+    checkout: "/workspace/repos/product",
+    base: "origin/main",
+  });
+  const survivors: number[] = [];
+  afterEach(() => killSurvivors(survivors));
+
+  test.each([
+    ["SIGTERM", 143],
+    ["SIGHUP", 129],
+  ] as const)(
+    "holds after its document until %s, then exits %d at once",
+    async (signal, code) => {
+      const held = Bun.spawn([process.execPath, HOLD_MAIN], {
+        env: { PATH: process.env.PATH ?? "" },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      survivors.push(held.pid);
+      const decoder = new TextDecoder();
+      let printed = "";
+      void (async () => {
+        for await (const chunk of held.stdout) printed += decoder.decode(chunk, { stream: true });
+      })();
+      expect(await eventually(15_000, () => (printed.includes("\n") ? printed : undefined))).toBe(
+        `${DOCUMENT}\n`,
+      );
+      // Still holding, printing nothing more, well after its document.
+      expect(await goneWithin(held.pid, 300)).toBe(false);
+      held.kill(signal);
+      const ended = await Promise.race([held.exited, Bun.sleep(5_000).then(() => "still held")]);
+      expect(ended).toBe(code);
+      expect(printed).toBe(`${DOCUMENT}\n`);
+      expect(await new Response(held.stderr).text()).toBe("Interrupted: stopping running tools.\n");
+    },
+    30_000,
+  );
 });
 
 describe("fffactory host control-plane", () => {

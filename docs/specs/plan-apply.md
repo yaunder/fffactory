@@ -1094,7 +1094,13 @@ After the checks above, and a saved plan's local freshness:
 7. The repository stage, exactly as shown in the plan, under the same lock.
 8. The control-plane stage installs the approved release assets and performs
    only the approved classified lifecycle action. It is independent of dispatch.
-9. The dispatch stage checks adoption without launching work, evaluates every
+9. The dispatch stage checks adoption without launching work, on the foreman's
+   host, of every repository placed on any target, through the foreman's
+   configuration the workers stage's `foreman` step wrote; a failure names
+   each repository, never the host, and a foreman's host placing nothing
+   passes its repository sync
+   ([dispatch §Adoption across targets](dispatch.md#adoption-across-targets)).
+   It evaluates every
    independent gate, streams the approved desired projection through the fixed
    activator, and observes the resulting real schedule. Pending and disabled
    projections remove an existing schedule; all-passing requested projections
@@ -1958,7 +1964,7 @@ Every host, the foreman's or not, gains `"lanes": { "epic": 1, "issue": 1 }`
 (`MIGRATED_LANES`), which schema version 2 requires on every host
 ([instance configuration §Completeness](instance-configuration.md#completeness)):
 one slot per lane, the slots dispatch had, fixed in code, under schema version
-1, so a migrated factory dispatches as it did, and a complete schema-1 document
+1, so a migrated factory keeps its capacity, and a complete schema-1 document
 migrates to a complete schema-2 one. It is written where schema version 2's
 host has it, as in `examples/factory.json`: right after the last of the
 host's `key`, `instance_type` and `root_volume_gib`.

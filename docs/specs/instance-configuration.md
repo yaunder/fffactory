@@ -75,7 +75,7 @@ earlier document.
 | `hosts[].repositories[]` | Repository placement: keys of declared repositories, each at most once. |
 | `hosts[].interactive_logins[]` | Accounts kept on a human's login on this host, each at most once: `github`, `openai`, `anthropic`. See [API credentials](#api-credentials). |
 | `foreman` | Optional; the factory's one foreman. Absent, dispatch is requested on no host. See [foreman §Placement](foreman.md#placement). |
-| `foreman.host` | Required inside `foreman`: the key of a host `hosts[]` declares, where the foreman is placed and dispatch is requested. Removing that host with [`fffactory worker terminate KEY`](worker-lifecycle.md#the-foremans-host) removes `foreman` with it. |
+| `foreman.host` | Required inside `foreman`: the key of a host `hosts[]` declares, where the foreman is placed and dispatch is requested, placing repositories or none ([A host that runs only the foreman](#a-host-that-runs-only-the-foreman)). Removing that host with [`fffactory worker terminate KEY`](worker-lifecycle.md#the-foremans-host) removes `foreman` with it. |
 | `foreman.dispatch` | Desired dispatch settings: `enabled` (boolean), `cron`, `timezone`, `provider`, `model`, `mode` (non-blank strings), and `cwd` (absolute path). When enabled, every schedule field is required; no runtime default is applied. |
 
 ### Schema version 1
@@ -310,6 +310,26 @@ deliberately without workers. Repositories, the foreman,
 `status`, `teardown` and the `worker` commands refuse an incomplete document;
 `secret set` does not, as it is how a secret reference is filled in.
 
+### A host that runs only the foreman
+
+`foreman.host` may name a host that places no repositories, a node that runs
+only the [foreman](foreman.md#dispatching-across-targets) while other hosts
+place the work. It is an ordinary `hosts[]` entry without `repositories`; no
+field marks it, and completeness asks of it what it asks of every host:
+`instance_type`, `root_volume_gib`, `lanes` and `paseo_password_secret`. It
+runs Paseo, whose schedule runs the dispatcher's tick, and the foreman reads
+and reaches it as a target like any other
+([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)).
+It never takes work, since it places nothing
+([dispatch §Choosing a target](dispatch.md#choosing-a-target)), whatever its
+`lanes`; `{ "epic": 0, "issue": 0 }` says so. Its GitHub credential, which the
+tick reads GitHub with, is the factory-wide one, as on every host:
+`credentials.github_token_secret` delivered to it, or a human's login when no
+reference is set or its `interactive_logins` lists `github`
+([API credentials](#api-credentials)). Its repository sync passes,
+placing nothing
+([dispatch §Adoption across targets](dispatch.md#adoption-across-targets)).
+
 ## `fffactory validate`
 
 `fffactory validate [--instance PATH]` resolves the instance, then prints the
@@ -418,7 +438,9 @@ pass the same selection and the factory Region.
 | CLI adapter | `src/cli/` | Argument parsing, output and exit codes; `src/cli/release.ts` holds the release version. |
 
 Tests: `tests/domain/instance.test.ts` (the schema-1 refusal, the foreman,
-duplicate placement, `hosts[].lanes`' bounds, keys and completeness),
+duplicate placement, `hosts[].lanes`' bounds, keys and completeness, a
+foreman's host placing no repositories complete and delivered the GitHub
+credential),
 `tests/domain/instance-schema.test.ts` (JSON Schema agrees with the domain),
 `tests/domain/instance-migration.test.ts` (schema version 1 refuses
 `hosts[].lanes`, and its migration gives every host one slot per lane, the

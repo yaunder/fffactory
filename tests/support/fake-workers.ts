@@ -615,7 +615,7 @@ export function fakeWorker(
     install: async () => ({ kind: "done" }),
     reload: async () => ({ kind: "done" }),
     restart: async () => ({ kind: "done" }),
-    adoption: async () => ({ protocol_version: 1, state: "passed" }),
+    adoption: async () => ({ protocol_version: 1, state: "passed", failed_repositories: [] }),
     reconcileDispatch: async () => ({
       protocol_version: 1,
       state: "not_requested",
@@ -625,6 +625,9 @@ export function fakeWorker(
     inspectDispatch: async () => ({ protocol_version: 1, state: "none" }),
     runDispatch: async () => {
       throw new Error("host dispatch run was not expected");
+    },
+    prepareDispatch: async () => {
+      throw new Error("host dispatch prepare was not expected");
     },
     inspectWork: async () => {
       throw new Error("host work inspect was not expected");

@@ -11,7 +11,13 @@ import {
   parseDispatchProjection,
 } from "../../src/domain/dispatch-projection";
 import type { FactoryId, HostKey, Release, Repository } from "../../src/domain/instance";
+import {
+  FOREMAN_CONFIGURATION,
+  type ForemanConfiguration,
+  foremanConfigurationText,
+} from "../../src/domain/foreman";
 import { WORKER_PATHS } from "../../src/domain/host-protocol";
+import { HOST_PROTOCOL_VERSION } from "../../src/domain/protocol-fields";
 import {
   REPOSITORY_MANIFEST_PATH,
   repositoryManifest,
@@ -119,6 +125,35 @@ async function placeRepositories(placed: string[], cloned: string[]): Promise<vo
   await mkdir(join(root, "/var/lib/fffactory"), { recursive: true });
   await writeFile(join(root, REPOSITORY_MANIFEST_PATH), manifest);
   for (const key of cloned) await mkdir(join(root, "/workspace/repos", key), { recursive: true });
+}
+
+/**
+ * Writes the foreman's configuration the `foreman` install step leaves on its host: the foreman
+ * on `host` (builder-1, this worker, unless given), `repositories` every repository placed on
+ * some target, and each target with the keys it places (builder-1 placing them all unless given).
+ */
+async function configureForeman(
+  repositories: readonly Repository[],
+  placed: Readonly<Record<string, readonly string[]>> = {
+    "builder-1": repositories.map(({ key }) => key),
+  },
+  host = "builder-1",
+): Promise<void> {
+  const configuration: ForemanConfiguration = {
+    protocol_version: HOST_PROTOCOL_VERSION,
+    factory_id: "fff-aaaa1111" as FactoryId,
+    host_key: host as HostKey,
+    dispatch: SETTINGS,
+    repositories,
+    targets: Object.entries(placed).map(([key, keys]) => ({
+      key: key as HostKey,
+      hostname: `fff-aaaa1111-${key}`,
+      lanes: { epic: 1, issue: 1 },
+      repositories: [...keys],
+    })),
+  };
+  await mkdir(join(root, "/etc/fffactory"), { recursive: true });
+  await writeFile(join(root, FOREMAN_CONFIGURATION), foremanConfigurationText(configuration));
 }
 
 const AUTH = () => join(root, WORKER_PATHS.activeRelease, "steps/control-plane/paseo-auth.sh");
@@ -682,8 +717,13 @@ describe("the worker dispatch endpoint", () => {
     },
   );
 
-  test("adoption checks every placed repository through the active release as factory, with no trigger or backend environment", async () => {
-    await placeRepositories(["beta", "alpha"], []);
+  test("adoption checks every repository the foreman's configuration carries, one placed only on another worker included, through the active release as factory, with no trigger or backend environment", async () => {
+    // The foreman's host places nothing; builder-2 places both, in factory.json's order.
+    await placeRepositories([], []);
+    await configureForeman([repo("beta"), repo("alpha")], {
+      "builder-1": [],
+      "builder-2": ["beta", "alpha"],
+    });
     const calls: { argv: string[]; timeout: number; options: unknown }[] = [];
     const result = await endpoint(
       async (argv, timeout, options) => {
@@ -696,7 +736,7 @@ describe("the worker dispatch endpoint", () => {
       true,
       () => new Date(0),
     ).adoption();
-    expect(result).toEqual({ protocol_version: 1, state: "failed" });
+    expect(result).toEqual({ protocol_version: 1, state: "failed", failed_repositories: ["beta"] });
     const check = join(
       root,
       WORKER_PATHS.activeRelease,
@@ -718,15 +758,15 @@ describe("the worker dispatch endpoint", () => {
       cwd: "/",
       env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" },
     };
-    // Sorted by alias, each within what is left of the adoption's one timeout.
+    // In the configuration's order, each within what is left of the adoption's one timeout.
     expect(calls).toEqual([
       {
-        argv: [...asFactory, "https://github.com/yaunder/alpha", "main"],
+        argv: [...asFactory, "https://github.com/yaunder/beta", "main"],
         timeout: TIMEOUT_MS,
         options,
       },
       {
-        argv: [...asFactory, "https://github.com/yaunder/beta", "main"],
+        argv: [...asFactory, "https://github.com/yaunder/alpha", "main"],
         timeout: TIMEOUT_MS,
         options,
       },
@@ -734,31 +774,59 @@ describe("the worker dispatch endpoint", () => {
     expect(trigger.calls).toEqual([]);
   });
 
-  test("adoption passes only when every placed repository passes", async () => {
-    await placeRepositories(["alpha"], []);
+  test("adoption passes only when every repository the configuration carries passes", async () => {
+    await configureForeman([repo("alpha")]);
     const passing = await endpoint(async () => ({
       kind: "exited",
       exitCode: 0,
       stdout: "",
       stderr: "",
     })).adoption();
-    expect(passing).toEqual({ protocol_version: 1, state: "passed" });
+    expect(passing).toEqual({ protocol_version: 1, state: "passed", failed_repositories: [] });
+  });
+
+  test("a foreman whose factory places no repository passes adoption, checking nothing", async () => {
+    await configureForeman([], { "builder-1": [] });
+    const calls: string[][] = [];
+    const result = await endpoint(async (argv) => {
+      calls.push([...argv]);
+      return { kind: "exited", exitCode: 0, stdout: "", stderr: "" };
+    }).adoption();
+    expect(result).toEqual({ protocol_version: 1, state: "passed", failed_repositories: [] });
+    expect(calls).toEqual([]);
+  });
+
+  test("adoption reads the foreman's configuration, never the host's manifest", async () => {
+    // The manifest places alpha here; the configuration carries only beta.
+    await placeRepositories(["alpha"], []);
+    await configureForeman([repo("beta")], { "builder-1": [], "builder-2": ["beta"] });
+    const checked: string[] = [];
+    await endpoint(async (argv) => {
+      checked.push(argv.at(-2) ?? "");
+      return { kind: "exited", exitCode: 0, stdout: "", stderr: "" };
+    }).adoption();
+    expect(checked).toEqual(["https://github.com/yaunder/beta"]);
   });
 
   test.each([
-    ["no manifest", undefined, { kind: "exited", exitCode: 0, stdout: "", stderr: "" }],
-    ["a check that cannot start", ["alpha"], { kind: "not_found" }],
-    ["a check that times out", ["alpha"], { kind: "timed_out" }],
-  ] as const)("adoption with %s is failed", async (_name, placed, outcome) => {
-    if (placed !== undefined) await placeRepositories([...placed], []);
-    expect(await endpoint(async () => outcome).adoption()).toEqual({
+    ["a check that cannot start", { kind: "not_found" }],
+    ["a check that times out", { kind: "timed_out" }],
+  ] as const)("adoption with %s fails that repository, named", async (_name, outcome) => {
+    await configureForeman([repo("alpha"), repo("beta")]);
+    const result = await endpoint(async (argv) =>
+      argv.includes("https://github.com/yaunder/alpha")
+        ? outcome
+        : { kind: "exited", exitCode: 0, stdout: "", stderr: "" },
+    ).adoption();
+    expect(result).toEqual({
       protocol_version: 1,
       state: "failed",
+      failed_repositories: ["alpha"],
     });
   });
 
-  test("adoption's checks share its one timeout", async () => {
-    await placeRepositories(["alpha", "beta"], []);
+  test("adoption's checks share its one timeout: a repository left no time fails, named", async () => {
+    await configureForeman([repo("alpha"), repo("beta")]);
     let now = 0;
     const timeouts: number[] = [];
     const result = await endpoint(
@@ -772,7 +840,39 @@ describe("the worker dispatch endpoint", () => {
       () => new Date(now),
     ).adoption();
     expect(timeouts).toEqual([TIMEOUT_MS]);
-    expect(result.state).toBe("failed");
+    expect(result).toEqual({ protocol_version: 1, state: "failed", failed_repositories: ["beta"] });
+  });
+
+  test.each([
+    ["missing", undefined, "/etc/fffactory/foreman.json is missing"],
+    ["invalid", "{}\n", "/etc/fffactory/foreman.json is invalid"],
+  ] as const)(
+    "adoption without a valid foreman's configuration (%s) is an error, never a default, checking nothing",
+    async (_name, text, reason) => {
+      await placeRepositories(["alpha"], []);
+      if (text !== undefined) {
+        await mkdir(join(root, "/etc/fffactory"), { recursive: true });
+        await writeFile(join(root, FOREMAN_CONFIGURATION), text);
+      }
+      const calls: string[][] = [];
+      const adoption = endpoint(async (argv) => {
+        calls.push([...argv]);
+        return { kind: "exited", exitCode: 0, stdout: "", stderr: "" };
+      }).adoption();
+      await expect(adoption).rejects.toThrow(reason);
+      expect(calls).toEqual([]);
+    },
+  );
+
+  test("adoption refuses a foreman's configuration for another host, checking nothing", async () => {
+    await configureForeman([repo("alpha")], { "builder-2": ["alpha"] }, "builder-2");
+    const calls: string[][] = [];
+    const adoption = endpoint(async (argv) => {
+      calls.push([...argv]);
+      return { kind: "exited", exitCode: 0, stdout: "", stderr: "" };
+    }).adoption();
+    await expect(adoption).rejects.toThrow("the foreman's configuration is for another host");
+    expect(calls).toEqual([]);
   });
 
   test.each([

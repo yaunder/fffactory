@@ -22,7 +22,10 @@ node that holds no repositories.
   `startRun` for phase 5. `paseoRemote` (`src/host/paseo-remote.ts`) reads with the target's
   password over `ws://<hostname>:6767/ws`. `@getpaseo/client` 0.20.3 has `agents.create` with
   `cwd`, `worktree: {mode: "branch-off", newBranch, base}`, `labels`, `prompt`, `config.provider`
-  and `modeId`. It also has `terminals`.
+  and `modeId`, and `workspaces.create` with a worktree `source` (`branchName`, `baseBranch`)
+  whose handle creates agents in it. It also has `terminals`. (Task 2 found 0.20.3 renames the
+  branch `agents.create`'s `worktree` makes; the launch uses `workspaces.create` then the
+  workspace's `agents.create`, as `paseo run` does: decisions.md ✓ How a remote run is launched.)
 - The foreman's configuration (`/etc/fffactory/foreman.json`) has targets with their key,
   hostname, password ARN and lanes, but **no repositories and no checkout paths**. Placement
   reaches a host only through its own manifest (`/var/lib/fffactory/repositories.json`).
@@ -63,7 +66,10 @@ rules. Managing tailnet policy. Narrowing the host role's secret access (#64).
 **Constraints.** No worker bootstrap change and no new activator word. Passwords are never
 logged, printed or passed as arguments. The foreman never takes the factory-wide lock or
 mutates infrastructure. An unreadable target is never a free slot or "no duplicate". `main`
-stays usable: a one-worker factory dispatches exactly as today. Paseo stays pinned at 0.20.3.
+stays usable: a one-worker factory keeps dispatching, by the same path as any other (amended
+2026-12-11 from "exactly as today", which contradicted decisions.md §The foreman's own host:
+its unreadable tick now skips, and its preparation goes through the port). Paseo stays pinned
+at 0.20.3.
 
 **Success.** A ready epic whose repository is placed only on worker B is launched on B by a
 foreman on worker A, and also by a foreman on a node with no repositories. A duplicate is never
@@ -80,10 +86,14 @@ repository's adoption check on its own host, and reads every target through the
 dispatch-target port: one path, its own host included. Today's readiness rules choose the work.
 For each ready item, a pure rule picks the target: placed there, read, and a free slot in the
 lane, most free first, ties in `hosts[]` order. The foreman asks that target to prepare through
-its Paseo daemon (a terminal running the fixed `fffactory host dispatch prepare ALIAS --json`
-as `factory`). Once it is prepared, the foreman launches through the same daemon
-(`agents.create`, a branch-off worktree from `origin/BRANCH`, today's labels, invocation and
-agent settings) and posts the pickup comment, naming the target. A refusal tries the next
+its Paseo daemon (a terminal, in the registered checkout's workspace, running the fixed
+`fffactory host dispatch prepare ALIAS --json --hold` as `factory`, which holds after its
+document until the foreman, having read it from a wide capture, kills it; the port takes the
+configuration's repository record, whose path finds the checkout; amended 2026-12-11). Once it
+is prepared, the foreman launches through the same daemon
+(`paseo run`'s two requests: `workspaces.create`, a branch-off worktree on the run's branch from
+`origin/BRANCH`, then that workspace's `agents.create` with today's labels, invocation and agent
+settings; amended 2026-12-10) and posts the pickup comment, naming the target. A refusal tries the next
 candidate. An unreadable target offers no slot, and skips any work whose repository it places.
 
 Hexagonal mapping (L1):
@@ -93,8 +103,8 @@ Hexagonal mapping (L1):
 | The foreman told every placed repository and each target's keys (`foremanTargetsOf`, `ForemanConfiguration`) | domain (pure) | `src/domain/host-projection.ts`, `src/domain/foreman.ts` |
 | Target choice, per-target capacity, duplicates across targets, the unreadable-target skip, the summary per target | domain (pure) | `src/domain/dispatch-policy.ts` |
 | The dispatch-target port: `runs`, `prepare`, `startRun` | host (port) | `src/host/dispatch-target.ts` |
-| Remote launch (`agents.create`) and remote preparation (a Paseo terminal) | host (driven adapter) | `src/host/paseo-remote.ts` |
-| `host dispatch prepare ALIAS --json`: sync, clean checkout, fetch, at `origin/BRANCH` | host (worker side) | `src/host/dispatcher.ts` (its `prepared`, extracted) + `src/cli/commands/host.ts` |
+| Remote launch (`workspaces.create`, then the workspace's `agents.create`) and remote preparation (a Paseo terminal) | host (driven adapter) | `src/host/paseo-remote.ts` |
+| `host dispatch prepare ALIAS --json [--hold]`: sync, clean checkout, fetch, at `origin/BRANCH`; held after its document until killed | host (worker side) | `src/host/dispatcher.ts` (its `prepared`, extracted) + `src/cli/commands/host.ts` |
 | The tick across targets | host (use case) | `src/host/dispatcher.ts` |
 | Adoption over the foreman's repositories (activator's `dispatch adoption`, unchanged word) | host + application | `src/host/dispatch.ts`, `src/application/apply-dispatch.ts` |
 | A host that runs only the foreman | docs | instance-configuration, MACHINE_ONBOARDING |
@@ -109,12 +119,19 @@ Rough cut for /fff:plan-breakdown. Each step is one commit and ships its spec de
 2. **Remote launch.** `startRun` on the dispatch-target port, through `agents.create` with
    today's labels, branch-off worktree, provider/model and mode. First, prove that
    `agents.create`'s labels and worktree match the CLI's launch. Specs: execution-backend
-   §Reading a remote target (becomes remote target).
+   §Reading a remote target (becomes remote target). Amended 2026-12-10: the proof failed for
+   `agents.create` with `worktree` (0.20.3 renames its branch); the launch is `paseo run`'s own
+   two requests, `workspaces.create` then the workspace's `agents.create`, proved field for field.
 3. **The worker-side prepare operation.** `host dispatch prepare ALIAS --json`, extracted from
    the dispatcher's `prepared`. Specs: host-protocol, dispatch.
 4. **Remote preparation.** `prepare` on the port through a Paseo terminal. First, the spike:
    terminal create, capture and detecting its end. If it fails, stop and re-plan. Specs:
-   execution-backend. Depends on 3.
+   execution-backend. Depends on 3. Amended 2026-12-11: the spike's capture failed (0.20.3
+   discards an ended command's terminal and screen); the re-plan adds `--hold` to task 3's
+   command, which holds after its document until killed (5 minutes at most), and `prepare` takes
+   the configuration's repository record, reads the document from a wide capture, and always
+   kills the terminal. Confirmed against a local 0.20.3 daemon; a worker stays
+   `@unverified-intent`.
 5. **Choosing a target.** Pure rules: candidates, most free slots, ties, fallback order,
    duplicates across targets, the unreadable skip, the summary per target. Specs: dispatch
    §Capacity.

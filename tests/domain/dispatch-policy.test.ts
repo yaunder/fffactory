@@ -31,10 +31,18 @@ import {
   standaloneIssue,
   summaryWork,
   toolText,
+  type TargetRunsRead,
+  takeSlot,
+  targetChoice,
+  targetsDispatchSummary,
+  tickTargets,
   workEpicInvocation,
   workIssueInvocation,
 } from "../../src/domain/dispatch-policy";
-import type { Run } from "../../src/domain/run";
+import type { HostKey } from "../../src/domain/instance";
+import type { LaunchedWork, Run } from "../../src/domain/run";
+
+const key = (text: string) => text as HostKey;
 
 describe("capacity by lane (dispatch §Capacity)", () => {
   test("a lane holds as many dispatched runs as its configured slots", () => {
@@ -99,6 +107,238 @@ describe("capacity by lane (dispatch §Capacity)", () => {
     const lanes = { epic: 1, issue: 1 };
     expect(capacityReached("epic", busyDispatched(launched, "epic"), lanes)).toBe(true);
     expect(capacityReached("issue", busyDispatched(launched, "issue"), lanes)).toBe(false);
+  });
+});
+
+describe("choosing a target (dispatch §Choosing a target)", () => {
+  const epic: LaunchedWork = { kind: "epic", repository: "product", workItem: 101 };
+  const issue: LaunchedWork = { kind: "issue", repository: "product", workItem: 7 };
+  const busy = (lane: "epic" | "issue", count: number): Run[] =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `${lane}-${index}`,
+      state: "working" as const,
+      dispatched: true,
+      lane,
+    }));
+  const listed = (
+    name: string,
+    lanes: { epic: number; issue: number },
+    runs: Run[] = [],
+    /** The keys it places; `null` leaves them out, as a target placing nothing does. */
+    repositories: string[] | null = ["product"],
+  ): TargetRunsRead => ({
+    target: { key: key(name), lanes, ...(repositories === null ? {} : { repositories }) },
+    runs: { kind: "listed", runs },
+  });
+  const unknown = (name: string, repositories: string[] = ["product"]): TargetRunsRead => ({
+    target: { key: key(name), lanes: { epic: 4, issue: 4 }, repositories },
+    runs: { kind: "unknown", reason: "the target's Paseo daemon could not be reached" },
+  });
+  const choose = (reads: TargetRunsRead[], work: LaunchedWork = epic) =>
+    targetChoice(tickTargets(reads), work);
+
+  test("a candidate places the repository, was read, and has a free slot in the work's lane", () => {
+    expect(
+      choose([
+        listed("a", { epic: 1, issue: 1 }),
+        listed("b", { epic: 1, issue: 1 }, [], ["other"]),
+        listed("c", { epic: 1, issue: 1 }, [], null),
+        listed("d", { epic: 1, issue: 1 }, busy("epic", 1)),
+        unknown("e", ["other"]),
+        listed("f", { epic: 1, issue: 1 }, busy("issue", 1)),
+      ]),
+    ).toEqual({ kind: "candidates", targets: [key("a"), key("f")] });
+  });
+
+  test("each target's lanes are counted from its own runs by the busy rule", () => {
+    const finished: Run[] = [
+      { id: "x", state: "finished", dispatched: true, lane: "epic" },
+      { id: "y", state: "working", dispatched: false, lane: "epic" },
+      { id: "z", state: "needs_input", dispatched: true },
+    ];
+    expect(
+      choose([
+        listed("a", { epic: 1, issue: 1 }, busy("epic", 1)),
+        listed("b", { epic: 1, issue: 1 }, finished),
+      ]),
+    ).toEqual({ kind: "candidates", targets: [key("b")] });
+  });
+
+  test("candidates are ordered by most free slots in the lane, ties in hosts[] order", () => {
+    expect(
+      choose([
+        listed("a", { epic: 2, issue: 0 }, busy("epic", 1)),
+        listed("b", { epic: 3, issue: 0 }),
+        listed("c", { epic: 4, issue: 0 }, busy("epic", 3)),
+        listed("d", { epic: 3, issue: 9 }, busy("epic", 0)),
+      ]),
+    ).toEqual({ kind: "candidates", targets: [key("b"), key("d"), key("a"), key("c")] });
+    expect(
+      choose([listed("a", { epic: 9, issue: 1 }), listed("b", { epic: 0, issue: 2 })], issue),
+    ).toEqual({ kind: "candidates", targets: [key("b"), key("a")] });
+  });
+
+  test("each launch in the tick takes its slot before the next choice", () => {
+    const start = tickTargets([
+      listed("a", { epic: 2, issue: 1 }),
+      listed("b", { epic: 1, issue: 1 }),
+    ]);
+    const once = takeSlot(start, key("a"), "epic");
+    expect(targetChoice(once, epic)).toEqual({ kind: "candidates", targets: [key("a"), key("b")] });
+    const twice = takeSlot(once, key("a"), "epic");
+    expect(targetChoice(twice, epic)).toEqual({ kind: "candidates", targets: [key("b")] });
+    const full = takeSlot(twice, key("b"), "epic");
+    expect(targetChoice(full, epic)).toEqual({ kind: "skipped", reason: "host cap reached" });
+    expect(targetChoice(full, issue)).toEqual({
+      kind: "candidates",
+      targets: [key("a"), key("b")],
+    });
+    expect(targetChoice(start, epic)).toEqual({
+      kind: "candidates",
+      targets: [key("a"), key("b")],
+    });
+  });
+
+  test("a slot is taken only on a listed target", () => {
+    const targets = tickTargets([listed("a", { epic: 1, issue: 1 }), unknown("b")]);
+    expect(() => takeSlot(targets, key("b"), "epic")).toThrow();
+    expect(() => takeSlot(targets, key("c"), "epic")).toThrow();
+  });
+
+  test("a run launched for the work on any listed target holds it, finished or not", () => {
+    const held: Run[] = [{ id: "old", state: "finished", dispatched: true, work: epic }];
+    expect(
+      choose([listed("a", { epic: 1, issue: 1 }), listed("b", { epic: 1, issue: 1 }, held, [])]),
+    ).toEqual({ kind: "skipped", reason: "existing dispatched agent" });
+    const elsewhere: Run[] = [
+      { id: "o1", state: "working", dispatched: true, work: { ...epic, workItem: 102 } },
+      { id: "o2", state: "working", dispatched: true, work: { ...epic, repository: "other" } },
+      { id: "o3", state: "working", dispatched: true, work: { ...epic, kind: "issue" } },
+      { id: "o4", state: "working", dispatched: false, work: epic },
+    ];
+    expect(
+      choose([
+        listed("a", { epic: 1, issue: 1 }),
+        listed("b", { epic: 1, issue: 1 }, elsewhere, []),
+      ]),
+    ).toEqual({ kind: "candidates", targets: [key("a")] });
+  });
+
+  test("an unknown target placing the repository skips its work, never a slot or no duplicate", () => {
+    expect(choose([listed("a", { epic: 4, issue: 4 }), unknown("b"), unknown("c")])).toEqual({
+      kind: "skipped",
+      reason: "a target placing the repository could not be read: b",
+    });
+    expect(choose([unknown("b")], issue)).toEqual({
+      kind: "skipped",
+      reason: "a target placing the repository could not be read: b",
+    });
+    expect(SKIPS.targetUnknown(key("b"))).toBe(
+      "a target placing the repository could not be read: b",
+    );
+  });
+
+  test("every candidate that failed to prepare is named with its reason, in the order tried", () => {
+    expect(
+      SKIPS.unprepared([
+        { key: key("a"), kind: "refused", reason: "/workspace/repos/product: checkout is dirty" },
+        { key: key("b"), kind: "unknown", reason: "Paseo could not be reached" },
+      ]),
+    ).toBe(
+      "no target prepared the checkout: a refused: /workspace/repos/product: checkout is dirty; " +
+        "b unknown: Paseo could not be reached",
+    );
+    expect(SKIPS.unprepared([{ key: key("a"), kind: "refused", reason: "AHEAD" }])).toBe(
+      "no target prepared the checkout: a refused: AHEAD",
+    );
+  });
+
+  test("a run its target could not start names the kind, the target and the target's reason", () => {
+    expect(SKIPS.notStarted("epic", key("b"), "starting a Paseo run timed out")).toBe(
+      "the epic's run could not be started on b: starting a Paseo run timed out",
+    );
+    expect(SKIPS.notStarted("issue", key("a"), "Paseo could not be reached")).toBe(
+      "the issue's run could not be started on a: Paseo could not be reached",
+    );
+  });
+
+  test("an unknown target not placing the repository leaves other work to proceed", () => {
+    expect(choose([unknown("a", ["other"]), listed("b", { epic: 1, issue: 1 })])).toEqual({
+      kind: "candidates",
+      targets: [key("b")],
+    });
+  });
+
+  test("a 0-slot lane is never a candidate for its kind of work", () => {
+    const reads = [listed("a", { epic: 0, issue: 1 }), listed("b", { epic: 0, issue: 0 })];
+    expect(choose(reads, epic)).toEqual({ kind: "skipped", reason: "host cap reached" });
+    expect(choose(reads, issue)).toEqual({ kind: "candidates", targets: [key("a")] });
+  });
+
+  test("no listed target with a free slot skips with its lane's full words", () => {
+    const reads = [listed("a", { epic: 1, issue: 1 }, [...busy("epic", 1), ...busy("issue", 1)])];
+    expect(choose(reads, epic)).toEqual({ kind: "skipped", reason: SKIPS.laneFull.epic });
+    expect(choose(reads, issue)).toEqual({ kind: "skipped", reason: SKIPS.laneFull.issue });
+    expect([SKIPS.laneFull.epic, SKIPS.laneFull.issue]).toEqual([
+      "host cap reached",
+      "issue lane full",
+    ]);
+  });
+
+  test("an unknown placing target is said before a full lane, a full lane before a duplicate", () => {
+    const held: Run[] = [
+      { id: "old", state: "working", dispatched: true, lane: "epic", work: epic },
+    ];
+    expect(choose([listed("a", { epic: 1, issue: 1 }, held), unknown("b")])).toEqual({
+      kind: "skipped",
+      reason: "a target placing the repository could not be read: b",
+    });
+    expect(choose([listed("a", { epic: 1, issue: 1 }, held)])).toEqual({
+      kind: "skipped",
+      reason: "host cap reached",
+    });
+  });
+
+  test("a repository placed nowhere is not a skip: its work is not dispatched", () => {
+    expect(choose([listed("a", { epic: 1, issue: 1 }, [], ["other"]), unknown("b", [])])).toEqual({
+      kind: "unplaced",
+    });
+    expect(choose([])).toEqual({ kind: "unplaced" });
+  });
+
+  test("the summary: cap, running and running_after per target per lane, unknown targets apart", () => {
+    const start = tickTargets([
+      listed("a", { epic: 2, issue: 1 }, busy("issue", 1)),
+      unknown("b"),
+      listed("c", { epic: 0, issue: 3 }, busy("epic", 1)),
+    ]);
+    const after = takeSlot(takeSlot(start, key("a"), "epic"), key("c"), "issue");
+    const summary = targetsDispatchSummary("foreman-host", after, {
+      considered: [{ repository: "product", epic: 101 }],
+      skipped: [{ repository: "product", issue: 8, reason: "issue lane full" }],
+      started: [{ repository: "product", epic: 101, agent_id: "agent-1", target: key("a") }],
+    });
+    expect(JSON.parse(dispatchSummaryJson(summary))).toEqual({
+      host: "foreman-host",
+      cap: { a: { epic: 2, issue: 1 }, c: { epic: 0, issue: 3 } },
+      running: { a: { epic: 0, issue: 1 }, c: { epic: 1, issue: 0 } },
+      unknown: [{ key: "b", reason: "the target's Paseo daemon could not be reached" }],
+      considered: [{ repository: "product", epic: 101 }],
+      skipped: [{ repository: "product", issue: 8, reason: "issue lane full" }],
+      started: [{ repository: "product", epic: 101, agent_id: "agent-1", target: "a" }],
+      running_after: { a: { epic: 1, issue: 1 }, c: { epic: 1, issue: 1 } },
+    });
+    expect(Object.keys(summary)).toEqual([
+      "host",
+      "cap",
+      "running",
+      "unknown",
+      "considered",
+      "skipped",
+      "started",
+      "running_after",
+    ]);
+    expect(Object.keys(JSON.parse(dispatchSummaryJson(summary)).cap)).toEqual(["a", "c"]);
   });
 });
 
@@ -404,12 +644,13 @@ describe("how the dispatcher reads its tools' text", () => {
 });
 
 describe("the printed summaries, as JSON indented by two", () => {
-  test("the tick's summary, its slots per lane", () => {
+  test("the tick's summary, its slots per target per lane, its unknown targets apart", () => {
     expect(
       dispatchSummaryJson({
         host: "test-host",
-        cap: { epic: 1, issue: 1 },
-        running: { epic: 0, issue: 1 },
+        cap: { host: { epic: 1, issue: 1 } },
+        running: { host: { epic: 0, issue: 1 } },
+        unknown: [{ key: key("other"), reason: "Paseo could not be reached" }],
         considered: [{ repository: "product", epic: 101 }],
         skipped: [
           {
@@ -419,27 +660,70 @@ describe("the printed summaries, as JSON indented by two", () => {
           },
         ],
         started: [],
-        running_after: { epic: 0, issue: 1 },
+        running_after: { host: { epic: 0, issue: 1 } },
       }),
     ).toBe(
-      '{\n  "host": "test-host",\n  "cap": {\n    "epic": 1,\n    "issue": 1\n  },\n  "running": {\n    "epic": 0,\n    "issue": 1\n  },\n  "considered": [\n    {\n      "repository": "product",\n      "epic": 101\n    }\n  ],\n  "skipped": [\n    {\n      "repository": "product",\n      "epic": 101,\n      "reason": "checkout is not at origin/main: café 😀"\n    }\n  ],\n  "started": [],\n  "running_after": {\n    "epic": 0,\n    "issue": 1\n  }\n}',
+      [
+        "{",
+        '  "host": "test-host",',
+        '  "cap": {',
+        '    "host": {',
+        '      "epic": 1,',
+        '      "issue": 1',
+        "    }",
+        "  },",
+        '  "running": {',
+        '    "host": {',
+        '      "epic": 0,',
+        '      "issue": 1',
+        "    }",
+        "  },",
+        '  "unknown": [',
+        "    {",
+        '      "key": "other",',
+        '      "reason": "Paseo could not be reached"',
+        "    }",
+        "  ],",
+        '  "considered": [',
+        "    {",
+        '      "repository": "product",',
+        '      "epic": 101',
+        "    }",
+        "  ],",
+        '  "skipped": [',
+        "    {",
+        '      "repository": "product",',
+        '      "epic": 101,',
+        '      "reason": "checkout is not at origin/main: café 😀"',
+        "    }",
+        "  ],",
+        '  "started": [],',
+        '  "running_after": {',
+        '    "host": {',
+        '      "epic": 0,',
+        '      "issue": 1',
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"),
     );
   });
 
-  test("an issue's entries carry `issue: N` where an epic's carry `epic: N`", () => {
+  test("an issue's entries carry `issue: N` where an epic's carry `epic: N`, a start its target", () => {
     const json = dispatchSummaryJson({
       host: "test-host",
-      cap: { epic: 1, issue: 1 },
-      running: { epic: 0, issue: 0 },
+      cap: { host: { epic: 1, issue: 1 } },
+      running: { host: { epic: 0, issue: 0 } },
+      unknown: [],
       considered: [{ repository: "product", issue: 7 }],
       skipped: [{ repository: "product", issue: 8, reason: "issue lane full" }],
-      started: [{ repository: "product", issue: 7, agent_id: "agent-1" }],
-      running_after: { epic: 0, issue: 1 },
+      started: [{ repository: "product", issue: 7, target: key("host"), agent_id: "agent-1" }],
+      running_after: { host: { epic: 0, issue: 1 } },
     });
     expect(JSON.parse(json)).toMatchObject({
       considered: [{ repository: "product", issue: 7 }],
       skipped: [{ repository: "product", issue: 8, reason: "issue lane full" }],
-      started: [{ repository: "product", issue: 7, agent_id: "agent-1" }],
+      started: [{ repository: "product", issue: 7, target: "host", agent_id: "agent-1" }],
     });
     expect(json).not.toContain('"epic": 7');
   });

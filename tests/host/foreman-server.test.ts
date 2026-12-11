@@ -29,7 +29,8 @@ import type { FactoryId, HostKey, SecretReference } from "../../src/domain/insta
 import type { Release } from "../../src/domain/instance";
 import type { WorkerRuns } from "../../src/domain/run";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
-import { type ForemanReads, systemClock } from "../../src/host/foreman-read";
+import { systemClock } from "../../src/host/clock";
+import type { ForemanReads } from "../../src/host/foreman-read";
 import {
   FOREMAN_TOOLS,
   type ForemanSeams,
@@ -45,6 +46,7 @@ import {
 } from "../../src/host/peer-identity";
 import { INSTANCE_ROLE_AWS_ENV } from "../../src/host/secret-value";
 import type { ProcessOptions, ProcessOutcome } from "../../src/infrastructure/local-tool-probe";
+import { readTarget } from "../support/fake-dispatch-target";
 
 const RELEASE = "0.0.12" as Release;
 const FACTORY = "fff-aaaa1111" as FactoryId;
@@ -355,6 +357,7 @@ const CONFIGURATION: ForemanConfiguration = {
   factory_id: FACTORY,
   host_key: BUILDER,
   dispatch: { enabled: false },
+  repositories: [],
   targets: [configuredTarget(BUILDER)],
 };
 
@@ -377,7 +380,7 @@ describe("host foreman serve (foreman §The MCP surface)", () => {
 
   async function seams(overrides: Partial<ForemanSeams> = {}): Promise<ForemanSeams> {
     const listed: WorkerRuns = { kind: "listed", runs: [] };
-    const target: DispatchTarget = { runs: async () => listed };
+    const target: DispatchTarget = readTarget(async () => listed);
     return {
       port: await freePort(),
       address: { ipv4: async () => ({ ok: true, address: "127.0.0.1" }) },

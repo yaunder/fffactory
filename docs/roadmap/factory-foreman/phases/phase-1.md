@@ -1,7 +1,7 @@
 # Phase 1: Direction on record
 
 **Kind:** design-slice
-**Status:** not-started
+**Status:** complete, merged in #184 (`epic/176`).
 **Roadmap:** docs/roadmap/factory-foreman/roadmap.md
 
 **Scope:** Decision record `docs/decisions/0003-factory-foreman.md` (foreman as the permanent, placed, sole dispatch authority; MCP as its interface; per-worker dispatcher removed; single release). Skeleton `docs/specs/foreman.md` stating the role and what later phases fill. CONTEXT.md terms: foreman, dispatch target. `docs/designs/portable-execution.md` §Identity: single-dispatch-owner chosen. AGENTS.md: note the direction where it describes dispatch.
