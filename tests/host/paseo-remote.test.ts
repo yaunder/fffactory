@@ -11,18 +11,33 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createPaseoClient } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import {
+  type Preparation,
+  parsePreparation,
+  preparationJson,
+  type TargetPreparation,
+} from "../../src/domain/dispatch-preparation";
 import type { ForemanTarget } from "../../src/domain/host-projection";
-import type { HostKey, Release, SecretReference } from "../../src/domain/instance";
+import type { HostKey, Release, Repository, SecretReference } from "../../src/domain/instance";
 import type { RunRequest, RunStart, WorkerRuns } from "../../src/domain/run";
 import { SecretMaterial } from "../../src/domain/secrets";
+import type { Clock } from "../../src/host/clock";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
 import { paseoBackend } from "../../src/host/paseo-backend";
-import { paseoDaemonUrl, paseoRemote } from "../../src/host/paseo-remote";
+import {
+  PREPARATION_BUDGET_MS,
+  PREPARATION_COLUMNS,
+  PREPARATION_POLL_MS,
+  paseoDaemonUrl,
+  paseoRemote,
+} from "../../src/host/paseo-remote";
 import type { SecretValue } from "../../src/host/secret-value";
 import type { ProcessRunner } from "../../src/infrastructure/local-tool-probe";
 import {
   agentSnapshot,
+  CHECKOUT_WORKSPACE,
   type FakeDaemon,
   type FakeDaemonOptions,
   fakePaseoDaemon,
@@ -31,6 +46,7 @@ import {
   REFUSAL,
   WORKTREE_DIRECTORY,
 } from "../support/fake-paseo-daemon";
+import { eventually } from "../support/processes";
 import { system } from "./worker-scenarios";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -81,6 +97,8 @@ function remote(
     readonly secret?: ReturnType<typeof secrets>;
     readonly budgetMs?: number;
     readonly target?: ForemanTarget;
+    readonly clock?: Clock;
+    readonly sleep?: (ms: number) => Promise<void>;
   } = {},
 ): DispatchTarget {
   const url = typeof at === "string" ? at : at.url;
@@ -88,6 +106,8 @@ function remote(
     budgetMs: options.budgetMs ?? BUDGET_MS,
     secret: (options.secret ?? secrets()).read,
     daemonUrl: () => url,
+    ...(options.clock === undefined ? {} : { clock: options.clock }),
+    ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
   });
 }
 
@@ -937,6 +957,406 @@ describe("a launch that fails says why in fffactory's words alone", () => {
       for (const spy of logged) expect(spy).not.toHaveBeenCalled();
     } finally {
       for (const spy of logged) spy.mockRestore();
+    }
+  });
+});
+
+const REPOSITORY: Repository = {
+  key: "product",
+  remote: "https://github.com/yaunder/product",
+  path: "product",
+  branch: "main",
+};
+/** Where a worker places it: under the repository root, by its path. */
+const CHECKOUT = "/workspace/repos/product";
+const PREPARED: Preparation = {
+  kind: "prepared",
+  repository: "product",
+  checkout: CHECKOUT,
+  base: "origin/main",
+};
+const REFUSED: Preparation = {
+  kind: "refused",
+  repository: "product",
+  reason: "DIVERGED product local main diverged from origin/main; left untouched",
+};
+/** What a terminal can show beside the document: standard error, a colour's remains, a secret. */
+const NOISE = ["warning: hunter2-noise on standard error", "[1mbold hunter2-noise[0m"];
+
+/** A clock whose deadlines expire only when a test says, recording each one asked for. */
+function fakeClock() {
+  const deadlines: { ms: number; expire: () => void; cancelled: boolean }[] = [];
+  const clock: Clock = (ms) => {
+    let expire: () => void = () => undefined;
+    const expired = new Promise<void>((resolve) => {
+      expire = resolve;
+    });
+    const deadline = { ms, expire, cancelled: false };
+    deadlines.push(deadline);
+    return {
+      expired,
+      cancel: () => {
+        deadline.cancelled = true;
+      },
+    };
+  };
+  return { clock, deadlines };
+}
+
+/** A poll's wait that returns at once, recording each one asked, and acting at the n-th. */
+function polls(at?: { readonly poll: number; readonly act: () => void }) {
+  const waits: number[] = [];
+  const sleep = async (ms: number) => {
+    waits.push(ms);
+    if (waits.length === at?.poll) at.act();
+    await Bun.sleep(1);
+  };
+  return { waits, sleep };
+}
+
+/** A daemon placing the checkout, whose terminal's command does what `command` says. */
+function placing(options: Partial<FakeDaemonOptions> = {}): FakeDaemon {
+  return daemon({ projects: [CHECKOUT], ...options });
+}
+
+/** Prepares the repository on `at`, polling at once, on a clock no test expires unless it says. */
+function prepare(
+  at: FakeDaemon | string,
+  options: Parameters<typeof remote>[1] & { readonly repository?: Repository } = {},
+): Promise<TargetPreparation> {
+  return remote(at, { clock: fakeClock().clock, sleep: polls().sleep, ...options }).prepare(
+    options.repository ?? REPOSITORY,
+  );
+}
+
+/** The daemon's preparation requests, each without the client's request ID. */
+const asked = (at: FakeDaemon) =>
+  at.preparations.map(({ requestId: _, ...request }) => request as Record<string, unknown>);
+
+describe("preparing a checkout on a remote target (§Preparing)", () => {
+  test("runs only the release's fixed executable with fixed arguments, in the checkout's workspace, wide enough for its document", async () => {
+    const at = placing({ command: { printed: [[], [preparationJson(PREPARED)]] } });
+    expect(await prepare(at)).toEqual(PREPARED);
+    expect(asked(at)).toEqual([
+      { type: "project.list.request" },
+      { type: "open_project_request", cwd: CHECKOUT },
+      {
+        type: "create_terminal_request",
+        cwd: CHECKOUT,
+        workspaceId: CHECKOUT_WORKSPACE,
+        command: "/opt/fffactory/current/bin/fffactory",
+        args: ["host", "dispatch", "prepare", "product", "--json", "--hold"],
+        size: { rows: 24, cols: PREPARATION_COLUMNS },
+      },
+      { type: "capture_terminal_request", terminalId: "terminal-1", start: 0, stripAnsi: true },
+      { type: "list_terminals_request", workspaceId: CHECKOUT_WORKSPACE },
+      { type: "capture_terminal_request", terminalId: "terminal-1", start: 0, stripAnsi: true },
+      { type: "kill_terminal_request", terminalId: "terminal-1" },
+    ]);
+    expect(at.terminals.map(({ killed }) => killed)).toEqual([true]);
+    expect(await settled(at)).toBe(0);
+  });
+
+  test("a refusal is the target's own, with its reason", async () => {
+    const at = placing({ command: { printed: [[preparationJson(REFUSED)]] } });
+    expect(await prepare(at)).toEqual(REFUSED);
+    expect(at.terminals.map(({ killed }) => killed)).toEqual([true]);
+  });
+
+  test("reads the document from the last line, past whatever the terminal showed before it", async () => {
+    const at = placing({ command: { printed: [NOISE, [...NOISE, preparationJson(PREPARED)]] } });
+    expect(await prepare(at)).toEqual(PREPARED);
+  });
+
+  test("reads a document far wider than a terminal's 80 columns whole, at its width", async () => {
+    const reason = `${"a command's own words ".repeat(300)}end`;
+    expect(preparationJson({ ...REFUSED, reason }).length).toBeGreaterThan(6_000);
+    expect(preparationJson({ ...REFUSED, reason }).length).toBeLessThan(PREPARATION_COLUMNS);
+    const at = placing({ command: { printed: [[preparationJson({ ...REFUSED, reason })]] } });
+    expect(await prepare(at)).toEqual({ ...REFUSED, reason });
+  });
+
+  test("polls the terminal at a fixed interval until its document shows", async () => {
+    const at = placing({ command: { printed: [[], NOISE, NOISE, [preparationJson(PREPARED)]] } });
+    const { waits, sleep } = polls();
+    expect(await prepare(at, { sleep })).toEqual(PREPARED);
+    expect(waits).toEqual([PREPARATION_POLL_MS, PREPARATION_POLL_MS, PREPARATION_POLL_MS]);
+    expect(PREPARATION_POLL_MS).toBe(1_000);
+  });
+
+  test("never accepts a document for another repository", async () => {
+    const other = preparationJson({ ...PREPARED, repository: "other" });
+    const at = placing({ command: { printed: [[other]], exitsBy: 3 } });
+    expect(await prepare(at)).toEqual({
+      kind: "unknown",
+      reason: "no result document: the preparation ended without one",
+    });
+    expect(at.terminals.map(({ killed }) => killed)).toEqual([true]);
+  });
+
+  test.each([
+    ["an alias that could be read as an option", { ...REPOSITORY, key: "--hold" }],
+    ["an alias that is a path", { ...REPOSITORY, key: "../product" }],
+    ["no alias", { ...REPOSITORY, key: "" }],
+    ["a path out of the repository root", { ...REPOSITORY, path: "../etc" }],
+    ["an absolute path", { ...REPOSITORY, path: "/etc" }],
+  ])("asks nothing for %s", async (_, repository) => {
+    const at = placing({ command: { printed: [[preparationJson(PREPARED)]] } });
+    const secret = secrets();
+    expect(await prepare(at, { repository, secret })).toEqual({
+      kind: "unknown",
+      reason: "the repository to prepare is malformed",
+    });
+    expect({ opened: at.connections.opened, secret: secret.asked }).toEqual({
+      opened: 0,
+      secret: [],
+    });
+  });
+
+  test("a checkout the target never registered has no workspace, and is never registered by asking", async () => {
+    const at = daemon({ projects: ["/workspace/repos/other"] });
+    expect(await prepare(at)).toEqual({
+      kind: "unknown",
+      reason: "no workspace: the checkout is not registered with Paseo",
+    });
+    expect(asked(at)).toEqual([{ type: "project.list.request" }]);
+    expect(at.projects).toEqual(["/workspace/repos/other"]);
+    expect(await settled(at)).toBe(0);
+  });
+
+  test("the whole preparation ends within 15 minutes, its terminal killed all the same", async () => {
+    const { clock, deadlines } = fakeClock();
+    const at = placing({ command: { printed: [NOISE] } });
+    const { sleep } = polls({ poll: 3, act: () => deadlines[0]?.expire() });
+    expect(await prepare(at, { clock, sleep })).toEqual({
+      kind: "unknown",
+      reason: "preparing the checkout timed out",
+    });
+    expect(deadlines[0]?.ms).toBe(PREPARATION_BUDGET_MS);
+    expect(PREPARATION_BUDGET_MS).toBe(15 * 60_000);
+    expect(at.terminals.map(({ killed }) => killed)).toEqual([true]);
+    expect(await settled(at)).toBe(0);
+  });
+
+  test("a kill the daemon never answers ends within its own bound, the answer kept", async () => {
+    const { clock, deadlines } = fakeClock();
+    const at = placing({
+      preparation: "kill_hangs",
+      command: { printed: [[preparationJson(PREPARED)]] },
+    });
+    const answer = prepare(at, { clock });
+    const kill = await eventually(2_000, () => (deadlines.length > 1 ? deadlines[1] : undefined));
+    expect(kill?.ms).toBe(10_000);
+    kill?.expire();
+    expect(await answer).toEqual(PREPARED);
+    expect(asked(at).at(-1)).toEqual({ type: "kill_terminal_request", terminalId: "terminal-1" });
+    expect(await settled(at)).toBe(0);
+  });
+});
+
+/** Every way a preparation ends unknown, each with the reason it answers and its terminal's end. */
+const PREPARATION_FAILURES: readonly (readonly [
+  string,
+  () => { readonly answer: Promise<TargetPreparation>; readonly daemon?: FakeDaemon },
+  string,
+])[] = [
+  [
+    "the command ends without its document, its failure's line on the terminal",
+    () => {
+      const failure = "fffactory host dispatch prepare: the repository manifest is not JSON";
+      const at = placing({ command: { printed: [[failure]], exitsBy: 1 } });
+      return { answer: prepare(at), daemon: at };
+    },
+    "no result document: the preparation ended without one",
+  ],
+  [
+    "the command ends before its first capture",
+    () => {
+      const at = placing({ command: { printed: [[preparationJson(PREPARED)]], exitsBy: 0 } });
+      return { answer: prepare(at), daemon: at };
+    },
+    "no result document: the preparation ended without one",
+  ],
+  [
+    "the daemon cannot list its projects",
+    () => {
+      const at = placing({ preparation: "projects_refused" });
+      return { answer: prepare(at), daemon: at };
+    },
+    "Paseo's projects could not be read",
+  ],
+  [
+    "the daemon refuses to open the checkout's workspace",
+    () => {
+      const at = placing({ preparation: "open_refused" });
+      return { answer: prepare(at), daemon: at };
+    },
+    "no workspace: Paseo could not open the checkout's workspace",
+  ],
+  [
+    "the daemon refuses the terminal",
+    () => {
+      const at = placing({ preparation: "terminal_refused" });
+      return { answer: prepare(at), daemon: at };
+    },
+    "Paseo could not start the preparation",
+  ],
+  [
+    "the daemon refuses the terminal's capture",
+    () => {
+      const at = placing({ preparation: "capture_refused" });
+      return { answer: prepare(at), daemon: at };
+    },
+    "Paseo could not read the preparation's terminal",
+  ],
+  [
+    "the daemon never answers a capture",
+    () => {
+      const { clock, deadlines } = fakeClock();
+      const at = placing({ preparation: "capture_hangs" });
+      const answer = prepare(at, { clock });
+      void eventually(2_000, () =>
+        at.preparations.some(({ type }) => type === "capture_terminal_request") ? true : undefined,
+      ).then(() => deadlines[0]?.expire());
+      return { answer, daemon: at };
+    },
+    "preparing the checkout timed out",
+  ],
+  [
+    "the daemon never answers the terminal's creation",
+    () => {
+      const { clock, deadlines } = fakeClock();
+      const at = placing({ preparation: "terminal_hangs" });
+      const answer = prepare(at, { clock });
+      void eventually(2_000, () => (at.terminals.length > 0 ? true : undefined)).then(() =>
+        deadlines[0]?.expire(),
+      );
+      return { answer, daemon: at };
+    },
+    "preparing the checkout timed out",
+  ],
+  [
+    "the connection is refused",
+    () => ({ answer: prepare("ws://127.0.0.1:1/ws") }),
+    "Paseo could not be reached",
+  ],
+  [
+    "the password is refused",
+    () => {
+      const at = placing();
+      return { answer: prepare(at, { secret: secrets(ok("Wrong-pw-1")) }), daemon: at };
+    },
+    "Paseo refused its password",
+  ],
+  [
+    "the password cannot be read",
+    () => ({
+      answer: prepare(placing(), {
+        secret: secrets({ ok: false, reason: "reading its secret failed (AccessDeniedException)" }),
+      }),
+    }),
+    "Paseo password: reading its secret failed (AccessDeniedException)",
+  ],
+  [
+    "the target references no password",
+    () => ({
+      answer: prepare(placing(), { target: { key: TARGET.key, hostname: TARGET.hostname } }),
+    }),
+    "Paseo password: it is not referenced",
+  ],
+];
+
+describe("a preparation whose document cannot be had is unknown, in fffactory's words alone", () => {
+  test.each(PREPARATION_FAILURES)("%s", async (_, failing, reason) => {
+    const { answer, daemon: at } = failing();
+    expect(await answer).toEqual({ kind: "unknown", reason });
+    if (at === undefined) return;
+    expect(await settled(at)).toBe(0);
+    // Every terminal it learned of is killed; one whose creation was never answered has no ID
+    // to kill, and the target's hold ends it.
+    for (const terminal of at.terminals) expect(terminal.killed).toBe(terminal.answered);
+  });
+
+  test("never a password, the daemon's address, its words or the terminal's noise in a result, nor anything logged", async () => {
+    const logged = [
+      spyOn(console, "log"),
+      spyOn(console, "warn"),
+      spyOn(console, "error"),
+      spyOn(console, "info"),
+      spyOn(console, "debug"),
+    ];
+    try {
+      const answers: TargetPreparation[] = [];
+      for (const [, failing] of PREPARATION_FAILURES) answers.push(await failing().answer);
+      answers.push(await prepare(placing({ command: { printed: [NOISE], exitsBy: 2 } })));
+      const text = JSON.stringify(answers);
+      for (const password of [PASSWORD, "Wrong-pw-1"]) expect(text).not.toContain(password);
+      expect(text).not.toMatch(/ws:\/\//);
+      expect(text).not.toContain(REFUSAL);
+      expect(text).not.toContain("hunter2");
+      expect(text).not.toContain("manifest");
+      for (const spy of logged) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of logged) spy.mockRestore();
+    }
+  });
+});
+
+describe("the fake daemon's terminals, as 0.20.3's behave (research §A command in a terminal)", () => {
+  test("wrap a document at 80 columns when created without a size, so it reads as no document", async () => {
+    const at = placing({ command: { printed: [[preparationJson(PREPARED)]] } });
+    const client = createPaseoClient({
+      url: at.url,
+      password: PASSWORD,
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+      reconnect: { enabled: false },
+    });
+    await client.connect();
+    try {
+      const terminal = await client.terminals.create({
+        workspaceId: CHECKOUT_WORKSPACE,
+        cwd: CHECKOUT,
+        command: "/opt/fffactory/current/bin/fffactory",
+      });
+      const { lines } = await terminal.capture({ start: 0 });
+      expect(lines.slice(0, 2)).toEqual([
+        preparationJson(PREPARED).slice(0, 80),
+        preparationJson(PREPARED).slice(80),
+      ]);
+      expect(lines).toHaveLength(24);
+      expect(parsePreparation(lines.join("\n")).ok).toBe(false);
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("discard an ended command's terminal and its buffer: gone from the list, its capture empty", async () => {
+    const at = placing({ command: { printed: [[preparationJson(PREPARED)]], exitsBy: 1 } });
+    const client = createPaseoClient({
+      url: at.url,
+      password: PASSWORD,
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+      reconnect: { enabled: false },
+    });
+    await client.connect();
+    try {
+      const terminal = await client.terminals.create({
+        workspaceId: CHECKOUT_WORKSPACE,
+        cwd: CHECKOUT,
+        command: "/opt/fffactory/current/bin/fffactory",
+        size: { rows: 24, cols: PREPARATION_COLUMNS },
+      });
+      expect(
+        (await client.terminals.list({ workspaceId: CHECKOUT_WORKSPACE })).entries,
+      ).toHaveLength(1);
+      expect((await terminal.capture({ start: 0 })).lines[0]).toBe(preparationJson(PREPARED));
+      expect(await terminal.capture({ start: 0 })).toMatchObject({ lines: [], totalLines: 0 });
+      expect((await client.terminals.list({ workspaceId: CHECKOUT_WORKSPACE })).entries).toEqual(
+        [],
+      );
+      await terminal.kill();
+    } finally {
+      await client.close();
     }
   });
 });

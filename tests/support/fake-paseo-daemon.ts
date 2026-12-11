@@ -3,11 +3,19 @@
  * tailnet (`docs/specs/execution-backend.md` §A remote target): its WebSocket at `/ws`,
  * the password check (a bearer subprotocol checked at the upgrade, closing 4401 `Incorrect
  * password` as 0.20.3 does, or the hello's password, refused with `hello.rejected`), the
- * `server_info` status that admits a client, with 0.20.3's creation lifecycle, `fetch_agents_request`,
- * answered with the agents it holds, `pageSize` at a time, as 0.20.3's agent directory pages them,
- * and a launch: `workspace.create.request`, answered with a worktree workspace, and
- * `agent.create.request`, answered with a running agent it then holds, newest first. Never a real
- * daemon: it binds 127.0.0.1 on a free port, and a test points the adapter at it.
+ * `server_info` status that admits a client, with 0.20.3's creation lifecycle and workspace
+ * terminals, `fetch_agents_request`, answered with the agents it holds, `pageSize` at a time, as
+ * 0.20.3's agent directory pages them, and a launch: `workspace.create.request`, answered with a
+ * worktree workspace, and `agent.create.request`, answered with a running agent it then holds,
+ * newest first. And a preparation, as 0.20.3 behaves in `docs/research/paseo-0.20.x.md` §A
+ * command in a terminal: the registered projects (`project.list.request`), a checkout's own
+ * workspace opened (`open_project_request`, registering an unregistered directory as 0.20.3
+ * does), and one terminal running a scripted command: created in a workspace with its size,
+ * listed while its command runs, captured as screen rows (each logical line wrapped at its
+ * columns, nothing marking a wrap, blank rows padding the screen), and, once its command has
+ * exited, gone from the list with its buffer, its capture empty rather than refused; killed, gone
+ * too, and a kill of a terminal already gone still answered success. Never a real daemon: it
+ * binds 127.0.0.1 on a free port, and a test points the adapter at it.
  */
 import type { Server, ServerWebSocket } from "bun";
 
@@ -41,12 +49,61 @@ export type LaunchBehavior =
   /** Creates both, the agent with an ID that could be read as an option. */
   | "invalid_agent_id";
 
+/** How the daemon answers a preparation's requests, beside the terminal's command. */
+export type PreparationBehavior =
+  /** As 0.20.3 answers. */
+  | "answers"
+  /** Refuses the project list with an RPC error. */
+  | "projects_refused"
+  /** Refuses to open the checkout's workspace with `REFUSAL`. */
+  | "open_refused"
+  /** Refuses the terminal with `REFUSAL`, as for a command that does not exist. */
+  | "terminal_refused"
+  /** Never answers the terminal's creation, though it runs its command. */
+  | "terminal_hangs"
+  /** Refuses every capture with an RPC error. */
+  | "capture_refused"
+  /** Never answers a capture. */
+  | "capture_hangs"
+  /** Never answers a kill. */
+  | "kill_hangs";
+
+/**
+ * What a terminal's command does, counted in the captures asked of it: the logical lines it has
+ * printed by each capture (`printed[n]` by the n-th, the last from then on), and the capture by
+ * which it has exited (never: it holds until it is killed).
+ */
+export interface TerminalCommand {
+  readonly printed: readonly (readonly string[])[];
+  readonly exitsBy?: number;
+}
+
 export interface FakeDaemonOptions {
   readonly password: string;
   readonly agents?: readonly Record<string, unknown>[];
   readonly behavior?: DaemonBehavior;
   readonly launch?: LaunchBehavior;
   readonly pageSize?: number;
+  /** The project roots registered with the daemon, as a worker's registration leaves them. */
+  readonly projects?: readonly string[];
+  readonly preparation?: PreparationBehavior;
+  /** What a created terminal's command does; by default it prints nothing and holds. */
+  readonly command?: TerminalCommand;
+}
+
+/** A terminal the daemon holds while its command runs. */
+export interface FakeTerminal {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly cwd: string;
+  readonly rows: number;
+  readonly cols: number;
+  /** Captures asked of it so far: the command's clock. */
+  captures: number;
+  /** Whether its creation was answered, so the client learned its ID. */
+  answered: boolean;
+  /** Whether it was killed. */
+  killed: boolean;
 }
 
 export interface FakeDaemon {
@@ -57,6 +114,12 @@ export interface FakeDaemon {
   readonly requests: Record<string, unknown>[];
   /** Every workspace and agent creation request received, as sent, in order. */
   readonly creations: Record<string, unknown>[];
+  /** Every project, workspace and terminal request a preparation makes, as sent, in order. */
+  readonly preparations: Record<string, unknown>[];
+  /** Every terminal created, running or not. */
+  readonly terminals: FakeTerminal[];
+  /** The project roots registered, an unregistered one opened among them. */
+  readonly projects: string[];
   /** How many connections were opened, and how many are still open. */
   readonly connections: { opened: number; open: number };
   stop(): Promise<void>;
@@ -71,6 +134,10 @@ export const LAUNCHED_WORKSPACE = "workspace-1";
 export const WORKTREE_DIRECTORY = "/home/factory/.paseo/worktrees/product/dispatch-epic-101";
 /** What the daemon says when it refuses a creation: its address and a password, never repeated. */
 export const REFUSAL = "ws://127.0.0.1:6767/ws refused Paseo-pw-7f3e9a";
+/** The workspace a checkout opens as, the same at every open. */
+export const CHECKOUT_WORKSPACE = "workspace-checkout";
+/** A terminal's size when its creation names none, as 0.20.3's. */
+export const DEFAULT_TERMINAL = { rows: 24, cols: 80 } as const;
 
 interface Socket {
   readonly bearer: string | null;
@@ -126,7 +193,12 @@ function serverInfo(): string {
       serverId: "srv_fake",
       hostname: "fake",
       version: "0.20.3",
-      features: { backgroundWorkspaces: true, backgroundAgents: true, creationLifecycle: true },
+      features: {
+        backgroundWorkspaces: true,
+        backgroundAgents: true,
+        creationLifecycle: true,
+        workspaceTerminals: true,
+      },
     },
   });
 }
@@ -170,6 +242,38 @@ function worktreeWorkspace(source: Record<string, unknown>): Record<string, unkn
   };
 }
 
+/** A project as 0.20.3 lists it. */
+const projectOf = (root: string, index: number) => ({
+  projectId: `project-${index + 1}`,
+  projectKey: root,
+  projectDisplayName: root.split("/").at(-1) ?? root,
+  projectRootPath: root,
+  projectKind: "git",
+});
+
+/** The checkout's own workspace, as 0.20.3 opens a registered checkout. */
+const checkoutWorkspace = (root: string) => ({
+  id: CHECKOUT_WORKSPACE,
+  projectId: "project-1",
+  projectDisplayName: root.split("/").at(-1) ?? root,
+  projectRootPath: root,
+  workspaceDirectory: root,
+  projectKind: "git",
+  workspaceKind: "local_checkout",
+  name: "main",
+  branch: "main",
+  status: "done",
+  activityAt: null,
+});
+
+/** A logical line as a terminal's rows: cut at its columns, each row's end trimmed. */
+const wrapped = (line: string, cols: number): string[] => {
+  const rows: string[] = [];
+  for (let at = 0; at < Math.max(line.length, 1); at += cols)
+    rows.push(line.slice(at, at + cols).trimEnd());
+  return rows;
+};
+
 /** Starts a fake daemon on a free loopback port. */
 export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
   const behavior = options.behavior ?? "answers";
@@ -179,6 +283,128 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
   const requests: Record<string, unknown>[] = [];
   const creations: Record<string, unknown>[] = [];
   const connections = { opened: 0, open: 0 };
+  const preparation = options.preparation ?? "answers";
+  const command = options.command ?? { printed: [[]] };
+  const projects = [...(options.projects ?? [])];
+  const preparations: Record<string, unknown>[] = [];
+  const terminals: FakeTerminal[] = [];
+
+  /** Whether the terminal's command still runs: neither killed nor exited by its captures. */
+  const running = (terminal: FakeTerminal) =>
+    !terminal.killed && (command.exitsBy === undefined || terminal.captures < command.exitsBy);
+
+  const respond = (ws: ServerWebSocket<Socket>, type: string, payload: Record<string, unknown>) =>
+    ws.send(session({ type, payload }));
+
+  const rpcError = (ws: ServerWebSocket<Socket>, message: Record<string, unknown>) =>
+    respond(ws, "rpc_error", {
+      requestId: message.requestId,
+      requestType: message.type,
+      error: REFUSAL,
+      code: "internal_error",
+    });
+
+  function openProject(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    const cwd = String(message.cwd);
+    const refused = preparation === "open_refused";
+    // 0.20.3 registers a Git directory it was never told of, then opens it.
+    if (!refused && !projects.includes(cwd)) projects.push(cwd);
+    respond(ws, "open_project_response", {
+      requestId: message.requestId,
+      workspace: refused ? null : checkoutWorkspace(cwd),
+      error: refused ? REFUSAL : null,
+    });
+  }
+
+  function createTerminal(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    if (preparation === "terminal_refused")
+      return respond(ws, "create_terminal_response", {
+        requestId: message.requestId,
+        terminal: null,
+        error: REFUSAL,
+      });
+    const size = (message.size as { rows: number; cols: number } | undefined) ?? DEFAULT_TERMINAL;
+    const terminal: FakeTerminal = {
+      id: `terminal-${terminals.length + 1}`,
+      workspaceId: String(message.workspaceId),
+      cwd: String(message.cwd),
+      rows: size.rows,
+      cols: size.cols,
+      captures: 0,
+      answered: preparation !== "terminal_hangs",
+      killed: false,
+    };
+    terminals.push(terminal);
+    if (!terminal.answered) return;
+    const { id, workspaceId, cwd } = terminal;
+    respond(ws, "create_terminal_response", {
+      requestId: message.requestId,
+      terminal: { id, workspaceId, cwd, name: "Terminal" },
+      error: null,
+    });
+  }
+
+  /** The screen's rows, or nothing once its command has exited and the daemon discarded it. */
+  function screen(terminal: FakeTerminal | undefined): string[] {
+    if (terminal === undefined || !running(terminal)) return [];
+    const printed = command.printed[Math.min(terminal.captures, command.printed.length - 1)];
+    const rows = (printed ?? []).flatMap((line) => wrapped(line, terminal.cols));
+    return [...rows, ...Array<string>(Math.max(terminal.rows - rows.length, 0)).fill("")];
+  }
+
+  function capture(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    if (preparation === "capture_hangs") return;
+    if (preparation === "capture_refused") return rpcError(ws, message);
+    const terminal = terminals.find(({ id }) => id === message.terminalId);
+    const lines = screen(terminal);
+    if (terminal !== undefined) terminal.captures += 1;
+    respond(ws, "capture_terminal_response", {
+      requestId: message.requestId,
+      terminalId: message.terminalId,
+      lines,
+      totalLines: lines.length,
+    });
+  }
+
+  function listProjects(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    if (preparation === "projects_refused") return rpcError(ws, message);
+    respond(ws, "project.list.response", {
+      requestId: message.requestId,
+      projects: projects.map(projectOf),
+    });
+  }
+
+  function listTerminals(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    respond(ws, "list_terminals_response", {
+      requestId: message.requestId,
+      terminals: terminals
+        .filter((terminal) => running(terminal) && terminal.workspaceId === message.workspaceId)
+        .map(({ id, workspaceId, cwd }) => ({ id, workspaceId, cwd, name: "Terminal" })),
+    });
+  }
+
+  /** Kills the terminal; one already gone is answered success all the same, as 0.20.3 does. */
+  function killTerminal(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    if (preparation === "kill_hangs") return;
+    const killed = terminals.find(({ id }) => id === message.terminalId);
+    if (killed !== undefined) killed.killed = true;
+    respond(ws, "kill_terminal_response", {
+      requestId: message.requestId,
+      terminalId: message.terminalId,
+      success: true,
+    });
+  }
+
+  const PREPARING: Readonly<
+    Record<string, (ws: ServerWebSocket<Socket>, message: Record<string, unknown>) => void>
+  > = {
+    "project.list.request": listProjects,
+    open_project_request: openProject,
+    create_terminal_request: createTerminal,
+    list_terminals_request: listTerminals,
+    capture_terminal_request: capture,
+    kill_terminal_request: killTerminal,
+  };
 
   function hello(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
     if (behavior === "silent") return;
@@ -255,9 +481,17 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
   }
 
   function request(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
-    if (message.type === "workspace.create.request") return createWorkspace(ws, message);
-    if (message.type === "agent.create.request") return createAgent(ws, message);
-    if (message.type !== "fetch_agents_request") return;
+    const type = String(message.type);
+    if (Object.hasOwn(PREPARING, type)) {
+      preparations.push(message);
+      return PREPARING[type]?.(ws, message);
+    }
+    if (type === "workspace.create.request") return createWorkspace(ws, message);
+    if (type === "agent.create.request") return createAgent(ws, message);
+    if (type === "fetch_agents_request") listAgents(ws, message);
+  }
+
+  function listAgents(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
     requests.push(message);
     switch (behavior) {
       case "hangs":
@@ -330,6 +564,9 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
     port,
     requests,
     creations,
+    preparations,
+    terminals,
+    projects,
     connections,
     stop: async () => {
       await server.stop(true);

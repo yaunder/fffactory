@@ -29,7 +29,8 @@ import type { FactoryId, HostKey, SecretReference } from "../../src/domain/insta
 import type { Release } from "../../src/domain/instance";
 import type { WorkerRuns } from "../../src/domain/run";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
-import { type ForemanReads, systemClock } from "../../src/host/foreman-read";
+import { systemClock } from "../../src/host/clock";
+import type { ForemanReads } from "../../src/host/foreman-read";
 import {
   FOREMAN_TOOLS,
   type ForemanSeams,

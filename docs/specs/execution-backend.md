@@ -359,13 +359,17 @@ repository root, and Paseo's not searched for it) and
 The foreman reaches each dispatch target, every host factory.json declares
 ([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)),
 over the tailnet: it reads what runs there and what its waiting runs wait on,
-and starts a run there. It does so through a narrow port of its own,
-`DispatchTarget` (`src/host/dispatch-target.ts`), beside `ExecutionBackend` and
-not on it, whose layout, registration and maintenance mean nothing remotely:
-`runs()` answers the target's runs as `WorkerRuns`, or `unknown` with
-fffactory's reason, never an empty list in its place
-([§Reading](#reading)); `startRun(request)` takes the worker backend's own
-`RunRequest` and answers its `RunStart` ([§Launching](#launching)). The port
+prepares a repository's checkout there, and starts a run there. It does so
+through a narrow port of its own, `DispatchTarget`
+(`src/host/dispatch-target.ts`), beside `ExecutionBackend` and not on it, whose
+layout, registration and maintenance mean nothing remotely: `runs()` answers
+the target's runs as `WorkerRuns`, or `unknown` with fffactory's reason, never
+an empty list in its place ([§Reading](#reading)); `startRun(request)` takes
+the worker backend's own `RunRequest` and answers its `RunStart`
+([§Launching](#launching)); `prepare(repository)` takes the foreman
+configuration's repository record and answers a `TargetPreparation`: the
+target's own `prepared` or `refused`, or `unknown` with fffactory's reason
+([§Preparing](#preparing)). The port
 is a host-side seam, as `ExecutionBackend` is: the foreman runs on a host as
 `fffactory host foreman …`, and host code never imports `application/`.
 
@@ -513,6 +517,99 @@ marks the branch a placeholder that Paseo renames after the first prompt. The
 run would not be on the dispatcher's branch. A branch the caller names
 (`branchName`) is never renamed, and the worktree's slug is derived from it.
 
+### Preparing
+
+Each `prepare(repository)` has the target prepare one repository's checkout
+with its own `host dispatch prepare`, from its own manifest
+([host protocol §dispatch prepare](host-protocol.md#dispatch-prepare)), and
+reads back its document. It takes the foreman configuration's repository record
+([foreman §Its configuration](foreman.md#its-configuration)), not the bare
+alias: only the alias reaches the command, and the record's `path` finds the
+checkout, `/workspace/repos/PATH` (`placedCheckout`), whose workspace the
+command runs in. Before anything is read or asked, the alias must be an alias
+and the path a placed one; otherwise it is `unknown`, and neither the password
+nor the daemon is asked anything.
+
+Over one connection made as a read makes it (steps 1 and 2 of
+[§Reading](#reading)), all within `PREPARATION_BUDGET_MS`, 15 minutes, the
+dispatcher's own budget for a preparation, from when it starts, the password's
+read included:
+
+1. the daemon's projects (`projects.list`): the checkout must be one, as the
+   worker's dispatch reconcile registers every placed checkout
+   ([dispatch §Repository registration](dispatch.md#repository-registration)).
+   0.20.3 registers a directory it was never told of when asked to open it, so
+   an unregistered checkout is never opened: it has no workspace;
+2. the checkout's own workspace (`workspaces.open(CHECKOUT)`), found, or made
+   once, with the same ID at every open;
+3. a terminal in that workspace (`terminals.create({workspaceId, cwd:
+   CHECKOUT, command, args, size})`) running only the release's executable,
+   `/opt/fffactory/current/bin/fffactory`, with `host dispatch prepare ALIAS
+   --json --hold` (`preparationCommand`). The daemon runs it directly, as its
+   own user, `factory`, through no shell, every argument unchanged. It is 24
+   rows by `PREPARATION_COLUMNS`, 8192 columns: a terminal cuts its rows at its
+   width and nothing marks a cut, so the document must fit one row. A
+   `prepared` document is an alias, a checkout path and `origin/BRANCH`, each
+   bounded in practice by Linux's 4096-byte `PATH_MAX`; a refusal's reason is a
+   command's own error, which only an unusually long one outgrows. A wider
+   document is never read: it is no result document once the target's hold
+   ends;
+4. every `PREPARATION_POLL_MS`, 1 second, its screen (`capture({start: 0})`,
+   ANSI stripped): once the last non-empty line is the document for the alias
+   asked (`parsePreparation`, its `repository` the alias), that is the answer,
+   `prepared` or `refused`; a document for another repository is never taken.
+   Until then, the workspace's terminals (`terminals.list`): a terminal no
+   longer listed has ended, its screen gone with it, without its document;
+5. the terminal killed (`kill`), whatever the answer and however it was
+   reached, within its own 10 seconds, past the budget if need be; then the
+   connection closed.
+
+The command holds after its document until it is killed, because 0.20.3
+discards a terminal and its screen the moment its command exits, and the exit
+status never reaches a client
+([research §A command in a terminal](../research/paseo-0.20.x.md#a-command-in-a-terminal-for-remote-preparation)).
+A terminal whose creation was never answered has no ID to kill, nor does one
+left by a foreman that died; a kill that failed leaves one too. Each ends on its
+own once the command's hold does, within `PREPARATION_HOLD_MS`.
+
+A preparation whose document cannot be had is `unknown` with one of
+fffactory's reasons, never the client's or the daemon's message, the password
+or anything else the terminal shows, standard error included:
+
+| What happened | Reason |
+| --- | --- |
+| the alias is not an alias, or the path not a placed one | `the repository to prepare is malformed` |
+| the password could not be had, or the connection failed or was refused | the read's reason for it ([§Reading](#reading)) |
+| the daemon refused its project list | `Paseo's projects could not be read` |
+| the checkout is not a registered project | `no workspace: the checkout is not registered with Paseo` |
+| the daemon refused to open the checkout's workspace | `no workspace: Paseo could not open the checkout's workspace` |
+| the daemon refused the terminal | `Paseo could not start the preparation` |
+| the daemon refused the terminal's screen or list | `Paseo could not read the preparation's terminal` |
+| the terminal ended without the document for the alias asked (the command failed, or answered for another repository) | `no result document: the preparation ended without one` |
+| anything, the password's read included, outlasted 15 minutes | `preparing the checkout timed out` |
+
+`@unverified-intent`: proven only locally. On 2026-12-11
+([research §Held until killed, confirmed locally](../research/paseo-0.20.x.md#held-until-killed-confirmed-locally)),
+this adapter's own `prepare`, through the pinned client, ran against a
+throwaway 0.20.3 daemon on loopback whose `/opt/fffactory/current/bin` and
+`/workspace/repos` were a stand-in and scratch checkouts in a private mount
+namespace: the command ran as the daemon's user with exactly these arguments;
+a 7,045-character document was read whole at this width, and a prepared one
+past other output; the real `--hold` code's document was read and its process
+ended by the kill (`SIGHUP`); a failure was answered as no result document; an
+unregistered checkout was answered no workspace and left unregistered; and no
+terminal or process was left behind. Not yet on a worker: the foreman's host
+reaching a worker's daemon as `factory` over the tailnet
+(`ws://<hostname>:6767/ws`) with the password read from Secrets Manager; a
+checkout that apply's dispatch stage registered, found by its path and its
+workspace opened; the release's real executable, from a release that has
+`--hold`, running the real preparation (the repository program, `git fetch`)
+in the daemon's terminal, in the daemon's own environment and the checkout's
+directory, as `factory` with its GitHub credential, within the budget; and its
+document read back, and its kill answered, over the tailnet.
+
+### Tests
+
 Tested in `tests/host/paseo-remote.test.ts`, through the pinned client against
 a loopback fake of a 0.20.3 daemon (`tests/support/fake-paseo-daemon.ts`):
 
@@ -535,6 +632,19 @@ a loopback fake of a 0.20.3 daemon (`tests/support/fake-paseo-daemon.ts`):
   for its work, in its lane, working; an issue's labels; the password read by
   its reference; each failure's reason, every connection closed, the budget
   kept; no password, address, daemon message or logged line across them all.
+- **Preparing.** The exact requests the daemon receives, in order: the
+  projects, the checkout's workspace, the terminal with the fixed executable,
+  arguments and size, each capture and list, and the kill; a refusal answered
+  as the target's; the document read past other output, and whole far wider
+  than 80 columns; the poll's interval; a document for another repository
+  never taken; a malformed alias or path asking nothing, the password
+  included; an unregistered checkout neither opened nor registered; each
+  unknown reason, every terminal the adapter learned of killed and every
+  connection closed, the budget (on a clock the test expires) and the kill's
+  own bound kept; no password, address, daemon message, terminal noise or
+  logged line across them all. The fake keeps to 0.20.3's terminals: a
+  document cut at 80 columns without a size, and an ended command's terminal
+  gone from the list, its capture empty.
 - **The client.** Its version equal to `PASEO_VERSION`, and the adapter
   compiled into an executable with `Bun.build` as `scripts/build.ts` compiles
   one (`tests/support/paseo-remote-main.ts`, the password on standard input),
@@ -634,8 +744,9 @@ in another, and stale entries.
 | The Paseo adapter: its layout, the Paseo CLI as `factory` (`paseoCli`), in its caller's environment when given, projects, the run adapter (`paseoRuns`, a work's or a lane's runs by their labels), the one mapping of Paseo's statuses both Paseo adapters call (`paseoAgentState`, `pendingDecides`) and the launch labels' names the remote one reads (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`) and a launch's labels both launch with (`launchLabels`), the launch (its flags, labels, the lane's among them, and the environment it drops), setup with the bcrypt hash, reload and the unit's restart; the Python dispatcher's lock in Paseo's home (`RETIRED_DISPATCH_LOCK`), which the dispatcher also takes until no worker runs a release from before #142 | host | `src/host/paseo-backend.ts` |
 | The worker endpoints calling the seam: the control-plane actions and `host agents`, dispatch reconcile's registration, `host work inspect`'s workspace roots, and the `collector` step's private files | host | `src/host/control-plane.ts`, `src/host/dispatch.ts`, `src/host/work.ts`, `src/host/apply.ts` with `src/host/collector-step.ts`, `src/host/endpoint.ts` |
 | The dispatcher's calls: `runs` for each lane's capacity and the duplicate check, `startRun` for the launch | host | `src/host/dispatcher.ts` |
-| The foreman's port to one dispatch target, `DispatchTarget` (`runs`, `startRun`), and the one place its adapter is chosen (`dispatchTarget`, hardwired to Paseo's) | host | `src/host/dispatch-target.ts` |
-| The remote Paseo adapter: the target's password read by reference at each call, `@getpaseo/client` over the tailnet (`paseoDaemonUrl`), every page of agents, their labels and pending permissions as runs, every failure unknown in fffactory's words; the launch as `paseo run` makes it, a worktree workspace then its agent, labelled by the local adapter's `launchLabels`, its failures in fffactory's words | host (driven adapter) | `src/host/paseo-remote.ts` |
+| The command a target prepares with (`preparationCommand`), its hold (`PREPARATION_HOLD_MS`), its document's parser and what a target answers (`TargetPreparation`) | domain (pure) | `src/domain/dispatch-preparation.ts` |
+| The foreman's port to one dispatch target, `DispatchTarget` (`runs`, `startRun`, `prepare`), and the one place its adapter is chosen (`dispatchTarget`, hardwired to Paseo's) | host | `src/host/dispatch-target.ts` |
+| The remote Paseo adapter: the target's password read by reference at each call, `@getpaseo/client` over the tailnet (`paseoDaemonUrl`), every page of agents, their labels and pending permissions as runs, every failure unknown in fffactory's words; the launch as `paseo run` makes it, a worktree workspace then its agent, labelled by the local adapter's `launchLabels`, its failures in fffactory's words; a preparation in a terminal in the registered checkout's workspace, read from its screen and always killed, every failure unknown in fffactory's words | host (driven adapter) | `src/host/paseo-remote.ts` |
 | The boundary | check | `tests/execution-backend-boundary.test.ts` |
 
 The trigger's seam and its Paseo adapter (`src/host/dispatch-trigger.ts`,
@@ -662,7 +773,9 @@ selection point and reader on a host:
 [#198](https://github.com/yaunder/fffactory/issues/198) (epic
 [#194](https://github.com/yaunder/fffactory/issues/194)); launching on a
 remote target, `startRun` on the port, as `paseo run` launches:
-[#206](https://github.com/yaunder/fffactory/issues/206) (epic
+[#206](https://github.com/yaunder/fffactory/issues/206), and preparing one,
+`prepare` on the port, through a held terminal:
+[#208](https://github.com/yaunder/fffactory/issues/208) (epic
 [#204](https://github.com/yaunder/fffactory/issues/204)).
 The `ExecutionBackend` contract:
 [#133](https://github.com/yaunder/fffactory/issues/133).

@@ -561,6 +561,161 @@ agent and logged `Update Claude Code to 2.1.326 or later to use MCP servers with
   [collector's open items](worker-log-archive-collector.md#still-unverified), that needs a
   worker on the release.
 
+## A command in a terminal, for remote preparation
+
+Added by phase 5's task 4 ([#208](https://github.com/yaunder/fffactory/issues/208)),
+2026-12-10: the spike its decision requires
+([phase-5 decisions](../roadmap/factory-foreman/phases/phase-5/decisions.md) ✓ Remote
+worker-side preparation). The question: can the foreman run `fffactory host dispatch prepare
+ALIAS --json` on a target through `terminals.create({workspaceId, cwd, command, args})`, as the
+daemon's user, capture its output whole and detect its end?
+
+**Verdict: no, not as planned.** The command runs directly, with exactly its arguments, as the
+daemon's user, and its end is detectable. But the daemon discards a terminal, its buffer with
+it, the moment its command exits. So `capture` never sees the output of a command that has
+ended, and the result document, which `prepare` prints just before it exits, is lost. Task 4
+stopped here for a re-plan, as its decision says to.
+
+**How it ran.** This was not a worker. It was a throwaway **local Paseo 0.20.3 daemon on
+loopback**, with no tailnet. `npm install @getpaseo/cli@0.20.3` (server 0.20.3) went into an
+empty `/tmp` directory. The daemon ran under `env -i` with its own `PASEO_HOME` and `HOME`:
+`daemon.listen` `127.0.0.1:17923`, relay off, dictation and voice off, and a bcrypt hash of a
+random password in `daemon.auth.password`, as `paseo-config.sh` merges them. It ran as this
+machine's `factory` user, the account a worker's daemon runs as. The client was the repository's
+pinned `@getpaseo/client` 0.20.3, run from a separate script directory against
+`ws://127.0.0.1:17923/ws`. The checkout was a scratch Git repository, registered as a worker's
+registration does it (`paseo project create PATH --json`). The command was a stand-in for
+`/opt/fffactory/current/bin/fffactory`. It printed `id -un`, every argument, its parent's
+process name, a 320-character line, a line on standard error, a coloured line and a
+one-line 330-character `prepared` document, then slept 0 or 3 seconds and exited 3. The daemon
+was stopped and its home removed afterwards.
+
+1. **The checkout's workspace.** Registration makes a project and no workspace: after `project
+   create`, `projects.list()` listed it (`projectRootPath` the checkout, `projectKind` `git`)
+   and `workspaces.list()` was `[]`. `workspaces.open(CHECKOUT)` (`open_project_request`) finds
+   or creates the checkout's own workspace: `workspaceKind` `local_checkout`,
+   `workspaceDirectory` the checkout, branch `main`. A second `open` answered the same ID. A
+   missing directory is refused, `Directory not found: …`. `open` on a Git directory that was
+   never registered also registered it as a project, so a caller that must not register checks
+   `projects.list()` for the checkout first (`S/session.js` `handleOpenProjectRequest`,
+   `workspaceProvisioning.findOrCreateWorkspaceForDirectory`).
+2. **Run directly, as the daemon's user.** The stand-in reported `user=factory`, its parent the
+   daemon's terminal worker (`node-22`, the `terminal-worker` process), never a shell. Every
+   argument arrived as one argument, unchanged: `$(touch …/pwned)`, `a;b`, `*` and `x y`
+   arrived literally, and no `pwned` file was made. node-pty spawns `command` with `args`
+   through `execve`, with no shell (0.20.3 server's `dist/server/terminal/terminal.js`, its comment "node-pty spawns
+   directly through execve on POSIX, with no shell"). A command that does not exist is refused
+   at creation: `…/nope: command not found`.
+3. **What capture gives.** While the command runs, `capture({start: 0})` answers the screen and
+   scrollback as rows, each `trimEnd`ed, ANSI stripped (`stripAnsi` defaults on) and no `\r`.
+   Rows are wrapped at the terminal's width: at the default 80 columns, the 320-character line
+   came back as five rows and the document as four. Nothing marks which rows wrap, so
+   `parsePreparation`'s last line would be a fragment. `size: {rows, cols}` at creation is
+   honoured: at 1000 columns both lines came back whole, and 5000 columns was accepted.
+   Standard error is in the same capture, interleaved, since both go to the PTY. No shell
+   prompt or exit banner follows the output, because no shell runs. Only blank rows pad the
+   screen. **Once the command exits, nothing is left to capture.** The PTY's exit disposes the
+   headless terminal and the manager removes the session (`dist/server/terminal/terminal.js`
+   `ptyProcess.onExit` then `disposeResources`; `terminal-manager.js` `registerSession`'s
+   `onExit` then `removeSessionById`). `capture` of the ended terminal answered `{"lines": [],
+   "totalLines": 0}`, an empty answer and not an error. Polling every 20 ms never saw a
+   0-second stand-in at all.
+
+   The daemon's terminal stream is the internal `DaemonClient.observeTerminal`, not on the
+   public `PaseoClient`. It sends a full-snapshot replay at subscription, with rows wrapped at
+   the width rejoined and ANSI kept, then live output, then `terminal_stream_exit`. With the
+   3-second stand-in it gave everything, the document whole after ANSI was stripped. With the
+   0-second stand-in (10 of 10 runs) and `/usr/bin/printf` (5 of 5), `createTerminal` answered
+   after about 55 ms on loopback. By then the command had ended, and the subscription was
+   refused: `Terminal not found`. A command that ends before the subscription arrives is lost
+   whole. Over the tailnet the window only grows.
+4. **Its end.** A terminal whose command has ended leaves `terminals.list({workspaceId})` at
+   once, and a stream subscriber gets `terminal_stream_exit`. **The exit status never reaches
+   a client.** The daemon keeps it with the last 12 lines (`buildExitInfo`), but no message
+   carries it: `terminal_stream_exit` carries only `terminalId`, `subscriptionId` and an
+   observation `error`, and the terminal list carries none. `kill` of an ended terminal
+   answers success.
+5. **Kill.** `kill()` of a running `sleep 120` removed it from the list, and no process of it
+   remained (`pgrep`). A second `kill` also answered success.
+
+**What fails, against the decision.** Points 2 and 4 hold. Point 3 does not: the output of a
+command that has ended cannot be captured, and `prepare` ends right after printing its
+document. Polling `capture` races the command's exit. The internal stream races its start,
+and loses every refusal that ends quickly. Either way the answer would depend on timing, not
+on the target. Anything that could work changes what runs on the worker. For example,
+`prepare` could hold after its document until it is killed, and the adapter would read the
+document from a wide capture, then kill it. Or the document could reach the foreman another
+way. Each is a change to task 3's contract, for the re-plan. The re-plan chose the hold:
+[§Held until killed, confirmed locally](#held-until-killed-confirmed-locally).
+
+### Held until killed, confirmed locally
+
+Added by task 4 ([#208](https://github.com/yaunder/fffactory/issues/208)), 2026-12-11, after
+the re-plan chose the hold
+([phase-5 decisions](../roadmap/factory-foreman/phases/phase-5/decisions.md) ✓ Remote
+worker-side preparation, amended 2026-12-11): `host dispatch prepare ALIAS --json --hold` prints
+its document and then stays alive until it is killed, at most 5 minutes; the foreman reads the
+document from a wide capture, then kills the terminal. The question: does that work against
+0.20.3, driven by the adapter fffactory ships (`paseoRemote(...).prepare`,
+[execution backend §Preparing](../specs/execution-backend.md#preparing))?
+
+**Verdict: yes, locally.** Every case answered as designed, within half a second, and left no
+terminal and no process.
+
+**How it ran.** As before, not a worker: a throwaway **local Paseo 0.20.3 daemon on loopback**.
+`npm pack @getpaseo/cli@0.20.3` into a new empty `/tmp` directory, its integrity checked against
+`PASEO_INTEGRITY`, installed with `--ignore-scripts` into a private prefix with a private npm
+`HOME` and cache (node-pty's prebuilt `linux-x64` binary is in the package). Its config was
+merged by the release's `paseo-config.sh` from the bcrypt hash `tests/paseo/hash-main.ts` makes
+of a random password: `127.0.0.1:17931`, relay off, speech off. The daemon ran under `env -i`
+with its own `HOME` and `PASEO_HOME`, in a private user, mount and PID namespace: there, a
+stand-in directory was bind-mounted on `/opt/fffactory/current/bin` and scratch Git checkouts
+on `/workspace/repos`, then a nested user namespace mapped the user back to this machine's
+`factory` (uid 1002) before `paseo daemon run`. So the adapter ran unmodified, with the
+production executable path and checkout root, and nothing outside the namespace saw either
+mount. Three checkouts were registered with `paseo project create PATH --json`, a fourth left
+unregistered. The driver, in a separate script directory, imported the repository's
+`src/host/paseo-remote.ts` and the pinned `@getpaseo/client`, and connected to
+`ws://127.0.0.1:17931/ws` with the password read into memory. The stand-in at
+`/opt/fffactory/current/bin/fffactory` logged its user, parent and every argument, trapped
+`SIGHUP` and `SIGTERM`, and by its alias: printed an ANSI-coloured line, then a `prepared`
+document, then held (`sleep 300`); printed a line on standard error, then a one-line `refused`
+document of 7,045 characters, then held; or printed a failure on standard error and exited 1.
+Last, it `exec`ed `tests/support/prepare-hold-main.ts` with Bun: the CLI's real `--hold` code,
+`cli/interrupts.ts` and the descriptor writers, over a fake worker answering `prepared`. The
+daemon was stopped, and its home, the package and the scripts were removed afterwards. Port 6767
+and this machine's own daemon were never touched.
+
+| Case | Answer | Time |
+| --- | --- | --- |
+| `product`, registered: a coloured line, then the document, held | `prepared`, its checkout and base | 469 ms |
+| `wide`, registered: standard error, then the 7,045-character document, held | `refused`, its whole 7,000-character reason | 420 ms |
+| `fails`, registered: standard error, exit 1 | `unknown`, `no result document: the preparation ended without one` | 496 ms |
+| `unregistered` | `unknown`, `no workspace: the checkout is not registered with Paseo` | 321 ms |
+| `product`, the real `--hold` code | `prepared` | 408 ms |
+
+1. **What runs.** Every run logged `user=factory`, its parent the daemon's terminal worker
+   (`node-22`), six arguments, each exactly `host`, `dispatch`, `prepare`, the alias, `--json`,
+   `--hold`.
+2. **The wide capture.** At 8192 columns the 7,045-character document came back as one row
+   and parsed whole; standard error's line and the ANSI line before a document did not get in
+   its way (the capture strips ANSI by default, `stripAnsi: true`).
+3. **The end.** After each answer the workspace listed no terminal, and no stand-in or held
+   process remained (`pgrep`). Each held stand-in logged `got SIGHUP`: a terminal's kill is
+   node-pty's `kill()`, `SIGHUP` on Linux (0.20.3 server's `dist/server/terminal/terminal.js`,
+   `killPtyProcess`), which the release's `--hold` handles as an interrupt. The real `--hold`
+   code was gone within two seconds of the answer, far inside its 5-minute hold.
+4. **A failure.** The stand-in that exited 1 left the list before any capture saw a document,
+   so the adapter answered no result document at once rather than waiting out its budget.
+5. **No registration by asking.** After the unregistered checkout's answer the daemon still
+   listed only the three registered projects: the adapter asked `projects.list` and never
+   `workspaces.open` for it.
+
+What this does not show is a worker: the tailnet, a password from Secrets Manager, a checkout
+apply's dispatch stage registered, and the release's real executable preparing a real checkout
+in the daemon's environment. The spec keeps those `@unverified-intent`
+([execution backend §Preparing](../specs/execution-backend.md#preparing)).
+
 ## Open upstream issues worth watching
 
 - getpaseo/paseo#7452: Claude permission events reach subscribers before the request can

@@ -88,7 +88,10 @@ Rules:
   manifest, for the alias asked (an alias not placed refused, running nothing), and needs no
   dispatch projection or host configuration; it takes no lock, neither the install lock nor
   `DISPATCH_LOCK`, which the foreman's tick holds while it asks. It answers
-  `domain/dispatch-preparation.ts`'s document; anything else fails it.
+  `domain/dispatch-preparation.ts`'s document; anything else fails it. With `--hold`, as the
+  foreman runs it in a target's terminal, the command (`cli/commands/host.ts`) then waits on
+  `CliContext.sleep` for `PREPARATION_HOLD_MS`, printing nothing, so the document stays on the
+  terminal's screen until the foreman kills it; a failure never holds.
 - The dispatcher's only GitHub write is the pickup comment (`docs/specs/dispatch.md` §The pickup
   comment), posted on the work's issue once `startRun` answered `started`, never before, its body
   on `gh`'s standard input (`RunOptions.stdin`), never an argument, naming the factory ID and host
@@ -147,9 +150,11 @@ Rules:
 - `dispatch-target.ts` is the foreman's port to one dispatch target over the tailnet,
   `DispatchTarget` (`docs/specs/execution-backend.md` §A remote target), a host-side seam
   beside `ExecutionBackend`, not on it: `runs()`, the target's runs with what each `needs_input`
-  run waits on, or `unknown` with fffactory's reason, never an empty list; and `startRun(request)`,
+  run waits on, or `unknown` with fffactory's reason, never an empty list; `startRun(request)`,
   the worker backend's own `RunRequest` started on the target, `started` with its handle or
-  `failed` with fffactory's reason.
+  `failed` with fffactory's reason; and `prepare(repository)`, the foreman configuration's
+  repository record prepared by the target's own `host dispatch prepare`, its `prepared` or
+  `refused`, or `unknown` with fffactory's reason (`TargetPreparation`).
 - `paseo-remote.ts`, its Paseo adapter (`paseoRemote(target, options)`), is the only code naming
   Paseo's client package: `@getpaseo/client`, pinned exactly to `PASEO_VERSION`
   (`tests/host/paseo-remote.test.ts` fails otherwise) and imported at a read's start, so a command
@@ -166,13 +171,23 @@ Rules:
   never slugifies or renames it) off its base, then that workspace's agent with `PROVIDER/MODEL`,
   the mode, the labels of `paseo-backend.ts`'s one definition (`launchLabels`) and the invocation
   as its prompt; never `agents.create` with `worktree`, whose branch 0.20.3 renames. It answers the
-  agent's ID only once it is an `AGENT_ID`. Its reasons are fffactory's words, never the client's
-  or the daemon's message, which can name the daemon's address, and never the password.
+  agent's ID only once it is an `AGENT_ID`. Each preparation, within `PREPARATION_BUDGET_MS` (15
+  minutes) over one such connection, checks the alias and path before anything is read or asked,
+  finds the checkout (`placedCheckout`) among the daemon's projects, never opening one it does
+  not list (0.20.3 would register it), opens its workspace, and runs there a terminal of
+  `PREPARATION_COLUMNS` columns with only `preparationCommand`'s executable and arguments; it
+  reads the screen every `PREPARATION_POLL_MS` until its last non-empty line is the document for
+  the alias asked, answers no result document once the terminal leaves the list without it, and
+  kills the terminal in every case within its own bound. Its deadlines and polls are on the
+  `Clock` and sleep it is given (`clock.ts`'s `systemClock` and a timer unless a test gives its
+  own). Its reasons are fffactory's words, never the client's or the daemon's message, which can
+  name the daemon's address, never the password, and never what a terminal showed but the
+  document.
 - `foreman-read.ts` is the foreman's reads of the factory (`docs/specs/foreman.md` §Reading the
   factory): `readForemanConfiguration` reads `/etc/fffactory/foreman.json` under the
   `WorkerSystem`'s root, missing, unreadable or invalid an error in fffactory's words, never a
   default; `readTargets` reads every target through `DispatchTarget` concurrently, each within its
-  own budget on the injected `Clock`, never waiting past it, a port that throws or rejects unknown
+  own budget on the injected `Clock` (`clock.ts`), never waiting past it, a port that throws or rejects unknown
   in its own words, never the error's; `foremanReads` answers the three reads, each reading every
   target afresh, by `domain/foreman.ts`'s rules. It names no backend and takes the port for each
   target as a parameter, so its tests give fakes.

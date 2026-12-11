@@ -19,7 +19,7 @@ import type { FactoryId, HostKey, SecretReference } from "../../src/domain/insta
 import type { WorkerRuns } from "../../src/domain/run";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
 import { workerForemanInspector } from "../../src/host/foreman-inspect";
-import { systemClock } from "../../src/host/foreman-read";
+import { systemClock } from "../../src/host/clock";
 import { foremanSeams } from "../../src/host/foreman-server";
 import { ADMIN_INSTANCE_ROLE_AWS_ENV } from "../../src/host/secret-value";
 import type { ProcessOptions, ProcessOutcome } from "../../src/infrastructure/local-tool-probe";

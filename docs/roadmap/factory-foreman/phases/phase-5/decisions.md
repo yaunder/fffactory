@@ -25,7 +25,7 @@ Settled upstream (not reopened here):
      - a second foreman-only projection: two documents for one host's configuration.
    Confidence: high
 
-✓ Remote worker-side preparation
+✓ Remote worker-side preparation (amended 2026-12-11)
    Chose: a fixed worker operation, `fffactory host dispatch prepare ALIAS --json`, run as
      `factory` on the target: the target's own manifest, `sync-repositories.sh --plan/--apply`,
      the clean-primary-checkout check, `git fetch origin BRANCH`, HEAD at `origin/BRANCH`;
@@ -56,6 +56,38 @@ Settled upstream (not reopened here):
      - a worker-side sync timer and no preparation at launch: a stale base, and no check that
        the checkout is the managed clone.
    Confidence: low (the terminal API's behavior is unproven). Spot-check.
+   Amendment, 2026-12-11, from task 4's spike (research §A command in a terminal): 0.20.3 runs
+     the command directly as `factory` with its arguments unchanged, and its end shows, but it
+     discards a terminal and its screen the moment its command exits, and no exit status reaches
+     a client, so a document printed just before the exit cannot be captured. Decided by the
+     user, not re-litigated:
+     - Hold until killed. `host dispatch prepare ALIAS --json --hold` does exactly what task 3's
+       command does and prints its one document, prepared or refused, then stays alive, printing
+       nothing, until it is killed, or until `PREPARATION_HOLD_MS`, 5 minutes, has passed. The
+       foreman polls a wide capture (`size.cols` 8192) every second until the last non-empty line
+       is the document for the alias asked, then kills the terminal, always. Five minutes is far
+       past the foreman's one-second poll and a tailnet round trip, and bounds a terminal a dead or
+       disconnected foreman, or a creation never answered, leaves behind. A failure never holds:
+       it writes its one line and exits 1, the terminal ends without a document, and the foreman
+       answers `unknown`, no result document. Killed (`SIGHUP` from the terminal's kill, or
+       `SIGTERM`), it exits as any interrupted fffactory does. Without `--hold` nothing changes.
+     - The port takes the repository record. `DispatchTarget.prepare` takes the foreman
+       configuration's repository record (`key`, `path`, ...), not the bare alias: the adapter
+       needs the checkout's path, `/workspace/repos/PATH`, to find its workspace, and a target
+       only knows keys. Only the alias reaches the command; the target still decides paths from
+       its own manifest.
+     - The checkout must already be a registered project (`projects.list`), else `unknown`, no
+       workspace: 0.20.3's `workspaces.open` registers a directory it was never told of.
+   Evidence: docs/research/paseo-0.20.x.md §A command in a terminal (the failed capture) and
+     §Held until killed, confirmed locally (the adapter itself against a local 0.20.3 daemon, the
+     production executable path bind-mounted to a stand-in, then the real `--hold` code).
+   Rejected alternatives:
+     - the daemon's internal terminal stream (`observeTerminal`): it races the command's start
+       and loses every refusal that ends quickly.
+     - the document by another channel (a file, an endpoint): a listener or a read the foreman
+       has no channel for.
+   Confidence: medium-high locally; a worker over the tailnet is still `@unverified-intent`
+     (execution-backend spec §Preparing names exactly what).
 
 ✓ The foreman's own host
    Chose: one path. The foreman reaches its own host as a target, through the dispatch-target

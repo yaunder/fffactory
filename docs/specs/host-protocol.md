@@ -1448,13 +1448,15 @@ timeline.
 ## dispatch prepare
 
 ```text
-/opt/fffactory/current/bin/fffactory host dispatch prepare ALIAS --json
+/opt/fffactory/current/bin/fffactory host dispatch prepare ALIAS --json [--hold]
 ```
 
 The dispatcher's preparation of one placed checkout, on request
 ([dispatch §The dispatcher](dispatch.md#the-dispatcher)): the foreman runs it
 on a worker as `factory`, with the active release's executable, to bring the
-checkout it launches from to its declared remote branch. It is not run through
+checkout it launches from to its declared remote branch. The foreman runs it
+with `--hold`, in a Paseo terminal on the worker
+([execution backend §Preparing](execution-backend.md#preparing)). It is not run through
 the activator, and it takes no lock, neither the host-operation lock nor the
 dispatch lock, which the foreman's tick holds on its own host while it asks.
 The operator's fffactory never runs it. It needs no dispatch projection, host
@@ -1493,10 +1495,29 @@ It prints one document on one line of standard output
 on the host is refused, `the repository is not placed on this host`
 (`NOT_PLACED`), running nothing.
 
+With `--hold`, once it has printed its document, prepared or refused, it prints
+nothing more and stays alive until it is killed, or until
+`PREPARATION_HOLD_MS` (5 minutes) has passed, then exits 0. A terminal's
+daemon discards the terminal and its screen the moment its command exits
+([research §A command in a terminal](../research/paseo-0.20.x.md#a-command-in-a-terminal-for-remote-preparation)),
+so the document must outlast its printing for the foreman to read it; the
+foreman reads it within a poll, a second or two, then kills it. The bound is
+for a foreman that died or lost its connection first: the worker's terminal
+ends on its own within minutes. Killed (`SIGHUP`, which a terminal's kill
+sends, `SIGTERM` or `SIGINT`), it exits as any interrupted fffactory does
+(`cli/interrupts.ts`): `Interrupted: stopping running tools.` on standard
+error, and 128 + the signal number. A failure never holds: its one line on
+standard error, exit 1, so the foreman sees the terminal end without a
+document. Without `--hold` it exits once it has printed, as a manual run
+expects. The command the foreman sends is fixed in one place
+(`preparationCommand`, `src/domain/dispatch-preparation.ts`): this
+executable, these arguments and `--hold`, for an alias only.
+
 | Run | Exit and output |
 | --- | --- |
 | As `factory`, prepared or refused | 0, the document on one line of standard output; nothing on standard error |
-| As `factory`, it failed (the manifest missing, unreadable, not JSON or invalid, its host absent from it, a command that did not finish) | 1, nothing on standard output; `fffactory host dispatch prepare: <reason>` on one line on standard error |
+| As `factory`, prepared or refused, with `--hold` | the document, then nothing until killed (128 + the signal number, the interrupt notice on standard error) or until `PREPARATION_HOLD_MS` has passed (0) |
+| As `factory`, it failed (the manifest missing, unreadable, not JSON or invalid, its host absent from it, a command that did not finish) | 1, nothing on standard output; `fffactory host dispatch prepare: <reason>` on one line on standard error; never held |
 | As root | 1, nothing: `fffactory host dispatch prepare: run it as factory, never root; the foreman runs it` on standard error |
 | Without exactly one repository alias (a repository key's format), which is never echoed | 1, nothing: `fffactory host dispatch prepare: name one repository alias` on standard error |
 | Without `--json`, or with anything else | 1, nothing |
@@ -1691,7 +1712,7 @@ byte and read back by the CLI side over the transport.
 | Domain | `src/domain/host-projection.ts` | The host projection, its canonical text and its parser. Pure. |
 | Domain | `src/domain/control-plane.ts` | fffactory's agent states, the busy rule (`workerActivity`), the activity and action documents, `activityJson`, `parseActivityDocument`. Pure. |
 | Domain | `src/domain/dispatch-projection.ts` | The dispatch projection, adoption and inspection documents, their parsers, and fixed inspect command. Pure. |
-| Domain | `src/domain/dispatch-preparation.ts` | `host dispatch prepare`'s document (`Preparation`), `preparationJson`, `parsePreparation` and `NOT_PLACED`. Pure. |
+| Domain | `src/domain/dispatch-preparation.ts` | `host dispatch prepare`'s document (`Preparation`), `preparationJson`, `parsePreparation` and `NOT_PLACED`; the command the foreman sends (`preparationCommand`), its hold (`PREPARATION_HOLD_MS`), and what a target answers the foreman (`TargetPreparation`). Pure. |
 | Domain | `src/domain/installation.ts` | `INSTALL_STEPS`, step results, the install state rule, the apply document and record, `Installation`, and reading the activator's answer. Pure. |
 | Domain | `src/domain/collector-installation.ts` | The collector's service and timer text, limits, state directory and configuration from the projection. Pure. |
 | Domain | `src/domain/readiness.ts` | The verify document, enrollment states, and the next actions the CLI names ([readiness](readiness.md)). Pure. |
@@ -1757,7 +1778,11 @@ and `tests/cli/host.test.ts` its exit statuses and refusals, `host dispatch
 run`'s (its summary, its adoption report and exit 2, a failed tick's one line,
 root refused), `host dispatch prepare`'s (its document on one line, prepared or
 refused, a failure's one line, root and anything but one alias refused, no
-argument echoed), and `host collect`'s
+argument echoed; with `--hold`, the document then a hold of
+`PREPARATION_HOLD_MS`, never without it, after a failure or a refused
+invocation, and, in its own process with real signal handling,
+`support/prepare-hold-main.ts`, holding after its document until `SIGTERM` or
+`SIGHUP`, then exiting 143 or 129 at once), and `host collect`'s
 lines, exit statuses and refusals (root, no `--once`), and `host foreman
 serve`'s (its line, serving until its server closes, a failure's one line, root
 refused); `tests/host/collection.test.ts`
@@ -1770,7 +1795,9 @@ link, the remote moved on after the sync; an unplaced alias; the same refusal
 as the tick's for the same checkout; the manifest's failures; root; no
 projection, configuration or lock needed), and
 `tests/domain/dispatch-preparation.test.ts` the document's round trip and its
-parser (the last non-empty line, each malformed field named, never quoted). The other direction, a document the CLI sends, is
+parser (the last non-empty line, each malformed field named, never quoted), and
+the command the foreman sends (the fixed executable and arguments with
+`--hold`, anything but an alias refused) and the hold's bound. The other direction, a document the CLI sends, is
 `tests/host/fixtures/dispatch-not-requested.json`, the projection that stops
 dispatch ([dispatch §Stopping dispatch](dispatch.md#stopping-dispatch)): the
 CLI side builds it byte for byte, and the worker side parses it without loss.

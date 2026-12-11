@@ -20,13 +20,8 @@ import type { ProcessRunner } from "../infrastructure/local-tool-probe";
 import type { ApplySystem } from "./apply";
 import { type DispatchTarget, dispatchTarget } from "./dispatch-target";
 import { errorCode } from "./failures";
-import {
-  type Clock,
-  type ForemanReads,
-  foremanReads,
-  readForemanConfiguration,
-  systemClock,
-} from "./foreman-read";
+import { type Clock, systemClock } from "./clock";
+import { type ForemanReads, foremanReads, readForemanConfiguration } from "./foreman-read";
 import { type Authorize, type PeerIdentities, tailnetAuthorization } from "./peer-identity";
 import { INSTANCE_ROLE_AWS_ENV, readSecretValue } from "./secret-value";
 import { type TailnetAddress, tailscaled } from "./tailscaled";

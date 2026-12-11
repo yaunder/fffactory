@@ -37,15 +37,24 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   paged agent lists, a launch's workspace and agent creation, recording each request as received
   and holding the agent it creates, and misbehaviors: silent, hanging, malformed, refusing, a
   creation refused or never answered, an agent ID that is no agent ID), never a real daemon or
-  port 6767. Its proof that a launch is `paseo run`'s replays the local adapter's own `paseo run`
+  port 6767. For a preparation it keeps 0.20.3's terminals as the research found them: the
+  registered projects (`projects`), a checkout's workspace opened (registering a directory it
+  was never told of), one terminal per creation running a scripted command (`TerminalCommand`:
+  what it has printed by each capture, and the capture by which it exits, or never), captured as
+  rows cut at its columns with blank rows padding the screen, gone from the list with its screen
+  once its command exits, its capture then empty, killed with success even when gone, recording
+  every request (`preparations`) and terminal (`terminals`, each `answered` and `killed`), and
+  misbehaviors: projects, workspace, terminal or capture refused, a creation, capture or kill
+  never answered. Preparation tests run on a fake clock the test expires and a poll that returns
+  at once. Its proof that a launch is `paseo run`'s replays the local adapter's own `paseo run`
   arguments as 0.20.3's `run` command makes its requests, through the pinned client's
   `DaemonClient` (`@getpaseo/client/internal/daemon-client`), against the same fake, and compares
   what the daemon received. It also compiles `support/paseo-remote-main.ts` with `Bun.build`, as
   `scripts/build.ts` compiles, and reads the fake daemon from that executable, the password on its
   standard input.
 - The foreman's reads and inspection take their fake `DispatchTarget`s from
-  `support/fake-dispatch-target.ts` (`readTarget`): runs as a test answers them, and a launch that
-  throws, since no read starts a run.
+  `support/fake-dispatch-target.ts` (`readTarget`): runs as a test answers them, and a launch and
+  a preparation that throw, since no read starts a run or prepares a checkout.
 - `foreman-read.test.ts` runs the foreman's reads over fake `DispatchTarget`s (one answering,
   one never answering, one rejecting with an address and a password in its message, one
   unknown, one empty) on a fake clock whose deadlines a test expires, and on the system's with a

@@ -2,8 +2,11 @@
  * A placed checkout prepared for a launch (`docs/specs/host-protocol.md` §dispatch prepare): the
  * one document `host dispatch prepare ALIAS --json` prints, `prepared` with the checkout and its
  * base or `refused` with why, which the dispatcher's own preparation answers too, and its parser,
- * for the foreman reading it back from a target's output. Pure.
+ * for the foreman reading it back from a target's output; the command a target runs for the
+ * foreman, held after its document until it is killed, and how long it holds; and what a target
+ * answers the foreman, those or `unknown` with why. Pure.
  */
+import { WORKER_EXECUTABLE } from "./host-protocol";
 import { isRepositoryKey } from "./instance";
 import { type Fields, Invalid, record } from "./protocol-fields";
 
@@ -19,6 +22,31 @@ export type Preparation =
       readonly base: string;
     }
   | { readonly kind: "refused"; readonly repository: string; readonly reason: string };
+
+/**
+ * What preparing a repository on a target answers the foreman: the target's own preparation, or
+ * `unknown` with fffactory's reason when its document could not be had.
+ */
+export type TargetPreparation = Preparation | { readonly kind: "unknown"; readonly reason: string };
+
+/**
+ * How long `host dispatch prepare --hold` stays alive after its document, unless it is killed
+ * first. The foreman reads the document within one poll of its capture, a second or two over the
+ * tailnet, then kills it; the bound is for a foreman that died or lost its connection before it
+ * could, so the target's terminal ends on its own within minutes rather than lingering.
+ */
+export const PREPARATION_HOLD_MS = 5 * 60_000;
+
+/**
+ * The one command the foreman has a target run to prepare `alias`: the active release's
+ * executable with fixed arguments, held until it is killed, so its document stays on the
+ * terminal's screen for the foreman to read. Throws for anything but an alias, never quoting it.
+ */
+export function preparationCommand(alias: string): readonly string[] {
+  if (!isRepositoryKey(alias))
+    throw new Error("the repository to prepare is not a repository alias");
+  return [WORKER_EXECUTABLE, "host", "dispatch", "prepare", alias, "--json", "--hold"];
+}
 
 /** Why an alias the host's repository manifest does not place is refused. */
 export const NOT_PLACED = "the repository is not placed on this host";

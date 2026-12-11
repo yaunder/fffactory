@@ -17,13 +17,8 @@ import {
 import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
 import type { Run, WorkerRuns } from "../../src/domain/run";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
-import {
-  type Clock,
-  foremanReads,
-  readForemanConfiguration,
-  readTargets,
-  systemClock,
-} from "../../src/host/foreman-read";
+import { type Clock, systemClock } from "../../src/host/clock";
+import { foremanReads, readForemanConfiguration, readTargets } from "../../src/host/foreman-read";
 import { readTarget } from "../support/fake-dispatch-target";
 
 const FACTORY = "fff-aaaa1111" as FactoryId;

@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { resolve } from "node:path";
 import { run } from "../../src/cli/run";
 import { hostInspectionJson, parseHostInspection } from "../../src/domain/host-protocol";
 import {
@@ -18,6 +19,7 @@ import {
 } from "../../src/domain/dispatch-policy";
 import {
   NOT_PLACED,
+  PREPARATION_HOLD_MS,
   type Preparation,
   parsePreparation,
   preparationJson,
@@ -32,6 +34,7 @@ import type { HostKey } from "../../src/domain/instance";
 import { harness } from "../support/cli-harness";
 import { fakeWorker, inspection, verification } from "../support/fake-workers";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
+import { eventually, goneWithin, killSurvivors } from "../support/processes";
 
 describe("fffactory host inspect", () => {
   test("prints the worker's inspection as the protocol's JSON document, needing no factory.json", async () => {
@@ -286,6 +289,8 @@ describe("fffactory host dispatch prepare (host protocol §dispatch prepare)", (
 
   function preparing(preparation: DispatchPreparation, isRoot = false) {
     const calls: string[] = [];
+    /** Each hold asked, with how many lines standard output held when it began. */
+    const holds: { readonly ms: number; readonly printed: number }[] = [];
     const worker = fakeWorker(inspection(HOST), {
       isRoot: () => isRoot,
       prepareDispatch: async (alias) => {
@@ -293,7 +298,17 @@ describe("fffactory host dispatch prepare (host protocol §dispatch prepare)", (
         return preparation;
       },
     });
-    return { ...harness(new MemoryInstanceStore(), {}, { worker }), calls };
+    const cli = harness(
+      new MemoryInstanceStore(),
+      {},
+      {
+        worker,
+        sleep: async (ms) => {
+          holds.push({ ms, printed: cli.out.length });
+        },
+      },
+    );
+    return { ...cli, calls, holds };
   }
 
   test("prints the prepared document on one line, exit 0", async () => {
@@ -354,8 +369,109 @@ describe("fffactory host dispatch prepare (host protocol §dispatch prepare)", (
   test("--help names it", async () => {
     const { context, out } = harness(new MemoryInstanceStore());
     expect(await run(["host", "--help"], context)).toBe(0);
-    expect(out).toContain("       fffactory host dispatch prepare ALIAS --json");
+    expect(out).toContain("       fffactory host dispatch prepare ALIAS --json [--hold]");
   });
+
+  test("never holds without --hold", async () => {
+    const cli = preparing(PREPARED);
+    expect(await run(["host", "dispatch", "prepare", "product", "--json"], cli.context)).toBe(0);
+    expect(cli.holds).toEqual([]);
+  });
+
+  test.each([
+    PREPARED,
+    { kind: "refused", repository: "product", reason: NOT_PLACED } satisfies Preparation,
+  ])(
+    "with --hold, prints its one document, then holds, printing nothing more: $kind",
+    async (preparation) => {
+      const cli = preparing(preparation);
+      const args = ["host", "dispatch", "prepare", "product", "--json", "--hold"];
+      expect(await run(args, cli.context)).toBe(0);
+      expect(cli.out).toEqual([preparationJson(preparation)]);
+      expect(cli.err).toEqual([]);
+      expect(cli.holds).toEqual([{ ms: PREPARATION_HOLD_MS, printed: 1 }]);
+    },
+  );
+
+  test("with --hold, a failure never holds: its one line, exit 1", async () => {
+    const cli = preparing({ kind: "failed", reason: "the repository manifest is not JSON" });
+    const args = ["host", "dispatch", "prepare", "product", "--json", "--hold"];
+    expect(await run(args, cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host dispatch prepare: the repository manifest is not JSON",
+    ]);
+    expect(cli.holds).toEqual([]);
+  });
+
+  test.each([
+    [["host", "dispatch", "prepare", "product", "--hold"]],
+    [["host", "dispatch", "prepare", "--json", "--hold"]],
+    [["host", "dispatch", "prepare", "product", "--json", "--hold", "--hold=1"]],
+  ])("with --hold, a refused invocation never holds: %p", async (args) => {
+    const cli = preparing(PREPARED);
+    expect(await run(args, cli.context)).toBe(1);
+    expect({ out: cli.out, calls: cli.calls, holds: cli.holds }).toEqual({
+      out: [],
+      calls: [],
+      holds: [],
+    });
+  });
+
+  test("with --hold, root is refused and never holds", async () => {
+    const cli = preparing(PREPARED, true);
+    const args = ["host", "dispatch", "prepare", "product", "--json", "--hold"];
+    expect(await run(args, cli.context)).toBe(1);
+    expect({ out: cli.out, calls: cli.calls, holds: cli.holds }).toEqual({
+      out: [],
+      calls: [],
+      holds: [],
+    });
+  });
+});
+
+describe("fffactory host dispatch prepare --hold, killed (host protocol §dispatch prepare)", () => {
+  const HOLD_MAIN = resolve(import.meta.dir, "../support/prepare-hold-main.ts");
+  const DOCUMENT = preparationJson({
+    kind: "prepared",
+    repository: "product",
+    checkout: "/workspace/repos/product",
+    base: "origin/main",
+  });
+  const survivors: number[] = [];
+  afterEach(() => killSurvivors(survivors));
+
+  test.each([
+    ["SIGTERM", 143],
+    ["SIGHUP", 129],
+  ] as const)(
+    "holds after its document until %s, then exits %d at once",
+    async (signal, code) => {
+      const held = Bun.spawn([process.execPath, HOLD_MAIN], {
+        env: { PATH: process.env.PATH ?? "" },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      survivors.push(held.pid);
+      const decoder = new TextDecoder();
+      let printed = "";
+      void (async () => {
+        for await (const chunk of held.stdout) printed += decoder.decode(chunk, { stream: true });
+      })();
+      expect(await eventually(15_000, () => (printed.includes("\n") ? printed : undefined))).toBe(
+        `${DOCUMENT}\n`,
+      );
+      // Still holding, printing nothing more, well after its document.
+      expect(await goneWithin(held.pid, 300)).toBe(false);
+      held.kill(signal);
+      const ended = await Promise.race([held.exited, Bun.sleep(5_000).then(() => "still held")]);
+      expect(ended).toBe(code);
+      expect(printed).toBe(`${DOCUMENT}\n`);
+      expect(await new Response(held.stderr).text()).toBe("Interrupted: stopping running tools.\n");
+    },
+    30_000,
+  );
 });
 
 describe("fffactory host control-plane", () => {

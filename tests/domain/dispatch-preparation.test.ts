@@ -6,8 +6,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   NOT_PLACED,
+  PREPARATION_HOLD_MS,
   type Preparation,
   parsePreparation,
+  preparationCommand,
   preparationJson,
 } from "../../src/domain/dispatch-preparation";
 
@@ -44,6 +46,31 @@ describe("the preparation document", () => {
 
   test("an alias the host does not place is refused in fffactory's words, naming no path", () => {
     expect(NOT_PLACED).toBe("the repository is not placed on this host");
+  });
+});
+
+describe("the command a target prepares with (§dispatch prepare)", () => {
+  test("is the release's fixed executable with fixed arguments, held until killed", () => {
+    expect(preparationCommand("product")).toEqual([
+      "/opt/fffactory/current/bin/fffactory",
+      "host",
+      "dispatch",
+      "prepare",
+      "product",
+      "--json",
+      "--hold",
+    ]);
+  });
+
+  test.each(["", "-secret", "../secret", "a b", "$(touch pwned)", "--hold"])(
+    "refuses anything but an alias, never quoting it: %p",
+    (alias) => {
+      expect(() => preparationCommand(alias)).toThrow("not a repository alias");
+    },
+  );
+
+  test("holds for five minutes at most", () => {
+    expect(PREPARATION_HOLD_MS).toBe(5 * 60_000);
   });
 });
 

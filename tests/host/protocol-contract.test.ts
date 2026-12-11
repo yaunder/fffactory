@@ -35,7 +35,7 @@ import {
 } from "../../src/domain/foreman";
 import type { WorkerRuns } from "../../src/domain/run";
 import { workerForemanInspector } from "../../src/host/foreman-inspect";
-import { systemClock } from "../../src/host/foreman-read";
+import { systemClock } from "../../src/host/clock";
 import {
   controlPlaneProjection,
   hostProjectionJson,

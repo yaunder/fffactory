@@ -707,7 +707,7 @@ configuration flag alone.
 | Dispatch policy: the placed repositories, which issues are standalone work (`standaloneIssue`), readiness, each lane's capacity by the busy rule against its configured slots (`capacityReached`), the launch's names and invocation by kind (`workEpicInvocation`, `workIssueInvocation`, its TODO), the pickup comment and its marker's hold (`pickupComment`, `isPickupMarker`), and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
 | The dispatcher: epics and standalone issues (`epicTick`, `issueTick`), GitHub and Git reads as `factory`, the host configuration's factory and host key, dispatch's login and each epic's or issue's comments, the pickup comment posted after a launch, its only GitHub write, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check (also in process from root for `dispatch adoption`), the runs from the backend for each lane's capacity and the duplicate check, the checkout's preparation (`prepareCheckout`, also `host dispatch prepare`'s), the launch through its `startRun`, naming no backend's command | host | `src/host/dispatcher.ts` |
 | The preparation's document and its parser (`preparationJson`, `parsePreparation`) | domain (pure) | `src/domain/dispatch-preparation.ts` |
-| `host dispatch run [--adoption-only]` and `host dispatch prepare ALIAS --json`, refused as root | host (driving) | `src/cli/commands/host.ts` |
+| `host dispatch run [--adoption-only]` and `host dispatch prepare ALIAS --json [--hold]`, refused as root | host (driving) | `src/cli/commands/host.ts` |
 | The dispatch skill | release assets | `assets/steps/dispatch/skill/` |
 
 The trigger's seam, its Paseo adapter and the schedule reconciler's layers are in
@@ -737,4 +737,5 @@ configured slots: [#190](https://github.com/yaunder/fffactory/issues/190).
 The pickup comment: [#165](https://github.com/yaunder/fffactory/issues/165). Standalone issues
 with `work-issue`: [#166](https://github.com/yaunder/fffactory/issues/166).
 The checkout's preparation on request, `host dispatch prepare`:
-[#207](https://github.com/yaunder/fffactory/issues/207).
+[#207](https://github.com/yaunder/fffactory/issues/207); held for the foreman
+to read, `--hold`: [#208](https://github.com/yaunder/fffactory/issues/208).
