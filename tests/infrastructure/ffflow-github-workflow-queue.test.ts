@@ -48,7 +48,11 @@ function fakeTransport(...answers: HostCommandOutcome[]) {
 
 describe("the FFFlow/GitHub workflow-queue adapter", () => {
   test("uses the fixed activator adoption operation and accepts its versioned result", async () => {
-    const result = { protocol_version: 1 as const, state: "passed" as const };
+    const result = {
+      protocol_version: 1 as const,
+      state: "passed" as const,
+      failed_repositories: [],
+    };
     const { transport, calls } = fakeTransport(completed(0, dispatchAdoptionJson(result)));
     expect(await ffflowGithubWorkflowQueue(transport).adoption(address())).toEqual({
       kind: "passed",
@@ -59,14 +63,20 @@ describe("the FFFlow/GitHub workflow-queue adapter", () => {
   });
 
   test("distinguishes adoption pending from an unreadable operation", async () => {
-    const failed = { protocol_version: 1 as const, state: "failed" as const };
+    const failed = {
+      protocol_version: 1 as const,
+      state: "failed" as const,
+      failed_repositories: ["product", "tools"],
+    };
     expect(
-      (
-        await ffflowGithubWorkflowQueue(
-          fakeTransport(completed(2, dispatchAdoptionJson(failed))).transport,
-        ).adoption(address())
-      ).kind,
-    ).toBe("failed");
+      await ffflowGithubWorkflowQueue(
+        fakeTransport(completed(2, dispatchAdoptionJson(failed))).transport,
+      ).adoption(address()),
+    ).toEqual({
+      kind: "failed",
+      reason: "a placed repository is not FFFlow-adopted",
+      repositories: ["product", "tools"],
+    });
     expect(
       (
         await ffflowGithubWorkflowQueue(
@@ -74,7 +84,11 @@ describe("the FFFlow/GitHub workflow-queue adapter", () => {
         ).adoption(address())
       ).kind,
     ).toBe("unknown");
-    const passed = { protocol_version: 1 as const, state: "passed" as const };
+    const passed = {
+      protocol_version: 1 as const,
+      state: "passed" as const,
+      failed_repositories: [],
+    };
     expect(
       (
         await ffflowGithubWorkflowQueue(
@@ -82,6 +96,15 @@ describe("the FFFlow/GitHub workflow-queue adapter", () => {
         ).adoption(address())
       ).kind,
     ).toBe("unknown");
+  });
+
+  test("an adoption the worker could not check, its foreman's configuration missing, is unknown", async () => {
+    // `host dispatch adoption` failing prints its one line on standard error and exits 1.
+    expect(
+      await ffflowGithubWorkflowQueue(fakeTransport(completed(1, "")).transport).adoption(
+        address(),
+      ),
+    ).toEqual({ kind: "unknown", reason: "invalid adoption result" });
   });
 
   test("streams the authoritative projection and trusts active only when observed", async () => {

@@ -170,7 +170,9 @@ export function registrationGap(outcome: DispatchOutcome): RegistrationGap | und
 }
 
 function adoptionState(adoption: WorkflowAdoption): AdoptionState {
-  return adoption.kind;
+  return adoption.kind === "failed"
+    ? { kind: "failed", repositories: adoption.repositories }
+    : { kind: adoption.kind };
 }
 
 /** The pending outcome for one worker, with its blocking gates and their next actions. */

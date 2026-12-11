@@ -34,7 +34,11 @@ function adoptionResult(outcome: HostCommandOutcome): WorkflowAdoption {
     return { kind: "unknown", reason: "adoption result disagrees with its exit status" };
   return result.state === "passed"
     ? { kind: "passed" }
-    : { kind: "failed", reason: "a placed repository is not FFFlow-adopted" };
+    : {
+        kind: "failed",
+        reason: "a placed repository is not FFFlow-adopted",
+        repositories: result.failed_repositories,
+      };
 }
 
 function reconcileResult(outcome: HostCommandOutcome): WorkflowReconcile {

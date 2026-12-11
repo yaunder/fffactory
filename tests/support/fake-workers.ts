@@ -615,7 +615,7 @@ export function fakeWorker(
     install: async () => ({ kind: "done" }),
     reload: async () => ({ kind: "done" }),
     restart: async () => ({ kind: "done" }),
-    adoption: async () => ({ protocol_version: 1, state: "passed" }),
+    adoption: async () => ({ protocol_version: 1, state: "passed", failed_repositories: [] }),
     reconcileDispatch: async () => ({
       protocol_version: 1,
       state: "not_requested",

@@ -140,7 +140,9 @@ describe("the dispatch stage (dispatch §Requested versus active)", () => {
 
   test.each([...DISPATCH_GATES])("gate %s failing keeps dispatch inactive", async (gate) => {
     const adoption: WorkflowAdoption =
-      gate === "ffflow_adoption" ? { kind: "failed", reason: "no .ffflow" } : { kind: "passed" };
+      gate === "ffflow_adoption"
+        ? { kind: "failed", reason: "no .ffflow", repositories: ["product"] }
+        : { kind: "passed" };
     const { queue, calls } = fakeQueue({ adoption });
     const { outcomes } = await run([worker(FAILS[gate])], queue);
     expect(outcomes[0]?.kind).toBe("pending");
@@ -154,7 +156,9 @@ describe("the dispatch stage (dispatch §Requested versus active)", () => {
     const { queue, calls } = fakeQueue();
     let adopted = false;
     queue.adoption = async () =>
-      adopted ? { kind: "passed" } : { kind: "failed", reason: "no .fflow" };
+      adopted
+        ? { kind: "passed" }
+        : { kind: "failed", reason: "no .fflow", repositories: ["product"] };
 
     const first = await run([worker()], queue);
     expect(first.outcomes[0]?.kind).toBe("pending");

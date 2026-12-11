@@ -161,9 +161,15 @@ sudo -n /usr/local/libexec/fffactory-activate dispatch inspect
 
 The activator accepts no other dispatch action and always invokes the active
 root-owned release. `adoption` runs the dispatcher's adoption check in process
-([dispatch §The dispatcher](dispatch.md#the-dispatcher)): for each repository
-the placed-repository manifest places on the worker, the active release's FFFlow
-checker, dropped to `factory`; it does not launch work. `reconcile` reads the
+([dispatch §Adoption across targets](dispatch.md#adoption-across-targets)): for
+each repository the foreman's configuration (`/etc/fffactory/foreman.json`)
+carries, placed on any target, the active release's FFFlow checker, dropped to
+`factory`; it does not launch work. It answers `{"protocol_version": 1,
+"state": "passed" | "failed", "failed_repositories": [...]}`, the keys of the
+repositories that did not pass in the configuration's order, exit 0 when
+passed and 2 when failed; `failed_repositories` is an addition, read as none
+from a release before it. The configuration missing, invalid or another
+host's is an error, exit 1. `reconcile` reads the
 canonical desired dispatch projection from standard input. An active projection
 installs the skill, and removes the Python dispatcher a release before
 [#142](https://github.com/yaunder/fffactory/issues/142) installed at

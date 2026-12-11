@@ -313,18 +313,24 @@ async function placedOn(system: ApplySystem, host: string): Promise<readonly Dis
 }
 
 /**
- * Every placed repository's FFFlow adoption, for the activator's `dispatch adoption`, as root:
- * each check run as `factory` in its clean environment, all within the adoption's timeout.
- * Whether all passed; anything that fails the check itself is not passed.
+ * The FFFlow adoption of every repository the foreman's configuration carries, placed on any
+ * target, for the activator's `dispatch adoption` on the foreman's host, as root: each check run
+ * as `factory` in its clean environment, in the configuration's order, all within the adoption's
+ * timeout. A repository whose check fails in any way, refused, unstarted or out of time, is not
+ * passed, named. The configuration missing, invalid or another host's throws: never a default.
  */
-export async function rootAdoption(system: ApplySystem): Promise<boolean> {
-  try {
-    const run = asFactoryFromRoot(system, system.now().getTime() + ADOPTION_TIMEOUT_MS);
-    const repositories = await placedOn(system, system.hostname());
-    return (await adoptionReport(system, run, repositories)).adoption === "passed";
-  } catch {
-    return false;
+export async function rootAdoption(system: ApplySystem): Promise<AdoptionReport> {
+  const configuration = await foremanConfiguration(system, hostOf(system));
+  const run = asFactoryFromRoot(system, system.now().getTime() + ADOPTION_TIMEOUT_MS);
+  const failed: string[] = [];
+  for (const repository of configuration.repositories.map(asDispatched)) {
+    const passed = await adoptionRefusal(system, run, repository).then(
+      (refused) => refused === undefined,
+      () => false,
+    );
+    if (!passed) failed.push(repository.alias);
   }
+  return { adoption: failed.length === 0 ? "passed" : "failed", failed_repositories: failed };
 }
 
 /** What one tick reads and records as it goes. */

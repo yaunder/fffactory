@@ -47,13 +47,7 @@ import {
   string,
   TOKEN,
 } from "./protocol-fields";
-import {
-  type Lane,
-  type LaunchedWork,
-  type PendingRequest,
-  type Run,
-  type WorkerRuns,
-} from "./run";
+import type { Lane, LaunchedWork, PendingRequest, Run, WorkerRuns } from "./run";
 import { machineFacts, type MachineInventory, thenRerunApply } from "./status";
 import { type PeerView, resolveWorker } from "./tailnet";
 

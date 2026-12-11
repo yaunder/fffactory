@@ -565,7 +565,7 @@ describe("the Result and its Next block (plan-apply §Apply)", () => {
         githubCredential: "pending",
         githubDelivered: true,
         repositorySync: "ready",
-        ffflowAdoption: "passed",
+        ffflowAdoption: { kind: "passed" },
         paseoHealth: "healthy",
       },
       host("builder-1"),
@@ -782,6 +782,8 @@ describe("the Result and its Next block (plan-apply §Apply)", () => {
   });
 
   test("enrolled workers with pending or failed dispatch are not ready; a gate enrollment covers is said once", () => {
+    /** The repository each worker's adoption names, so no two next actions are the same. */
+    const repository = (key: string) => `repository-${key}`;
     const pending = (key: string, github: EnrollmentState): DispatchOutcome => {
       const state = dispatchState(
         true,
@@ -790,7 +792,7 @@ describe("the Result and its Next block (plan-apply §Apply)", () => {
           githubCredential: github,
           githubDelivered: false,
           repositorySync: "ready",
-          ffflowAdoption: "failed",
+          ffflowAdoption: { kind: "failed", repositories: [repository(key)] },
           paseoHealth: "healthy",
         },
         host(key),
@@ -822,10 +824,9 @@ describe("the Result and its Next block (plan-apply §Apply)", () => {
       ],
     });
     const { out, err } = streams(appliedLines(result, APPLY, PLAIN));
-    const adoption = (key: string) =>
-      `A placed repository on ${host(key)} does not pass FFFlow adoption`;
-    const adopt =
-      "Adopt FFFlow (`.ffflow/config.yaml`) on the placed repositories and rerun `fffactory apply`";
+    const adoption = (key: string) => `Repository ${repository(key)} does not pass FFFlow adoption`;
+    const adopt = (key: string) =>
+      `Adopt FFFlow (\`.ffflow/config.yaml\`) on ${repository(key)}, then rerun \`fffactory apply\``;
     expect(out).toEqual([
       "",
       RESULT,
@@ -847,8 +848,8 @@ describe("the Result and its Next block (plan-apply §Apply)", () => {
       // A failed dispatch fails the run, but its next action stays on standard output.
       "",
       NEXT,
-      `  builder-1: ${adoption("builder-1")}: ${adopt}`,
-      `  builder-2: ${adoption("builder-2")}: ${adopt}`,
+      `  builder-1: ${adoption("builder-1")}: ${adopt("builder-1")}`,
+      `  builder-2: ${adoption("builder-2")}: ${adopt("builder-2")}`,
       `  builder-3: ${paseo}`,
       "",
       "  On builder-2, log in as factory (tailnet SSH policy must allow it):",
@@ -871,7 +872,7 @@ describe("the Result and its Next block (plan-apply §Apply)", () => {
         githubCredential: "enrolled",
         githubDelivered: false,
         repositorySync: "pending",
-        ffflowAdoption: "passed",
+        ffflowAdoption: { kind: "passed" },
         paseoHealth: "healthy",
       },
       host("builder-1"),

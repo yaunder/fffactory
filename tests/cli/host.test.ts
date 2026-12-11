@@ -149,7 +149,11 @@ describe("fffactory host dispatch", () => {
     };
     const worker = fakeWorker(inspection(HOST), {
       isRoot: () => true,
-      adoption: async () => ({ protocol_version: 1, state: "failed" }),
+      adoption: async () => ({
+        protocol_version: 1,
+        state: "failed",
+        failed_repositories: ["product"],
+      }),
       reconcileDispatch: async () => pending,
       inspectDispatch: async () => ({
         protocol_version: 1,
@@ -160,7 +164,13 @@ describe("fffactory host dispatch", () => {
     });
     const adoption = harness(new MemoryInstanceStore(), {}, { worker });
     expect(await run(["host", "dispatch", "adoption"], adoption.context)).toBe(2);
-    expect(adoption.out).toEqual([dispatchAdoptionJson({ protocol_version: 1, state: "failed" })]);
+    expect(adoption.out).toEqual([
+      dispatchAdoptionJson({
+        protocol_version: 1,
+        state: "failed",
+        failed_repositories: ["product"],
+      }),
+    ]);
     const reconcile = harness(new MemoryInstanceStore(), {}, { worker });
     expect(await run(["host", "dispatch", "reconcile"], reconcile.context)).toBe(2);
     expect(reconcile.out).toEqual([dispatchInspectionJson(pending)]);
@@ -172,6 +182,19 @@ describe("fffactory host dispatch", () => {
     const { context, out } = harness(new MemoryInstanceStore());
     expect(await run(["host", "dispatch", "inspect"], context)).toBe(1);
     expect(out).toEqual([]);
+  });
+
+  test("an adoption without the foreman's configuration fails, exit 1, printing no answer (dispatch §Adoption across targets)", async () => {
+    const worker = fakeWorker(inspection(HOST), {
+      isRoot: () => true,
+      adoption: async () => {
+        throw new Error("/etc/fffactory/foreman.json is missing");
+      },
+    });
+    const { context, out, err } = harness(new MemoryInstanceStore(), {}, { worker });
+    expect(await run(["host", "dispatch", "adoption"], context)).toBe(1);
+    expect(out).toEqual([]);
+    expect(err).toEqual(["fffactory: /etc/fffactory/foreman.json is missing"]);
   });
 });
 

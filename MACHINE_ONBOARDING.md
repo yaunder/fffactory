@@ -617,7 +617,9 @@ factory's foreman on that host, which requests dispatch there
 ([foreman §Placement](docs/specs/foreman.md#placement)). A repository must
 already have adopted FFFlow on its declared branch (`.ffflow/config.yaml`):
 synchronization leaves an unadopted one untouched, and dispatch stays pending
-until every placed repository passes the adoption check.
+until every repository placed on any worker passes the adoption check, which
+the foreman's host runs; the `ffflow_adoption` gate names each repository that
+fails.
 
 ```json
 "repositories": [

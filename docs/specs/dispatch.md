@@ -46,7 +46,7 @@ entry here and in `DISPATCH_GATES`.
 | `worker_release` | The workers stage installed and verified the release. | pending until a rerun installs and verifies it; in apply a worker the workers stage did not install never reaches the gates ([Skipped workers](#skipped-workers)), so this gate guards in depth |
 | `github_credential` | The worker's verification found GitHub enrolled for `factory`. | pending, naming the exact GitHub enrollment steps, or, for a GitHub token factory.json delivers to the host, storing a valid one and applying it ([readiness §Enrollment](readiness.md#enrollment)) |
 | `repository_sync` | The repository stage synchronized every placed checkout ([repositories §Repository readiness](repositories.md#repository-readiness-and-dispatch)). | pending until the reported checkouts are resolved |
-| `ffflow_adoption` | The `WorkflowQueue` reports FFFlow adoption passes for the placed repositories. | pending until the placed repositories adopt FFFlow |
+| `ffflow_adoption` | The `WorkflowQueue` reports FFFlow adoption passes for every repository placed on any target, checked on the foreman's host ([below](#adoption-across-targets)). | pending until those repositories adopt FFFlow, naming each that failed, never the host |
 | `paseo_health` | The control-plane stage found Paseo healthy. | pending until Paseo is healthy |
 
 A missing GitHub credential is the common case: dispatch cannot pull work
@@ -55,6 +55,59 @@ next action. The adoption and Paseo-health gates read the `WorkflowQueue` and
 the control-plane stage; an input the adapter could not read (an unreachable
 worker, a timed-out check) is unknown, which blocks the gate rather than
 guessing dispatch ready.
+
+The gates judge the foreman's host, the one host dispatch is requested on: its
+release, its GitHub credential, its Paseo health and its own repository sync.
+Another target's sync and Paseo health are the tick's, never a gate: an
+unreadable target is skipped and a refused preparation tries the next
+candidate ([Choosing a target](#choosing-a-target)), so one unhealthy worker
+never stops dispatch factory-wide.
+
+### Adoption across targets
+
+`ffflow_adoption` alone covers every target: the activator's unchanged
+`dispatch adoption` word, run on the foreman's host, reads the
+[foreman's configuration](foreman.md#its-configuration)
+(`/etc/fffactory/foreman.json`) and checks every repository it carries,
+placed on any target, the foreman's host's own or not, as the tick does
+([The dispatcher](#the-dispatcher)). The configuration is the `foreman`
+install step's, written in the workers stage, so it is there by the time the
+dispatch stage asks; missing, invalid, or placing the foreman on another
+host, the check is an error, never a default: the activator's operation exits
+1 and the gate is unknown (`FFFlow adoption could not be checked on
+HOSTNAME`).
+
+A failure names the repositories that did not pass, by key in factory.json's
+`repositories[]` order, never the host that checked them: `Repository product
+does not pass FFFlow adoption`, `Repositories product and tools do not pass
+FFFlow adoption`, its next action ``Adopt FFFlow (`.ffflow/config.yaml`) on
+product, then rerun `fffactory apply` ``. A worker on a release before the
+names answers none (`A placed repository does not pass FFFlow adoption`). A
+repository placed only on another worker that fails adoption keeps dispatch
+pending as one placed on the foreman's host does.
+
+A foreman's host that places no repository passes `repository_sync`: the
+repository stage sends it a manifest placing nothing, which synchronizes
+([repositories §Repository readiness](repositories.md#repository-readiness-and-dispatch)).
+With every repository on the other targets adopted, its dispatch becomes
+active.
+
+Tested in `tests/domain/dispatch-readiness.test.ts` (the words for one, two
+and three repositories, none named, and unknown naming the host),
+`tests/domain/dispatch-projection.test.ts` (the answer's
+`failed_repositories`, absent read as none, and its refusals),
+`tests/infrastructure/ffflow-github-workflow-queue.test.ts` (the names carried
+to the stage), `tests/host/dispatch.test.ts` (the configuration's repositories
+checked, one placed only on another worker included, the host's manifest
+never read, none checked when it carries none, a check that fails to start or
+runs out of time naming its repository, and the configuration missing,
+invalid or another host's an error checking nothing), `tests/cli/host.test.ts`
+(that error exiting 1, no answer printed),
+`tests/application/apply-factory-pipeline.test.ts` (a foreman's host placing
+nothing synchronized and active, adoption asked of it alone; and pending,
+naming a repository placed only on another worker that fails adoption) and
+`assets/steps/repositories/tests/sync-repositories.sh` (a manifest placing
+nothing synchronizes).
 
 ## Activation
 
@@ -425,10 +478,14 @@ line on standard error, and what it launched before stays launched.
 `--adoption-only` reads only the foreman's configuration and runs only the
 adoption checks, over its repositories: it prints `{"adoption": "passed" |
 "failed", "failed_repositories": [...]}`, exit 0 when all passed and 2
-otherwise. The activator's `dispatch adoption` runs the same checks in
-process as root, each dropped to `factory` in its clean environment, all
-within 15 minutes, and is `passed` only when every repository its host's
-manifest places passed ([The `WorkflowQueue` connector](#the-workflowqueue-connector)).
+otherwise. The activator's `dispatch adoption` runs the same checks over the
+same configuration's repositories, in process as root, each dropped to
+`factory` in its clean environment, all within 15 minutes: `passed` only when
+every one passed, otherwise `failed` naming each that did not, a check that
+could not start or ran out of time among them; the configuration missing,
+invalid or another host's fails it, exit 1
+([Adoption across targets](#adoption-across-targets),
+[The `WorkflowQueue` connector](#the-workflowqueue-connector)).
 
 Tested in `tests/host/dispatcher.test.ts`, in process against the foreman's
 host laid out in a temporary root: a real local Git remote standing in for
@@ -663,8 +720,11 @@ FFFactory owns the FFFlow/GitHub readiness logic for now, isolated behind the
 (`infrastructure/ffflow-github-workflow-queue.ts`) can invoke only the fixed
 root activator operations `dispatch adoption`, `dispatch reconcile` and
 `dispatch inspect`. Adoption runs the dispatcher's adoption check in process
-([The dispatcher](#the-dispatcher)): it checks every placed repository with the
-active release's FFFlow checker, as `factory`, and launches no work. Reconcile streams the canonical desired
+([The dispatcher](#the-dispatcher)): on the foreman's host, it checks every
+repository the foreman's configuration carries, placed on any target, with the
+active release's FFFlow checker, as `factory`, launches no work, and answers
+the keys of those that failed, which the adapter passes to the gate
+([Adoption across targets](#adoption-across-targets)). Reconcile streams the canonical desired
 projection on standard input. The worker installs the release assets, drops to
 `factory` for Paseo and repository operations, persists the projection and
 observed result, and reports `active` only after the real schedule matches.

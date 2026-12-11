@@ -89,7 +89,10 @@ Rules:
   `targetsDispatchSummary`'s, per target per lane. It names no backend's command, flag, label or
   environment. `--adoption-only` runs the adoption check alone over the configuration's
   repositories; `rootAdoption` is the same check, in process for the activator's `dispatch
-  adoption`, as root, each check dropped to `factory`, over the host's manifest.
+  adoption`, as root, each check dropped to `factory`, over the same configuration's
+  repositories, placed on any target (the configuration missing, invalid or another host's
+  thrown, never a default), naming each that failed, one whose check could not start or ran out
+  of time among them; never the host's manifest.
 - `host dispatch prepare ALIAS --json` is the dispatcher's preparation of one placed checkout on
   request (`docs/specs/host-protocol.md` §dispatch prepare), run as `factory` by the foreman,
   never through the activator; it refuses root, in the command and here. `prepareCheckout` is the
@@ -261,9 +264,10 @@ Rules:
   system error's code at most (`systemCode`, `errorCode`, else `unexpected error`), and how a
   command ended (`ended`), never its output.
 - `host dispatch` runs only through the activator's fixed `adoption`, `reconcile` and
-  `inspect` actions and shares that lock. Adoption is `dispatcher.ts`'s `rootAdoption`. It
-  installs only the active release's assets (the skill; it removes the Python dispatcher an
-  earlier release left at `/usr/local/bin/factory-dispatch`, its TODO),
+  `inspect` actions and shares that lock. Adoption is `dispatcher.ts`'s `rootAdoption`, its
+  answer naming the repositories that failed (`failed_repositories`). It installs only the
+  active release's assets (the skill; it removes the Python dispatcher an earlier release left at
+  `/usr/local/bin/factory-dispatch`, its TODO),
   persists canonical desired and observed state, and drops to `factory` for FFFlow and
   repository commands. It reaches the trigger only through `DispatchTrigger` from the one
   selection point, naming no trigger command or environment: on a reconcile it inspects the
