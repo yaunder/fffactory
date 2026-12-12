@@ -9,8 +9,14 @@
  * unless its inventory cannot be read, that the foreman cannot read fails. Pure: the host reads the targets
  * (`src/host/foreman-read.ts`), the CLI runs the inspection (`src/application/verify-factory.ts`).
  */
-import { busyDispatched, type PerLane } from "./dispatch-policy";
-import { canonicalForemanTarget, type ForemanTarget, readForemanTarget } from "./host-projection";
+import { busyDispatched, type PerLane, perLane } from "./dispatch-policy";
+import {
+  canonicalForemanTarget,
+  canonicalRepository,
+  type ForemanTarget,
+  readForemanRepositories,
+  readForemanTarget,
+} from "./host-projection";
 import {
   remoteCommand,
   SERVICE_STATES,
@@ -26,6 +32,7 @@ import {
   parseFactoryId,
   parseHostKey,
   readDispatchSettings,
+  type Repository,
 } from "./instance";
 import {
   array,
@@ -40,14 +47,7 @@ import {
   string,
   TOKEN,
 } from "./protocol-fields";
-import {
-  type Lane,
-  type LaunchedWork,
-  type PendingRequest,
-  type Run,
-  WORK_KINDS,
-  type WorkerRuns,
-} from "./run";
+import type { Lane, LaunchedWork, PendingRequest, Run, WorkerRuns } from "./run";
 import { machineFacts, type MachineInventory, thenRerunApply } from "./status";
 import { type PeerView, resolveWorker } from "./tailnet";
 
@@ -67,8 +67,9 @@ export interface ConfiguredTarget extends ForemanTarget {
 
 /**
  * The foreman's configuration: the factory and the host it is placed on, its dispatch settings as
- * factory.json declares them (`foreman.dispatch`, none defaulted), and the host projection's
- * targets, every host the factory declares, the foreman's own among them.
+ * factory.json declares them (`foreman.dispatch`, none defaulted), every repository placed on some
+ * host, and the host projection's targets, every host the factory declares, the foreman's own
+ * among them, each with the keys it places.
  */
 export interface ForemanConfiguration {
   readonly protocol_version: typeof HOST_PROTOCOL_VERSION;
@@ -76,6 +77,8 @@ export interface ForemanConfiguration {
   /** The host the foreman is placed on: `foreman.host`. */
   readonly host_key: HostKey;
   readonly dispatch: DispatchSettings;
+  /** Every repository some host places, in factory.json's `repositories[]` order. */
+  readonly repositories: readonly Repository[];
   readonly targets: readonly ConfiguredTarget[];
 }
 
@@ -102,20 +105,34 @@ function readConfiguration(document: Fields): ForemanConfiguration {
   const hostKey = parsed(parseHostKey(asText(document.host_key)), "host_key");
   const dispatch = readDispatchSettings(document.dispatch);
   if (dispatch === undefined) throw new Invalid("dispatch is missing or malformed");
+  const repositories = readForemanRepositories(document.repositories, "repositories");
+  const carried = repositories.map(({ key }) => key);
+  if (!distinct(carried)) throw new Invalid("repositories name a repository twice");
   const targets = array(document.targets, "targets").map((target, index) =>
     readConfiguredTarget(target, factoryId, `targets[${index}]`),
   );
+  targets.forEach(({ repositories: placed = [] }, index) => {
+    if (!distinct(placed))
+      throw new Invalid(`targets[${index}].repositories name a repository twice`);
+    if (!placed.every((key) => carried.includes(key)))
+      throw new Invalid(
+        `targets[${index}].repositories name a repository the configuration does not carry`,
+      );
+  });
   const keys = targets.map(({ key }) => key);
-  if (new Set(keys).size !== keys.length) throw new Invalid("targets name a host twice");
+  if (!distinct(keys)) throw new Invalid("targets name a host twice");
   if (!keys.includes(hostKey)) throw new Invalid("host_key names no target");
   return {
     protocol_version: HOST_PROTOCOL_VERSION,
     factory_id: factoryId,
     host_key: hostKey,
     dispatch,
+    repositories,
     targets,
   };
 }
+
+const distinct = (keys: readonly string[]): boolean => new Set(keys).size === keys.length;
 
 /** Reads `/etc/fffactory/foreman.json`'s text. Its problems quote no value. */
 export function parseForemanConfiguration(text: string): DocumentParse<ForemanConfiguration> {
@@ -124,7 +141,8 @@ export function parseForemanConfiguration(text: string): DocumentParse<ForemanCo
 
 /**
  * `/etc/fffactory/foreman.json`'s text: its fields in order, the dispatch settings' in
- * factory.json's (`canonicalDispatchSettings`) and the targets canonical, with one final newline.
+ * factory.json's (`canonicalDispatchSettings`), the repositories and the targets canonical, with
+ * one final newline.
  */
 export function foremanConfigurationText(configuration: ForemanConfiguration): string {
   const document = {
@@ -132,6 +150,7 @@ export function foremanConfigurationText(configuration: ForemanConfiguration): s
     factory_id: configuration.factory_id,
     host_key: configuration.host_key,
     dispatch: canonicalDispatchSettings(configuration.dispatch),
+    repositories: configuration.repositories.map(canonicalRepository),
     targets: configuration.targets.map(canonicalForemanTarget),
   };
   return `${JSON.stringify(document, null, 2)}\n`;
@@ -245,9 +264,6 @@ export function stuckAgents(reads: readonly TargetRead[]): TargetStuck[] {
       })),
   }));
 }
-
-const perLane = (count: (lane: Lane) => number): PerLane =>
-  Object.fromEntries(WORK_KINDS.map((lane) => [lane, count(lane)])) as Record<Lane, number>;
 
 /** Dispatch status: the foreman's placement and settings, and each target's lane occupancy. */
 export function dispatchStatus(

@@ -150,7 +150,7 @@ backend's `runs` ([execution backend §The `ExecutionBackend` contract](executio
 which `host control-plane activity`, `host agents`
 ([host protocol §agents](host-protocol.md#agents)) and the dispatcher's capacity
 and duplicate checks ask, and the remote one the foreman reads another host
-with ([execution backend §Reading a remote target](execution-backend.md#reading-a-remote-target)),
+with ([execution backend §A remote target](execution-backend.md#a-remote-target)),
 know Paseo's statuses, both through the one mapping below (`paseoAgentState`);
 no dispatcher code reads one ([dispatch §Capacity](dispatch.md#capacity)). The worker's adapter lists every agent
 with `paseo ls --global --background --json`, then those dispatch launched

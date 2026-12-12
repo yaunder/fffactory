@@ -161,9 +161,15 @@ sudo -n /usr/local/libexec/fffactory-activate dispatch inspect
 
 The activator accepts no other dispatch action and always invokes the active
 root-owned release. `adoption` runs the dispatcher's adoption check in process
-([dispatch §The dispatcher](dispatch.md#the-dispatcher)): for each repository
-the placed-repository manifest places on the worker, the active release's FFFlow
-checker, dropped to `factory`; it does not launch work. `reconcile` reads the
+([dispatch §Adoption across targets](dispatch.md#adoption-across-targets)): for
+each repository the foreman's configuration (`/etc/fffactory/foreman.json`)
+carries, placed on any target, the active release's FFFlow checker, dropped to
+`factory`; it does not launch work. It answers `{"protocol_version": 1,
+"state": "passed" | "failed", "failed_repositories": [...]}`, the keys of the
+repositories that did not pass in the configuration's order, exit 0 when
+passed and 2 when failed; `failed_repositories` is an addition, read as none
+from a release before it. The configuration missing, invalid or another
+host's is an error, exit 1. `reconcile` reads the
 canonical desired dispatch projection from standard input. An active projection
 installs the skill, and removes the Python dispatcher a release before
 [#142](https://github.com/yaunder/fffactory/issues/142) installed at
@@ -289,7 +295,7 @@ one more, read-only command, run over SSH unprivileged as `fffactory-admin`, as
 ```
 
 Four subcommands go neither over SSH nor through the activator, each run as
-`factory`: the dispatch skill runs `host dispatch run`, the worker's dispatcher
+`factory`: the dispatch skill runs `host dispatch run`, the foreman's dispatcher
 ([dispatch run](#dispatch-run)); the Python dispatcher of a release before it
 runs `host agents` ([agents](#agents)); the log archive's timer runs `host
 collect --once` ([collect](#collect)); and the foreman's service runs `host
@@ -443,18 +449,34 @@ on standard input and kept as `/var/lib/fffactory/host.json`:
       "mode": "default",
       "cwd": "/home/factory"
     },
+    "repositories": [
+      {
+        "key": "product",
+        "remote": "https://github.com/example/product",
+        "path": "product",
+        "branch": "main"
+      },
+      {
+        "key": "tools",
+        "remote": "https://github.com/example/tools",
+        "path": "tools",
+        "branch": "main"
+      }
+    ],
     "targets": [
       {
         "key": "builder-1",
         "hostname": "fff-aaaa1111-builder-1",
         "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-1-AbCdEf",
-        "lanes": { "epic": 1, "issue": 1 }
+        "lanes": { "epic": 1, "issue": 1 },
+        "repositories": ["product"]
       },
       {
         "key": "builder-2",
         "hostname": "fff-aaaa1111-builder-2",
         "paseo_password_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-builder-2-AbCdEf",
-        "lanes": { "epic": 2, "issue": 0 }
+        "lanes": { "epic": 2, "issue": 0 },
+        "repositories": ["tools", "product"]
       }
     ]
   }
@@ -491,15 +513,21 @@ in factory.json's order (`canonicalDispatchSettings`), `{}` when it declares
 none, never defaulted; the worker reads it by factory.json's own rule
 (`readDispatchSettings`) and refuses it missing or malformed
 (`foreman.dispatch is missing or malformed`), or out of order.
+Its `repositories` are every entry of `repositories[]` some host places, once,
+in `repositories[]`'s order: `key`, `remote`, `path` and `branch`, in this
+order, `[]` when none is placed. The worker reads each by factory.json's own
+rule (`readRepository`) and refuses one missing or malformed by its index
+alone (`foreman.repositories[N] is missing or malformed`), never quoting it.
 Its `targets` are every host `hosts[]` declares, in its order, the foreman's
 own host among them (`foremanTargetsOf`): `key`, `hostname`
 (`<factory ID>-<key>`, its tailnet name), `paseo_password_secret` (that
-host's ARN, never the password) and `lanes` (`epic`, `issue`), each target's
-fields in this order, a field the host does not declare left out, never
-defaulted. The worker reads each target's key, ARN and lanes in the formats
-factory.json's validation gives them, and refuses a `hostname` that is not
-the projection's factory ID and the target's key. It is an addition, so the
-protocol version is kept. On the worker, the `foreman` step reads it, to
+host's ARN, never the password), `lanes` (`epic`, `issue`) and
+`repositories` (the keys the host places, in `hosts[].repositories` order),
+each target's fields in this order, a field the host does not declare left
+out, never defaulted. The worker reads each target's key, ARN, lanes and
+placed keys in the formats factory.json's validation gives them, and refuses a
+`hostname` that is not the projection's factory ID and the target's key. Both
+are additions, so the protocol version is kept. On the worker, the `foreman` step reads it, to
 install the foreman ([§The foreman step](#the-foreman-step)).
 The projection holds no secret material, and never appears in an argument, a
 plan or a log.
@@ -509,8 +537,9 @@ reads its Tailscale key only at first boot, through Terraform, and the
 operator's Tailscale admin client, `tailscale.admin_client_secret`, never
 reaches a worker
 ([secrets §The Tailscale admin client](secrets.md#the-tailscale-admin-client)).
-Repositories and dispatch travel in their own documents
-([repositories](repositories.md), [dispatch](dispatch.md)).
+A worker's own repository manifest and dispatch travel in their own documents
+([repositories](repositories.md), [dispatch](dispatch.md)); the foreman's
+`repositories` only tell it where each is placed.
 
 Its text is canonical: keys in this order, two-space indented, one final
 newline. `host apply` refuses any other text, so the file it keeps has exactly
@@ -523,12 +552,12 @@ control-plane plan digests only that part
 ([control plane §Planned state](control-plane.md#planned-state)), and `host
 inspect` reports its digest apart from the file's, so adding, changing or
 removing a credential reference, turning the log archive on or off, adding,
-removing or changing a host the foreman reads, or changing the foreman's
-dispatch settings, plans no Paseo change. `status`
-still compares the whole file's digest: a changed reference, the archive
-turned on or off, or a host added or removed or the foreman's dispatch
-settings changed (which changes the foreman's host's projection alone, every
-other host's staying byte for byte the same) is
+removing or changing a host the foreman reads, changing the foreman's
+dispatch settings, or placing a repository elsewhere, plans no Paseo change.
+`status` still compares the whole file's digest: a changed reference, the
+archive turned on or off, or a host added or removed, the foreman's dispatch
+settings changed or a placement changed (which changes the foreman's host's
+projection alone, every other host's staying byte for byte the same) is
 a configuration apply has not delivered yet, which the workers stage installs.
 
 There is one projection per host, built from factory.json's host as it
@@ -826,11 +855,13 @@ With `foreman` in the projection, in order:
 1. `/etc/fffactory/foreman.json` (`FOREMAN_CONFIGURATION`): the foreman's
    configuration ([foreman §Its configuration](foreman.md#its-configuration)),
    from the projection alone (`foremanConfigurationOf`): its `factory_id` and
-   `host_key`, `foreman.dispatch` as the projection carries it, and
-   `foreman.targets`, written by `foremanConfigurationText`, one final newline.
-   It is made only as the foreman reads it back (`parseForemanConfiguration`):
-   a target without `lanes`, the foreman's own host not among its targets, or
-   a host named twice fails the step before anything changes (`the foreman's
+   `host_key`, `foreman.dispatch` as the projection carries it,
+   `foreman.repositories` and `foreman.targets`, written by
+   `foremanConfigurationText`, one final newline. It is made only as the
+   foreman reads it back (`parseForemanConfiguration`): a target without
+   `lanes`, the foreman's own host not among its targets, a host named twice, a
+   repository carried twice, or a target placing one twice or one not carried
+   fails the step before anything changes (`the foreman's
    target KEY has no lanes`, `the foreman's configuration would be invalid:
    PROBLEM`). It holds ARNs, never a secret value.
 2. `/etc/systemd/system/fffactory-foreman.service`, the text below.
@@ -917,8 +948,10 @@ WantedBy=multi-user.target
 
 Tests: `tests/domain/foreman-installation.test.ts` reads every directive above
 from the unit text, and makes the configuration from the foreman's host's
-projection, read back by the foreman's own parser, none on another host and
-none from targets the foreman could not read; `tests/host/foreman-step.test.ts`
+projection, its placed repositories and each target's keys with it, read back
+by the foreman's own parser, none on another host and none from targets the
+foreman could not read, nor from a target naming a repository not carried or
+one carried twice; `tests/host/foreman-step.test.ts`
 runs the step over a worker in a temporary directory with a scripted
 `systemctl`, `tailscale` and `curl` (installing, a rerun restarting, the health
 wait within the budget, removing, a host that never had it, every failure, the
@@ -1402,8 +1435,8 @@ Unknown fails safe as busy does ([control plane §Pre-activation deferral](contr
 /opt/fffactory/current/bin/fffactory host dispatch run [--adoption-only]
 ```
 
-The worker's dispatcher ([dispatch §The dispatcher](dispatch.md#the-dispatcher)):
-the dispatch skill runs it on the worker as `factory`, from the declared
+The foreman's dispatcher ([dispatch §The dispatcher](dispatch.md#the-dispatcher)):
+the dispatch skill runs it on the foreman's host as `factory`, from the declared
 dispatch directory, with the active release's executable, and not through the
 activator, so a tick never waits on the host-operation lock and needs no root;
 the operator's fffactory never runs it. Its output is the dispatcher's, not a
@@ -1413,10 +1446,95 @@ timeline.
 | Run | Exit and output |
 | --- | --- |
 | As `factory`, the tick ran | 0, its JSON summary on standard output |
-| As `factory`, `--adoption-only` | 0 when every placed repository passed the adoption check, 2 when any failed, the adoption report on standard output |
+| As `factory`, `--adoption-only` | 0 when every repository the foreman's configuration carries passed the adoption check, 2 when any failed, the adoption report on standard output |
 | As `factory`, the tick failed | 1, nothing on standard output; `factory dispatch: <reason>` on one line on standard error |
 | As root | 1, nothing: `fffactory host dispatch run: run it as factory, never root; the dispatch skill runs it` on standard error |
 | With anything else | 1, nothing |
+
+## dispatch prepare
+
+```text
+/opt/fffactory/current/bin/fffactory host dispatch prepare ALIAS --json [--hold]
+```
+
+The dispatcher's preparation of one placed checkout, on request
+([dispatch §The dispatcher](dispatch.md#the-dispatcher)): the foreman runs it
+on a worker as `factory`, with the active release's executable, to bring the
+checkout it launches from to its declared remote branch. The foreman runs it
+with `--hold`, in a Paseo terminal on the worker
+([execution backend §Preparing](execution-backend.md#preparing)). It is not run through
+the activator, and it takes no lock, neither the host-operation lock nor the
+dispatch lock, which the foreman's tick holds on its own host while it asks.
+The operator's fffactory never runs it. It needs no dispatch projection, host
+configuration or dispatch directory: it reads only the worker's own repository
+manifest (`REPOSITORY_MANIFEST_PATH`), for the repository placed on its host
+(its hostname up to the first dot) by `ALIAS`, and decides the checkout's path
+from it; the caller names nothing else. In order, as the dispatcher's own
+preparation, one function for both (`prepareCheckout`, `src/host/dispatcher.ts`):
+
+1. The release's repository program plans, then applies, the placed checkouts
+   (`sync-repositories.sh --plan`, then `--apply`, given
+   `FACTORY_REPOSITORY_ROOT`).
+2. The checkout must be the clean primary clone the manifest declares (not a
+   link, its own Git top level, the declared GitHub remote, the declared
+   branch, nothing uncommitted or untracked).
+3. It fetches `origin BRANCH` (`git fetch --no-tags`).
+4. HEAD must be at `origin/BRANCH`.
+
+Each command runs in the environment and directory it was started with, the
+checkout's Git commands in the checkout, within 15 minutes. The first refusal
+ends it, with today's reason: the repository program's own (`DIRTY`, `BRANCH`,
+`AHEAD`, `DIVERGED`, a wrong origin, a link in place of the checkout, each with
+the command that refused), or the checkout's (`not a primary checkout`, `wrong
+origin remote`, `checkout is dirty`, `checkout is not at origin/BRANCH`, ...).
+
+It prints one document on one line of standard output
+(`src/domain/dispatch-preparation.ts`, `preparationJson`), not versioned:
+
+```json
+{"prepared":{"repository":"product","checkout":"/workspace/repos/product","base":"origin/main"}}
+{"refused":{"repository":"product","reason":"... DIVERGED product local main diverged from origin/main; left untouched"}}
+```
+
+`repository` is the alias asked, `checkout` the checkout's absolute path and
+`base` `origin/BRANCH`, where its HEAD is. An alias the manifest does not place
+on the host is refused, `the repository is not placed on this host`
+(`NOT_PLACED`), running nothing.
+
+With `--hold`, once it has printed its document, prepared or refused, it prints
+nothing more and stays alive until it is killed, or until
+`PREPARATION_HOLD_MS` (5 minutes) has passed, then exits 0. A terminal's
+daemon discards the terminal and its screen the moment its command exits
+([research §A command in a terminal](../research/paseo-0.20.x.md#a-command-in-a-terminal-for-remote-preparation)),
+so the document must outlast its printing for the foreman to read it; the
+foreman reads it within a poll, a second or two, then kills it. The bound is
+for a foreman that died or lost its connection first: the worker's terminal
+ends on its own within minutes. Killed (`SIGHUP`, which a terminal's kill
+sends, `SIGTERM` or `SIGINT`), it exits as any interrupted fffactory does
+(`cli/interrupts.ts`): `Interrupted: stopping running tools.` on standard
+error, and 128 + the signal number. A failure never holds: its one line on
+standard error, exit 1, so the foreman sees the terminal end without a
+document. Without `--hold` it exits once it has printed, as a manual run
+expects. The command the foreman sends is fixed in one place
+(`preparationCommand`, `src/domain/dispatch-preparation.ts`): this
+executable, these arguments and `--hold`, for an alias only.
+
+| Run | Exit and output |
+| --- | --- |
+| As `factory`, prepared or refused | 0, the document on one line of standard output; nothing on standard error |
+| As `factory`, prepared or refused, with `--hold` | the document, then nothing until killed (128 + the signal number, the interrupt notice on standard error) or until `PREPARATION_HOLD_MS` has passed (0) |
+| As `factory`, it failed (the manifest missing, unreadable, not JSON or invalid, its host absent from it, a command that did not finish) | 1, nothing on standard output; `fffactory host dispatch prepare: <reason>` on one line on standard error; never held |
+| As root | 1, nothing: `fffactory host dispatch prepare: run it as factory, never root; the foreman runs it` on standard error |
+| Without exactly one repository alias (a repository key's format), which is never echoed | 1, nothing: `fffactory host dispatch prepare: name one repository alias` on standard error |
+| Without `--json`, or with anything else | 1, nothing |
+
+`parsePreparation` reads the document back for the foreman from a target's
+output: its last non-empty line, whatever precedes it, stripped, which must be
+the document alone: exactly one of `prepared` and `refused`, `repository` an
+alias, `checkout` an absolute path without a control character, `base`
+`origin/` and a branch without whitespace or a control character, and `reason`
+not empty. Fields it does not know are ignored. A malformed document is named by
+its field, never quoted.
 
 ## agents
 
@@ -1428,8 +1546,8 @@ The Python dispatcher of a release before
 [#142](https://github.com/yaunder/fffactory/issues/142) read its agents here
 for its capacity check; until an upgraded worker's dispatch reconcile replaces
 it, it runs this on the new release (`TODO(re-evaluate when no worker runs a
-release from before #142)`). `host dispatch run` asks the execution backend in
-process instead ([dispatch §Capacity](dispatch.md#capacity)). The operator's
+release from before #142)`). `host dispatch run` reads every target's runs
+through the dispatch-target port instead ([dispatch §Capacity](dispatch.md#capacity)). The operator's
 fffactory never runs it. It runs on the worker as `factory`, with the active
 release's executable, and not through the activator, so it never waits on the
 host-operation lock and needs no root. It changes nothing.
@@ -1600,6 +1718,7 @@ byte and read back by the CLI side over the transport.
 | Domain | `src/domain/host-projection.ts` | The host projection, its canonical text and its parser. Pure. |
 | Domain | `src/domain/control-plane.ts` | fffactory's agent states, the busy rule (`workerActivity`), the activity and action documents, `activityJson`, `parseActivityDocument`. Pure. |
 | Domain | `src/domain/dispatch-projection.ts` | The dispatch projection, adoption and inspection documents, their parsers, and fixed inspect command. Pure. |
+| Domain | `src/domain/dispatch-preparation.ts` | `host dispatch prepare`'s document (`Preparation`), `preparationJson`, `parsePreparation` and `NOT_PLACED`; the command the foreman sends (`preparationCommand`), its hold (`PREPARATION_HOLD_MS`), and what a target answers the foreman (`TargetPreparation`). Pure. |
 | Domain | `src/domain/installation.ts` | `INSTALL_STEPS`, step results, the install state rule, the apply document and record, `Installation`, and reading the activator's answer. Pure. |
 | Domain | `src/domain/collector-installation.ts` | The collector's service and timer text, limits, state directory and configuration from the projection. Pure. |
 | Domain | `src/domain/readiness.ts` | The verify document, enrollment states, and the next actions the CLI names ([readiness](readiness.md)). Pure. |
@@ -1625,7 +1744,7 @@ byte and read back by the CLI side over the transport.
 | Worker | `src/host/unit-step.ts` | What the `collector` and `foreman` steps share: `systemctl` within the step's budget, and root's files written, removed and looked at. |
 | Worker | `src/host/verify.ts` | `workerVerifier`: the verifiers and enrollment checks. |
 | Worker | `src/host/dispatch.ts` | Dispatch adoption, installation, reconciliation and checked observation through the dispatch trigger, with privilege drop, and registering the placed checkouts through the execution backend after the schedule. |
-| Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host dispatch run`, the dispatcher, and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
+| Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host dispatch run`, the dispatcher, `host dispatch prepare`, its preparation of one checkout on request (`prepareCheckout`, which the foreman's tick asks a target for), and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
 | Worker | `src/host/dispatch-trigger.ts`, `src/host/paseo-trigger.ts` | `DispatchTrigger` and its one selection point; `paseoTrigger`, the Paseo adapter running the schedule reconciler as `factory` ([dispatch trigger](dispatch-trigger.md)). |
 | Worker | `src/host/work.ts` | `workerWork`: the work inspection, over the worker's working trees under the repository root and the execution backend's workspace roots, as `factory`, read-only, and the archive's backlog, from the collector's checkpoint and its discovery (`discoverSources` in `src/host/collect.ts`), as root. |
 | Worker | `src/host/control-plane.ts` | `workerControlPlane`: the control-plane activity, install, reload and restart, and `host agents`: privilege, the projection and the password read by reference, the rest asked of the execution backend. |
@@ -1636,7 +1755,7 @@ byte and read back by the CLI side over the transport.
 | Worker | `src/host/foreman-server.ts` | `workerForeman`: `host foreman serve`, the foreman's MCP server ([foreman §The MCP surface](foreman.md#the-mcp-surface)). |
 | Worker | `src/host/endpoint.ts` | `workerEndpoint`: all worker endpoints together. |
 | Worker | `assets/steps/` | The wrapped install steps, the pins and the plugin manifest. |
-| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch run, work, agents, collect and foreman serve operations. |
+| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch run, dispatch prepare, work, agents, collect and foreman serve operations. |
 
 Tests: `tests/host/protocol-contract.test.ts` is the contract: four worker
 filesystems (`tests/host/worker-scenarios.ts`: installed with enrollment
@@ -1663,12 +1782,28 @@ backend's runs over a scripted Paseo (the auth wrapper run as itself, in
 `factory`'s environment, the budget each command is given, an unreadable list),
 and `tests/cli/host.test.ts` its exit statuses and refusals, `host dispatch
 run`'s (its summary, its adoption report and exit 2, a failed tick's one line,
-root refused), and `host collect`'s
+root refused), `host dispatch prepare`'s (its document on one line, prepared or
+refused, a failure's one line, root and anything but one alias refused, no
+argument echoed; with `--hold`, the document then a hold of
+`PREPARATION_HOLD_MS`, never without it, after a failure or a refused
+invocation, and, in its own process with real signal handling,
+`support/prepare-hold-main.ts`, holding after its document until `SIGTERM` or
+`SIGHUP`, then exiting 143 or 129 at once), and `host collect`'s
 lines, exit statuses and refusals (root, no `--once`), and `host foreman
 serve`'s (its line, serving until its server closes, a failure's one line, root
 refused); `tests/host/collection.test.ts`
 runs `host collect --once` itself against a loopback instance metadata service
-and stub STS and S3 ([collector §Credentials and publishing](collector.md#credentials-and-publishing)). The other direction, a document the CLI sends, is
+and stub STS and S3 ([collector §Credentials and publishing](collector.md#credentials-and-publishing)).
+`tests/host/dispatcher.test.ts` runs `host dispatch prepare` itself over the
+dispatcher's temporary-root worker (a checkout brought to `origin/BRANCH` and
+prepared; each refusal: dirty, a wrong remote or branch, ahead, diverged, a
+link, the remote moved on after the sync; an unplaced alias; the same refusal
+as the tick's for the same checkout; the manifest's failures; root; no
+projection, configuration or lock needed), and
+`tests/domain/dispatch-preparation.test.ts` the document's round trip and its
+parser (the last non-empty line, each malformed field named, never quoted), and
+the command the foreman sends (the fixed executable and arguments with
+`--hold`, anything but an alias refused) and the hold's bound. The other direction, a document the CLI sends, is
 `tests/host/fixtures/dispatch-not-requested.json`, the projection that stops
 dispatch ([dispatch §Stopping dispatch](dispatch.md#stopping-dispatch)): the
 CLI side builds it byte for byte, and the worker side parses it without loss.
@@ -1682,13 +1817,15 @@ a factory with the log archive: the CLI side projects it byte for byte, and the
 worker side parses it without loss and `host inspect` reports its control-plane
 part's digest apart, that of the projection without the archive.
 So is `tests/host/fixtures/projection-foreman.json`, the foreman's host's
-projection with its targets, the same way, its control-plane part that of the
-projection without them; `tests/domain/host-projection.test.ts` holds the rest
-of `foreman`'s rule (the foreman's host alone, none without a foreman, every
-declared host as a target, a host added changing the foreman's host's
-projection alone and never its control-plane part, each malformed target
-refused), and `tests/application/plan-control-plane.test.ts` a host added or
-removed planning no Paseo change.
+projection with its placed repositories and its targets, each with the keys it
+places, the same way, its control-plane part that of the projection without
+them; `tests/domain/host-projection.test.ts` holds the rest of `foreman`'s rule
+(the foreman's host alone, none without a foreman, every declared host as a
+target, every placed repository once in `repositories[]`'s order, a host added
+or a placement changed changing the foreman's host's projection alone and never
+its control-plane part, each malformed target, repository or placement refused
+without quoting a value), and `tests/application/plan-control-plane.test.ts` a
+host added or removed, or a placement changed, planning no Paseo change.
 `tests/host/fixtures/dispatch-registered.json`, a reconcile's inspection with
 its repository registration, goes the first way: the worker's `dispatch
 reconcile` produces it byte for byte from a scripted schedule and Paseo, and the

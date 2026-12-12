@@ -17,13 +17,9 @@ import {
 import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
 import type { Run, WorkerRuns } from "../../src/domain/run";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
-import {
-  type Clock,
-  foremanReads,
-  readForemanConfiguration,
-  readTargets,
-  systemClock,
-} from "../../src/host/foreman-read";
+import { type Clock, systemClock } from "../../src/host/clock";
+import { foremanReads, readForemanConfiguration, readTargets } from "../../src/host/foreman-read";
+import { readTarget } from "../support/fake-dispatch-target";
 
 const FACTORY = "fff-aaaa1111" as FactoryId;
 
@@ -48,6 +44,7 @@ const CONFIGURATION: ForemanConfiguration = {
   factory_id: FACTORY,
   host_key: ANSWERED.key,
   dispatch: { enabled: false },
+  repositories: [],
   targets: [ANSWERED, SLOW, FAILING, UNREADABLE, EMPTY],
 };
 
@@ -68,14 +65,13 @@ const LEAKY = "connect ECONNREFUSED 100.64.0.7:6767 password=hunter2";
 /** Fake targets by key, recording each read as it starts. */
 function fakeTargets(answers: Readonly<Record<string, () => Promise<WorkerRuns>>>) {
   const started: string[] = [];
-  const targetOf = (configured: ConfiguredTarget): DispatchTarget => ({
-    runs: () => {
+  const targetOf = (configured: ConfiguredTarget): DispatchTarget =>
+    readTarget(() => {
       started.push(configured.key);
       const answer = answers[configured.key];
       if (answer === undefined) throw new Error(LEAKY);
       return answer();
-    },
-  });
+    });
   return { started, targetOf };
 }
 

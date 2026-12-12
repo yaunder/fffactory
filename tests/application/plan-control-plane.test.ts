@@ -206,6 +206,24 @@ describe("control-plane planning", () => {
     expect((await planKeeping(keeping(after, true), INSTANCE))[0]?.changes).toEqual([]);
   });
 
+  test("a placement change plans no Paseo change on the foreman's host", async () => {
+    // The example factory places its one repository on its one host, the foreman's.
+    const unplaced: FactoryInstance = {
+      ...INSTANCE,
+      hosts: (INSTANCE.hosts ?? []).map((host) => ({ ...host, repositories: [] })),
+    };
+    const before = projectHost(INSTANCE, TARGET.factoryId, TARGET.release, HOST);
+    const after = projectHost(unplaced, TARGET.factoryId, TARGET.release, {
+      ...HOST,
+      repositories: [],
+    });
+    expect(before.foreman?.repositories).toHaveLength(1);
+    expect(after.foreman?.repositories).toEqual([]);
+    expect(after.foreman?.targets[0]?.repositories).toEqual([]);
+    expect((await planKeeping(keeping(before, true), unplaced))[0]?.changes).toEqual([]);
+    expect((await planKeeping(keeping(after, true), INSTANCE))[0]?.changes).toEqual([]);
+  });
+
   test("a change to the foreman's dispatch settings plans no Paseo change on its host", async () => {
     // The example factory's foreman has dispatch disabled.
     const foreman = INSTANCE.foreman;

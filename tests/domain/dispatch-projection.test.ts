@@ -110,16 +110,53 @@ describe("the versioned dispatch host protocol", () => {
         JSON.stringify({ protocol_version: 1, state: "pending", blockers: [], changed: false }),
       ),
     ).toBeUndefined();
-    expect(parseDispatchAdoption('{"protocol_version":1,"state":"passed"}')).toEqual({
-      protocol_version: 1,
-      state: "passed",
-    });
+    expect(
+      parseDispatchAdoption('{"protocol_version":1,"state":"passed","failed_repositories":[]}'),
+    ).toEqual({ protocol_version: 1, state: "passed", failed_repositories: [] });
+    expect(
+      parseDispatchAdoption(
+        '{"protocol_version":1,"state":"failed","failed_repositories":["product","tools"]}',
+      ),
+    ).toEqual({ protocol_version: 1, state: "failed", failed_repositories: ["product", "tools"] });
     expect(parseDispatchAdoption('{"protocol_version":2,"state":"passed"}')).toBeUndefined();
   });
 
+  test("reads an adoption result without names, as a release before them printed it, naming none", () => {
+    expect(parseDispatchAdoption('{"protocol_version":1,"state":"passed"}')).toEqual({
+      protocol_version: 1,
+      state: "passed",
+      failed_repositories: [],
+    });
+    expect(parseDispatchAdoption('{"protocol_version":1,"state":"failed"}')).toEqual({
+      protocol_version: 1,
+      state: "failed",
+      failed_repositories: [],
+    });
+  });
+
+  test.each([
+    ["a passed one naming a repository", { state: "passed", failed_repositories: ["product"] }],
+    ["names that are no list", { state: "failed", failed_repositories: "product" }],
+    ["a name that is no repository key", { state: "failed", failed_repositories: ["a b"] }],
+    ["a name that is no text", { state: "failed", failed_repositories: [1] }],
+    ["a name twice", { state: "failed", failed_repositories: ["product", "product"] }],
+  ])("refuses an adoption result with %s", (_name, fields) => {
+    expect(
+      parseDispatchAdoption(JSON.stringify({ protocol_version: 1, ...fields })),
+    ).toBeUndefined();
+  });
+
   test("binds each observed state to its host-command exit status", () => {
-    expect(dispatchAdoptionExitCode({ protocol_version: 1, state: "passed" })).toBe(0);
-    expect(dispatchAdoptionExitCode({ protocol_version: 1, state: "failed" })).toBe(2);
+    expect(
+      dispatchAdoptionExitCode({ protocol_version: 1, state: "passed", failed_repositories: [] }),
+    ).toBe(0);
+    expect(
+      dispatchAdoptionExitCode({
+        protocol_version: 1,
+        state: "failed",
+        failed_repositories: ["product"],
+      }),
+    ).toBe(2);
     expect(dispatchInspectionExitCode({ protocol_version: 1, state: "none" })).toBe(2);
     expect(
       dispatchInspectionExitCode({

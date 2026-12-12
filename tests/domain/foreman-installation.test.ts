@@ -54,13 +54,21 @@ const FACTORY_ID = "fff-aaaa1111" as FactoryId;
 const RELEASE = "0.3.0" as Release;
 const password = (key: string) =>
   `arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/paseo-password-${key}-AbCdEf` as SecretReference;
+const PRODUCT = {
+  key: "product",
+  remote: "https://github.com/example/product",
+  path: "product",
+  branch: "main",
+};
 const PLACED: FactoryInstance = {
   schema_version: 2,
+  repositories: [PRODUCT],
   hosts: [
     {
       key: "builder-1" as HostKey,
       lanes: { epic: 1, issue: 1 },
       paseo_password_secret: password("builder-1"),
+      repositories: ["product"],
     },
     {
       key: "builder-2" as HostKey,
@@ -146,7 +154,7 @@ describe("the foreman's service (host protocol §The foreman step)", () => {
 });
 
 describe("the foreman's configuration from the host projection (host protocol §The foreman step)", () => {
-  test("is what the foreman's host is told: its placement, dispatch settings and targets", () => {
+  test("is what the foreman's host is told: its placement, dispatch settings, repositories and targets", () => {
     const [, projection] = projectHosts(PLACED, FACTORY_ID, RELEASE);
     if (projection === undefined) throw new Error("expected the foreman's host's projection");
     const configured = foremanConfigurationOf(projection);
@@ -157,12 +165,14 @@ describe("the foreman's configuration from the host projection (host protocol §
         factory_id: FACTORY_ID,
         host_key: "builder-2" as HostKey,
         dispatch: { enabled: true, cron: "*/15 * * * *", model: "claude-sonnet-5" },
+        repositories: [PRODUCT],
         targets: [
           {
             key: "builder-1" as HostKey,
             hostname: "fff-aaaa1111-builder-1",
             paseo_password_secret: password("builder-1"),
             lanes: { epic: 1, issue: 1 },
+            repositories: ["product"],
           },
           {
             key: "builder-2" as HostKey,
@@ -202,6 +212,7 @@ describe("the foreman's configuration from the host projection (host protocol §
       undefined,
       {
         dispatch: {},
+        repositories: [],
         targets: [
           {
             key: "builder-1" as HostKey,
@@ -228,6 +239,7 @@ describe("the foreman's configuration from the host projection (host protocol §
       undefined,
       {
         dispatch: {},
+        repositories: [],
         targets: [
           {
             key: "builder-2" as HostKey,
@@ -253,11 +265,47 @@ describe("the foreman's configuration from the host projection (host protocol §
       undefined,
       undefined,
       undefined,
-      { dispatch: {}, targets: [target, target] },
+      { dispatch: {}, repositories: [], targets: [target, target] },
     );
     expect(foremanConfigurationOf(twice)).toEqual({
       kind: "unconfigurable",
       reason: "the foreman's configuration would be invalid: targets name a host twice",
+    });
+  });
+
+  test("cannot be made unless every repository a target places is carried, once", () => {
+    const told = (repositories: (typeof PRODUCT)[], placed: string[]) =>
+      foremanConfigurationOf(
+        hostProjection(
+          FACTORY_ID,
+          "builder-1" as HostKey,
+          RELEASE,
+          undefined,
+          undefined,
+          undefined,
+          {
+            dispatch: {},
+            repositories,
+            targets: [
+              {
+                key: "builder-1" as HostKey,
+                hostname: "fff-aaaa1111-builder-1",
+                lanes: { epic: 1, issue: 1 },
+                repositories: placed,
+              },
+            ],
+          },
+        ),
+      );
+    expect(told([PRODUCT], ["product"]).kind).toBe("configured");
+    expect(told([], ["product"])).toEqual({
+      kind: "unconfigurable",
+      reason:
+        "the foreman's configuration would be invalid: targets[0].repositories name a repository the configuration does not carry",
+    });
+    expect(told([PRODUCT, PRODUCT], ["product"])).toEqual({
+      kind: "unconfigurable",
+      reason: "the foreman's configuration would be invalid: repositories name a repository twice",
     });
   });
 });

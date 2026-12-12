@@ -275,9 +275,14 @@ let the admin console validate it before saving.
   Tailscale authorization is the network boundary; the Paseo password is the
   application boundary.
 - **The second grant** lets the factory's tag reach its own hosts on 6767, so
-  the foreman reads every worker's agents. Without it, `fffactory apply` fails
-  its verification of the foreman for each worker it cannot read, naming this
-  grant ([plan and apply §Verifying the foreman](docs/specs/plan-apply.md#verifying-the-foreman)).
+  the foreman reads every worker's agents and prepares and launches work on
+  each, its own host included: every dispatch target needs it, and nothing else
+  between hosts
+  ([foreman §Dispatching across targets](docs/specs/foreman.md#dispatching-across-targets)).
+  Without it, `fffactory apply` fails its verification of the foreman for each
+  worker it cannot read, naming this grant
+  ([plan and apply §Verifying the foreman](docs/specs/plan-apply.md#verifying-the-foreman)),
+  and the dispatcher skips the work of every repository such a worker places.
 - **The SSH rule** lets the operator log in as `fffactory-admin`, the account
   every `fffactory` command uses on a worker, and as `factory`, the runtime
   account whose credentials [step 8](#8-enroll-the-workers-accounts) enrolls
@@ -617,7 +622,9 @@ factory's foreman on that host, which requests dispatch there
 ([foreman §Placement](docs/specs/foreman.md#placement)). A repository must
 already have adopted FFFlow on its declared branch (`.ffflow/config.yaml`):
 synchronization leaves an unadopted one untouched, and dispatch stays pending
-until every placed repository passes the adoption check.
+until every repository placed on any worker passes the adoption check, which
+the foreman's host runs; the `ffflow_adoption` gate names each repository that
+fails.
 
 ```json
 "repositories": [
@@ -654,6 +661,49 @@ ask for permissions through Paseo, to be answered from an enrolled client.
 Then `fffactory validate`, `fffactory plan`, and, once the plan is approved,
 `fffactory apply --plan-id ID`.
 
+**The foreman on a node of its own.** `foreman.host` may name a host that
+places no repositories, while the hosts placing them take the work
+([instance configuration §A host that runs only the foreman](docs/specs/instance-configuration.md#a-host-that-runs-only-the-foreman)).
+Declare it as any other host, with no `repositories`, and bring it up through
+steps 6 to 9 as a worker: it runs Paseo, whose schedule runs the dispatcher,
+and the foreman reaches it as a target. Completeness still asks its
+`instance_type`, `root_volume_gib`, `lanes` and `paseo_password_secret`;
+placing nothing, it never takes work, so `{ "epic": 0, "issue": 0 }` lanes say
+so. The dispatcher reads GitHub there with the factory-wide GitHub credential:
+`credentials.github_token_secret`, delivered when set and its
+`interactive_logins` does not list `github`, or else a human's `gh` login. The
+dispatch schedule's agent runs there with `foreman.dispatch`'s provider, so
+enroll its accounts as step 8 does. The second grant of [step 5](#5-prepare-the-tailnet)
+already lets it reach every worker on `tcp:6767`. Its `repository_sync` gate
+passes, placing nothing; `ffflow_adoption` checks every repository placed on
+any worker, on the foreman's node
+([dispatch §Adoption across targets](docs/specs/dispatch.md#adoption-across-targets)).
+Every launch from a foreman-only node is remote, and the foreman preparing and
+launching on another worker over the tailnet is not yet verified on a live
+factory
+([execution backend §Preparing](docs/specs/execution-backend.md#preparing)).
+
+```json
+"hosts": [
+  {
+    "key": "foreman-1",
+    "instance_type": "t3.medium",
+    "root_volume_gib": 50,
+    "lanes": { "epic": 0, "issue": 0 },
+    "paseo_password_secret": "arn:aws:secretsmanager:…"
+  },
+  {
+    "key": "builder-1",
+    "instance_type": "m7i.xlarge",
+    "root_volume_gib": 200,
+    "lanes": { "epic": 1, "issue": 1 },
+    "paseo_password_secret": "arn:aws:secretsmanager:…",
+    "repositories": ["app"]
+  }
+],
+"foreman": { "host": "foreman-1", "dispatch": { "enabled": true, … } }
+```
+
 **Done when** apply exits 0 with the repositories `synchronized` and dispatch
 `active` for the worker, its Result's `Foreman` row reading `The foreman on
 KEY reads every worker`, and `fffactory status` exits 0, its `Foreman:` line
@@ -686,8 +736,8 @@ merge the pull request yourself.
 
 A standalone FFFlow task works the same way: apply `ready` to an open issue
 labelled `ffflow-task` and no `epic-<id>`, and the dispatcher starts an agent
-running `/fff:work-issue <n>` in the host's `issue` lane, beside any epic
-running in the `epic` lane. Its work branch is the issue's `Branch:` line, or
+running `/fff:work-issue <n>` in the `issue` lane of a worker placing its
+repository, beside any epic running in the `epic` lane. Its work branch is the issue's `Branch:` line, or
 `issue/<n>` without one. An `epic-<id>` task is never dispatched on its own:
 mark its epic ready instead.
 
@@ -708,22 +758,33 @@ skipped when:
   login carries its `<!-- fffactory:dispatched … -->` marker. To dispatch it
   again, delete that comment on the epic's issue; an existing run or
   `epic/<id>` branch still holds it;
-- the host's epic lane is full (`host cap reached`): as many epic agents as
-  its `lanes.epic` in factory.json, started by dispatch, are working or need
-  input, or `lanes.epic` is 0. Wait for one to finish its turn, answer its
-  permission request, or raise the slots and apply;
-- a Paseo agent already dispatched for the epic still exists: the epic stays
-  skipped while it does;
-- the repository fails the FFFlow adoption check, or its checkout is not
-  clean, on its declared branch and remote: every ready epic in the
+- a worker placing its repository cannot be read (`a target placing the
+  repository could not be read: KEY`): a run there cannot be ruled out. Only
+  the work of the repositories that worker places is skipped;
+- no worker placing its repository has a free slot in the epic lane (`host
+  cap reached`): on each, as many epic agents as its `lanes.epic` in
+  factory.json, started by dispatch, are working or need input, or
+  `lanes.epic` is 0. Wait for one to finish its turn, answer its permission
+  request, or raise the slots and apply;
+- a Paseo agent already dispatched for the epic still exists, on any worker:
+  the epic stays skipped while it does;
+- the repository fails the FFFlow adoption check on its declared branch and
+  remote (`FFFlow adoption check failed: REASON`): every ready epic in the
   repository is skipped;
-- repository synchronization fails for any repository placed on the host
-  (an unadopted branch, a dirty, ahead or diverged checkout, a wrong branch
-  or remote, or a failed clone or fetch), or the checkout is still not at
-  its remote branch's tip after synchronization: the epic about to start is
-  skipped, and so is every later one, in any repository on the host, while
-  the cause remains. A checkout that is only behind is fast-forwarded, not
-  skipped.
+- no worker placing its repository prepared its checkout (`no target prepared
+  the checkout: KEY refused: REASON; KEY unknown: REASON`). Each candidate
+  worker, most free slots first, synchronizes its checkout, which must then
+  be clean, on its declared branch and remote, at its remote branch's tip. A
+  worker that refuses (an unadopted branch, a dirty, ahead or diverged
+  checkout, a wrong branch or remote, or a failed clone or fetch) or whose
+  answer cannot be had hands the epic to the next; it is skipped only once
+  every one failed, each named with why. A checkout that is only behind is
+  fast-forwarded, not refused;
+- its run could not be started on the worker that prepared it (`the epic's
+  run could not be started on KEY: REASON`): no other worker is tried this
+  tick, since the run may still start there, and its slot there stays taken
+  until the tick ends. The next run's duplicate check sees the agent if it
+  started.
 
 A standalone issue is skipped when:
 
@@ -732,16 +793,20 @@ A standalone issue is skipped when:
   mentions it (`task #<n> has open PR #<p>`);
 - it is `picked up by dispatch`: delete that comment on the issue to dispatch
   it again; an existing run still holds it;
-- the host's issue lane is full (`issue lane full`): as many issue agents as
-  its `lanes.issue`, started by dispatch, are working or need input, or
-  `lanes.issue` is 0. A full epic lane never holds an issue;
-- a Paseo agent already dispatched for the issue still exists;
-- its repository's adoption, checkout or synchronization fails, as for an
+- no worker placing its repository has a free slot in the issue lane (`issue
+  lane full`): on each, as many issue agents as its `lanes.issue`, started by
+  dispatch, are working or need input, or `lanes.issue` is 0. A full epic lane
+  never holds an issue;
+- a Paseo agent already dispatched for the issue still exists, on any worker;
+- a worker placing its repository cannot be read, its repository's adoption
+  check fails, no worker prepared its checkout, or its run could not be
+  started (`the issue's run could not be started on KEY: REASON`), as for an
   epic.
 
-A run whose worker cannot read its own agents (the execution backend's, asked
-by `fffactory host dispatch run`) fails before it starts anything, its error
-naming why ([dispatch §Capacity](docs/specs/dispatch.md#capacity)).
+A worker whose agents cannot be read never fails the run: it exits 0, its
+summary lists the worker under `unknown` with why, and the work of
+repositories it does not place proceeds
+([dispatch §Choosing a target](docs/specs/dispatch.md#choosing-a-target)).
 
 Resolve the cause; the next scheduled run considers the work again. Never
 start an agent by hand to work around a skip.
@@ -951,6 +1016,11 @@ leaving an empty factory), declare its replacement with the size you want, and
 run `fffactory apply`; the failed-first-boot recovery above rebuilds one in
 place. A worker's root
 volume, with its credentials, checkouts and any uncommitted work, is deleted
-with its instance: treat Git as the durability boundary. Second workers, a
-rollout policy and the companion skill are M3 items
-([design §Milestones](docs/designs/fffactory-v2.md#milestones)).
+with its instance: treat Git as the durability boundary. A rollout policy and
+the companion skill are M3 items
+([design §Milestones](docs/designs/fffactory-v2.md#milestones)); a second
+worker is declared as the first, and the foreman dispatches across every worker
+([foreman §Dispatching across targets](docs/specs/foreman.md#dispatching-across-targets)),
+though its preparing and launching on another worker over the tailnet is not
+yet verified on a live factory
+([execution backend §Preparing](docs/specs/execution-backend.md#preparing)).

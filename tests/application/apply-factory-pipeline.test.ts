@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { applyFactory, type FactoryApplyRequest } from "../../src/application/apply-factory";
 import type { ControlPlane } from "../../src/application/control-plane";
-import type { WorkflowQueue } from "../../src/application/workflow-queue";
+import type { WorkflowAdoption, WorkflowQueue } from "../../src/application/workflow-queue";
 import type { Approval } from "../../src/application/approval";
 import { factoryStatus } from "../../src/application/status";
 import { planFactory } from "../../src/application/plan-factory";
@@ -149,7 +149,9 @@ describe("apply's full pipeline (dispatch §Requested versus active, §End-to-en
 
   test("a failing gate (FFFlow adoption) keeps dispatch pending and the factory not ready", async () => {
     const { controlPlane } = fakeControlPlane("healthy", agentsIn());
-    const { queue, reconcile } = fakeQueue({ adoption: { kind: "failed", reason: "no .ffflow" } });
+    const { queue, reconcile } = fakeQueue({
+      adoption: { kind: "failed", reason: "no .ffflow", repositories: ["product"] },
+    });
     const {
       deps,
       request,
@@ -787,6 +789,7 @@ describe("a lane change on the foreman's host (dispatch §Capacity, foreman §Pl
       ...held,
       foreman: {
         dispatch: held.foreman.dispatch,
+        repositories: held.foreman.repositories,
         targets: held.foreman.targets.map((target) => ({
           ...target,
           lanes: { epic: 2, issue: 1 },
@@ -1099,5 +1102,116 @@ describe("verifying the foreman's reach (plan-apply §Verifying the foreman)", (
     if (result.kind !== "applied") throw new Error(`expected applied, got ${result.kind}`);
     expect(result.verification?.foreman).toBeUndefined();
     expect(fleet.transport.calls.some(({ command }) => command.includes("foreman"))).toBe(false);
+  });
+});
+
+describe("a foreman's host placing no repository (dispatch §Gate matrix, plan-apply §Apply)", () => {
+  const B2 = `${FACTORY}-builder-2`;
+
+  /** The foreman on builder-1, which places nothing; builder-2 alone places `product`. */
+  function foremanPlacingNothing(): FactoryInstance {
+    const base = requestingDispatch("builder-1");
+    return {
+      ...base,
+      hosts: [
+        ...(declaring("builder-1").hosts ?? []),
+        ...(declaring("builder-2").hosts ?? []).map((host) => ({
+          ...host,
+          repositories: ["product"],
+        })),
+      ],
+    };
+  }
+
+  /**
+   * Apply over both enrolled workers, the queue answering `adoption` and recording which host it
+   * was asked of.
+   */
+  async function applied(adoption: WorkflowAdoption) {
+    const { controlPlane } = fakeControlPlane("healthy", agentsIn());
+    const { queue } = fakeQueue({ changed: true, adoption });
+    const askedOf: string[] = [];
+    const recording: WorkflowQueue = {
+      ...queue,
+      adoption: async (worker) => {
+        askedOf.push(worker.hostname);
+        return queue.adoption(worker);
+      },
+    };
+    const enrolled = (name: string, key: string) =>
+      installableWorker(
+        appliedRecord(name, "0.3.0", { verification: verification(name, "enrolled") }),
+        { inspection: currentWorker(key) },
+      );
+    const fleet = workerFleet(["builder-1", "builder-2"], {
+      [B1]: enrolled(B1, "builder-1"),
+      [B2]: enrolled(B2, "builder-2"),
+    });
+    const world = factory({ hosts: ["builder-1", "builder-2"], workers: fleet });
+    const { now: _now, ...request } = planRequest();
+    const result = await applyFactory(
+      {
+        ...world.deps,
+        approval: approval(true),
+        interrupted: () => false,
+        controlPlane,
+        workflowQueue: recording,
+      },
+      {
+        ...request,
+        instance: foremanPlacingNothing(),
+        host: "operator-laptop",
+        clock: () => new Date(NOW.getTime() + 1000),
+      },
+    );
+    if (result.kind !== "applied") throw new Error(`expected applied, got ${result.kind}`);
+    // The manifest the repository stage streamed the foreman's host places nothing.
+    const manifests = fleet.transport.calls.filter(
+      ({ worker, command }) => worker.hostname === B1 && command.includes("repositories"),
+    );
+    const manifest = JSON.parse(new TextDecoder().decode(manifests[0]?.stdin));
+    expect(manifest).toMatchObject({ repositories: {}, repository_sets: { placed: [] } });
+    return { result, askedOf, lockStore: world.lockStore };
+  }
+
+  test("is synchronized, and once every repository on any worker passes adoption its dispatch becomes active", async () => {
+    const { result, askedOf } = await applied({ kind: "passed" });
+    expect(result.repositories?.map((r): string[] => [r.key, r.kind])).toEqual([
+      ["builder-1", "synchronized"],
+      ["builder-2", "synchronized"],
+    ]);
+    expect(result.dispatch?.map((d): string[] => [d.key, d.kind])).toEqual([
+      ["builder-1", "active"],
+      ["builder-2", "not_requested"],
+    ]);
+    // Adoption is the foreman's host's check alone, for every placed repository.
+    expect(askedOf).toEqual([B1]);
+    expect(result.verification?.ready).toBe(true);
+  });
+
+  test("a repository placed only on another worker failing adoption holds the foreman's dispatch pending, naming the repository", async () => {
+    const { result, askedOf, lockStore } = await applied({
+      kind: "failed",
+      reason: "a placed repository is not FFFlow-adopted",
+      repositories: ["product"],
+    });
+    expect(askedOf).toEqual([B1]);
+    const [foreman, other] = result.dispatch ?? [];
+    expect(other).toMatchObject({ key: "builder-2", kind: "not_requested" });
+    if (foreman?.kind !== "pending") throw new Error("expected the foreman's dispatch pending");
+    expect(foreman.blocking.map(({ gate, summary }) => [gate, summary])).toEqual([
+      ["ffflow_adoption", "Repository product does not pass FFFlow adoption"],
+    ]);
+    expect(foreman.nextActions).toEqual([
+      "Repository product does not pass FFFlow adoption: Adopt FFFlow (`.ffflow/config.yaml`) on product, then rerun `fffactory apply`",
+    ]);
+    expect(result.verification?.ready).toBe(false);
+    expect(lockStore.operationWrites.at(-1)).toMatchObject({
+      status: "partial",
+      dispatch: [
+        { key: "builder-1", status: "pending", blockers: ["ffflow_adoption"] },
+        { key: "builder-2", status: "not_requested" },
+      ],
+    });
   });
 });

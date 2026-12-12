@@ -27,7 +27,7 @@ const PASSING: DispatchGateInputs = {
   githubCredential: "enrolled",
   githubDelivered: false,
   repositorySync: "ready",
-  ffflowAdoption: "passed",
+  ffflowAdoption: { kind: "passed" },
   paseoHealth: "healthy",
 };
 
@@ -36,7 +36,7 @@ const FAILS: Readonly<Record<DispatchGate, Partial<DispatchGateInputs>>> = {
   worker_release: { releaseHealthy: false },
   github_credential: { githubCredential: "pending" },
   repository_sync: { repositorySync: "pending" },
-  ffflow_adoption: { ffflowAdoption: "failed" as AdoptionState },
+  ffflow_adoption: { ffflowAdoption: { kind: "failed", repositories: ["product"] } },
   paseo_health: { paseoHealth: "unhealthy" as PaseoHealth },
 };
 
@@ -124,6 +124,55 @@ describe("dispatch readiness gates (dispatch §Gate matrix)", () => {
     expect(results.map((result) => result.gate)).toEqual([...DISPATCH_GATES]);
     expect(results.every((result) => result.passed)).toBe(true);
     expect(results.every((result) => result.nextAction === null)).toBe(true);
+  });
+
+  test.each([
+    [
+      "one repository",
+      { kind: "failed", repositories: ["product"] },
+      "Repository product does not pass FFFlow adoption",
+      "Adopt FFFlow (`.ffflow/config.yaml`) on product, then rerun `fffactory apply`",
+    ],
+    [
+      "two repositories",
+      { kind: "failed", repositories: ["product", "tools"] },
+      "Repositories product and tools do not pass FFFlow adoption",
+      "Adopt FFFlow (`.ffflow/config.yaml`) on product and tools, then rerun `fffactory apply`",
+    ],
+    [
+      "three repositories",
+      { kind: "failed", repositories: ["product", "tools", "site"] },
+      "Repositories product, tools and site do not pass FFFlow adoption",
+      "Adopt FFFlow (`.ffflow/config.yaml`) on product, tools and site, then rerun `fffactory apply`",
+    ],
+    [
+      "none named, as a release before the names answers",
+      { kind: "failed", repositories: [] },
+      "A placed repository does not pass FFFlow adoption",
+      "Adopt FFFlow (`.ffflow/config.yaml`) on the placed repositories and rerun `fffactory apply`",
+    ],
+  ] as const)(
+    "a failed adoption with %s names the repositories, never the host that checked them",
+    (_name, ffflowAdoption: AdoptionState, summary, nextAction) => {
+      const state = dispatchState(true, { ...PASSING, ffflowAdoption }, HOSTNAME);
+      if (state.kind !== "pending") throw new Error("expected pending");
+      expect(state.blocking).toEqual([
+        { gate: "ffflow_adoption", passed: false, summary, nextAction },
+      ]);
+      expect(summary).not.toContain(HOSTNAME);
+    },
+  );
+
+  test("an adoption that could not be checked names the host that checks it", () => {
+    const state = dispatchState(
+      true,
+      { ...PASSING, ffflowAdoption: { kind: "unknown" } },
+      HOSTNAME,
+    );
+    if (state.kind !== "pending") throw new Error("expected pending");
+    expect(state.blocking.map(({ gate, summary }) => [gate, summary])).toEqual([
+      ["ffflow_adoption", `FFFlow adoption could not be checked on ${HOSTNAME}`],
+    ]);
   });
 
   test("describeDispatch names the state", () => {

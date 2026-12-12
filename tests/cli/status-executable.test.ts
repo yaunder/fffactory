@@ -232,12 +232,15 @@ describe("fffactory status executable", () => {
           // The foreman `examples/factory.json` places on its one host, and its dispatch settings.
           {
             dispatch: JSON.parse(await readFile(EXAMPLE, "utf8")).foreman.dispatch,
+            // The one repository it places on that host.
+            repositories: JSON.parse(await readFile(EXAMPLE, "utf8")).repositories,
             targets: [
               {
                 key: "builder-1" as HostKey,
                 hostname: "example-builder-1",
                 paseo_password_secret: password,
                 lanes: { epic: 1, issue: 1 },
+                repositories: ["factory"],
               },
             ],
           },

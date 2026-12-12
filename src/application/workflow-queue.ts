@@ -10,7 +10,10 @@ import type { DispatchInspection, DispatchProjection } from "../domain/dispatch-
  * never prints the trigger's output or a password.
  */
 export interface WorkflowQueue {
-  /** Whether FFFlow adoption passes for the worker's placed repositories. */
+  /**
+   * Whether FFFlow adoption passes for every repository placed on any target, checked on the
+   * foreman's host `worker`.
+   */
   adoption(worker: WorkerAddress): Promise<WorkflowAdoption>;
   /**
    * Reconcile dispatch on the worker to `active`: ensure its trigger exists when active and is
@@ -25,10 +28,17 @@ export interface WorkflowQueue {
   inspectDispatch(worker: WorkerAddress): Promise<DispatchInspection>;
 }
 
-/** FFFlow adoption for the placed repositories; a failure or unknown carries a short reason. */
+/**
+ * FFFlow adoption for the placed repositories; a failure or unknown carries a short reason, a
+ * failure also the keys of the repositories that did not pass (none from an older release).
+ */
 export type WorkflowAdoption =
   | { readonly kind: "passed" }
-  | { readonly kind: "failed"; readonly reason: string }
+  | {
+      readonly kind: "failed";
+      readonly reason: string;
+      readonly repositories: readonly string[];
+    }
   | { readonly kind: "unknown"; readonly reason: string };
 
 /** How reconciling dispatch ended; a failure carries a short reason, never daemon output. */

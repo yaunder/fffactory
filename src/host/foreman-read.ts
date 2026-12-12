@@ -22,6 +22,7 @@ import {
   type TargetStuck,
 } from "../domain/foreman";
 import type { WorkerRuns } from "../domain/run";
+import type { Clock } from "./clock";
 import type { DispatchTarget } from "./dispatch-target";
 import { errorCode } from "./failures";
 import type { WorkerSystem } from "./inspect";
@@ -51,23 +52,6 @@ export async function readForemanConfiguration(
       : `protocol version ${parsed.version} is not supported`;
   return { ok: false, reason: `${FOREMAN_CONFIGURATION} is invalid: ${problem}` };
 }
-
-/** A deadline: `expired` settles once its time has passed, unless cancelled first. */
-export interface Deadline {
-  readonly expired: Promise<void>;
-  cancel(): void;
-}
-
-/** The foreman's clock: a deadline `ms` from now. Tests give one they expire themselves. */
-export type Clock = (ms: number) => Deadline;
-
-export const systemClock: Clock = (ms) => {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, ms);
-  });
-  return { expired, cancel: () => clearTimeout(timer) };
-};
 
 export interface ReadOptions {
   /** Each target's read ends within this from when it starts, answered or not. */

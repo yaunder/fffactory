@@ -153,6 +153,33 @@ env FACTORY_REPOSITORY_ROOT="${test_root}/manifest-validation" \
   --host example-builder-1 --plan >"${test_root}/manifest-validation.out"
 assert_contains "${test_root}/manifest-validation.out" '0 ready, 0 missing'
 
+# A host placing no repository, as the CLI projects it (a foreman's host placing nothing): its
+# apply synchronizes, so the dispatch gate's repository_sync passes for it.
+placing_nothing_path="${test_root}/placing-nothing.json"
+cat >"${placing_nothing_path}" <<'JSON'
+{
+  "version": 2,
+  "repositories": {},
+  "repository_sets": {
+    "placed": []
+  },
+  "hosts": {
+    "example-builder-1": {
+      "repository_sets": ["placed"]
+    }
+  }
+}
+JSON
+env FACTORY_REPOSITORY_ROOT="${test_root}/manifest-validation" \
+  FACTORY_GH_BIN="${bin_dir}/gh" \
+  FACTORY_FFFLOW_CHECK_BIN="${script_dir}/../check-ffflow-adoption.sh" \
+  "${sync_script}" --manifest "${placing_nothing_path}" \
+  --host example-builder-1 --apply --json >"${test_root}/placing-nothing.json.out" \
+  || fail 'a host placing no repository did not synchronize'
+jq -e '. == {protocol_version: 1, state: "synchronized", unmanaged: []}' \
+  "${test_root}/placing-nothing.json.out" >/dev/null \
+  || fail "a host placing no repository reported: $(cat "${test_root}/placing-nothing.json.out")"
+
 git clone --quiet "${test_root}/remotes/factory.git" "${repository_root}/factory"
 git -C "${repository_root}/factory" remote set-url origin \
   https://github.com/yaunder/fffactory.git

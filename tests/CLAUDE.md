@@ -168,11 +168,14 @@ the real `WorkflowQueue` adapter over `fakeTransport`, the worker answering with
 `dispatchAnswer`. Nothing sleeps for
 real: a new worker's first boot is waited out with `fakeTailnet`'s view changing read by
 read, and `fakeTime`'s clock, which moves only when the stage sleeps (or `workerFleet`'s
-recorded sleeps); the CLI harness's `sleep` returns at once. The one real sleep is
+recorded sleeps); the CLI harness's `sleep` returns at once. The real sleeps are
 `support/apply-first-boot-main.ts`'s, an apply over the in-memory factory with
 `cli/interrupts.ts` wired to its own process, which `cli/apply-interrupted.test.ts` cuts
 short with SIGINT once apply says it waits: `main.ts` run from source has no worker
-executable, so it never reaches the wait. `cli/interrupts.ts` itself is tested over a
+executable, so it never reaches the wait; and `support/prepare-hold-main.ts`'s, `host dispatch
+prepare --json --hold` over a fake worker with the same wiring, which `cli/host.test.ts` cuts
+short with SIGTERM and SIGHUP once its document is printed: `main.ts` run from source reads
+this machine's own repository manifest, so it never reaches the hold. `cli/interrupts.ts` itself is tested over a
 stand-in process (`cli/interrupts.test.ts`). Expected JSON output lives in
 `cli/fixtures/` and is compared byte for byte; biome leaves `**/fixtures/**/*.json`
 alone, since its formatting would not be `JSON.stringify`'s.

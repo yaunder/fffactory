@@ -100,8 +100,11 @@ Its behavior is held by the shell test that ships beside it,
 Repository readiness gates dispatch: `ready` only when the sync run
 synchronized every placed checkout, `pending` otherwise. A dirty or divergent
 checkout therefore keeps dispatch pending until it is resolved and a later
-apply synchronizes the worker. The gate is pure; the dispatch stage reads it
-([dispatch](dispatch.md)).
+apply synchronizes the worker. A host that places no repository, such as a
+foreman's host placing nothing, is still sent its manifest, placing nothing,
+and its sync run synchronizes it: `ready`
+([dispatch §Adoption across targets](dispatch.md#adoption-across-targets)).
+The gate is pure; the dispatch stage reads it ([dispatch](dispatch.md)).
 
 ## Unmanaged checkouts
 

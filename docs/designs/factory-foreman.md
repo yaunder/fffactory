@@ -90,7 +90,10 @@ requires a clean primary checkout at `origin/BRANCH`
 ([dispatch §The dispatcher](../specs/dispatch.md#the-dispatcher)). On a
 remote target that preparation becomes a fixed worker operation the foreman
 invokes, as the `fffactory host` operations are fixed today
-([host protocol](../specs/host-protocol.md)).
+([host protocol](../specs/host-protocol.md)). Phase 5 shipped it as
+`host dispatch prepare`, run through the target's own Paseo daemon, the
+adoption check staying on the foreman's host, which needs no checkout for it
+([foreman §Dispatching across targets](../specs/foreman.md#dispatching-across-targets)).
 
 ## Rules and claims
 
@@ -113,8 +116,10 @@ fixed one of each (`LANES`,
 target's runs per lane from that target's backend, by today's busy rule, and
 launches on a target only into a free slot. Factory-wide caps are out of
 scope. Per-host lane slots have shipped (`hosts[].lanes`,
-[dispatch §Capacity](../specs/dispatch.md#capacity)); the foreman counting
-across targets has not.
+[dispatch §Capacity](../specs/dispatch.md#capacity)), and so has the foreman
+counting them across targets, each target's lanes from its own runs, an
+unreadable target offering no slot
+([dispatch §Per target](../specs/dispatch.md#per-target)).
 
 ## The MCP surface
 
@@ -216,8 +221,16 @@ its phase has shipped.
 2. **Schema v2: the foreman replaces `hosts[].dispatch`.** The foreman's host
    runs today's dispatcher for itself; apply removes dispatch elsewhere.
    - The exact `foreman` fields and their validation.
+     *Answered:* a top-level optional `foreman`, its required `host` naming a
+     declared host and `dispatch` holding schema 1's `hosts[].dispatch`
+     settings unchanged, every one required once `enabled`
+     ([foreman §Placement](../specs/foreman.md#placement)).
 3. **Lanes per worker.** Lane slots per host, read in place of `LANES`.
    - Lane bounds, and whether a lane may have 0 slots.
+     *Answered:* integers 0–16, 0 allowed, keeping a host off that kind of
+     work
+     ([instance configuration §Document, schema version 2](../specs/instance-configuration.md#document-schema-version-2),
+     [dispatch §Capacity](../specs/dispatch.md#capacity)).
 4. **The foreman service and the MCP read surface.** A service on the
    foreman's host reads every worker's runs and serves the read-only tools.
    - The MCP transport, and how the tailnet authorizes its clients.
@@ -231,11 +244,38 @@ its phase has shipped.
      verifies it, and `fffactory status` shows it.
 5. **Dispatch across workers.** The foreman launches on any target.
    - Target choice when several workers place a repository.
+     *Answered:* the listed targets placing it with a free slot in its lane,
+     most free slots first, ties in `hosts[]` order; a refused preparation
+     tries the next, a failed launch none; a target that could not be read
+     skips its repositories' work
+     ([dispatch §Choosing a target](../specs/dispatch.md#choosing-a-target)).
    - How the foreman invokes worker-side preparation remotely: SSH and a fixed
      host command, or an endpoint.
+     *Answered:* neither: through the target's own Paseo daemon, with the
+     password it already reads with, as a terminal in the checkout's workspace
+     running the release's fixed `host dispatch prepare ALIAS --json --hold`
+     ([host protocol §dispatch prepare](../specs/host-protocol.md#dispatch-prepare),
+     [execution backend §Preparing](../specs/execution-backend.md#preparing)).
+     The command holds after its document until the foreman kills it, since
+     Paseo 0.20.3 discards a terminal's screen when its command exits; and a
+     launch is `paseo run`'s own two requests, a worktree workspace and then
+     its agent, since 0.20.3 renames the branch of a worktree `agents.create`
+     makes ([execution backend §Launching](../specs/execution-backend.md#launching)).
+     Both re-plans are recorded in the
+     [phase 5 decisions](../roadmap/factory-foreman/phases/phase-5/decisions.md).
+     Preparation on a worker over the tailnet remains to be verified live.
    - The foreman's GitHub credential, and what the pickup marker's `worker=`
      names.
+     *Answered:* the factory-wide GitHub credential, delivered to the
+     foreman's host as to every host
+     ([instance configuration §A host that runs only the foreman](../specs/instance-configuration.md#a-host-that-runs-only-the-foreman));
+     `worker=` names the target the run was launched on
+     ([dispatch §The pickup comment](../specs/dispatch.md#the-pickup-comment)).
    - Which `hosts[]` fields a node that runs only the foreman needs.
+     *Answered:* every field completeness asks of any host, `instance_type`,
+     `root_volume_gib`, `lanes` and `paseo_password_secret`, and no
+     `repositories`; no field marks it
+     ([instance configuration §A host that runs only the foreman](../specs/instance-configuration.md#a-host-that-runs-only-the-foreman)).
 6. **The tick moves into the foreman; old dispatch removed; release.**
    - The foreman's trigger: an in-service timer, or a Paseo schedule on its
      host.

@@ -51,6 +51,9 @@ export function repositoryRegistration(
 
 const ROOT = `${WORK_ROOTS.repositories}/`;
 
+/** A placed repository's checkout by its path: under the repository root, as a worker places it. */
+export const placedCheckout = (path: string): string => `${ROOT}${path}`;
+
 /** A normalized absolute path under the repository root, as `placedCheckouts` makes them. */
 function isPlacedCheckout(path: string): boolean {
   return path.startsWith(ROOT) && isCheckoutPath(path.slice(ROOT.length));
@@ -70,7 +73,7 @@ function placedPaths(document: Fields): string[] {
     const path = record(repositories[key], key).path;
     if (typeof path !== "string" || !isCheckoutPath(path))
       throw new Invalid("a placed repository's path is invalid");
-    return `${ROOT}${path}`;
+    return placedCheckout(path);
   });
 }
 

@@ -68,6 +68,7 @@ export function workerEndpoint(
     reconcileDispatch: () => dispatch.reconcileDispatch(),
     inspectDispatch: () => dispatch.inspectDispatch(),
     runDispatch: (adoptionOnly) => dispatcher.runDispatch(adoptionOnly),
+    prepareDispatch: (alias) => dispatcher.prepareDispatch(alias),
     inspectWork: () => work.inspectWork(),
     collect: () => collector.collect(),
     serveForeman: () => foreman.serveForeman(),

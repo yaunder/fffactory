@@ -15,6 +15,20 @@
       "mode": "default",
       "cwd": "/home/factory"
     },
+    "repositories": [
+      {
+        "key": "product",
+        "remote": "https://github.com/example/product",
+        "path": "product",
+        "branch": "main"
+      },
+      {
+        "key": "tools",
+        "remote": "https://github.com/example/tools",
+        "path": "tools",
+        "branch": "main"
+      }
+    ],
     "targets": [
       {
         "key": "builder-1",
@@ -23,7 +37,10 @@
         "lanes": {
           "epic": 1,
           "issue": 1
-        }
+        },
+        "repositories": [
+          "product"
+        ]
       },
       {
         "key": "builder-2",
@@ -32,7 +49,11 @@
         "lanes": {
           "epic": 2,
           "issue": 0
-        }
+        },
+        "repositories": [
+          "tools",
+          "product"
+        ]
       }
     ]
   }

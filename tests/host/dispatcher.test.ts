@@ -1,25 +1,15 @@
 /**
- * The worker's dispatcher (`docs/specs/dispatch.md` §The dispatcher, §Capacity), the port of the
- * Python `factory-dispatch`, run in process as `factory` against a worker laid out in a
- * temporary root: a real local Git remote standing in for GitHub's (`insteadOf`), the release's
- * real FFFlow adoption check and repository program, a stand-in `gh` on the caller's PATH, and a
- * fake execution backend holding the test's runs (or, where a case goes through the Paseo
- * adapter end to end, the real one over a stand-in for its auth wrapper). Each case is one of
- * the Python tests', named in the epic's mapping. The exact Paseo commands are the adapter's,
- * proved in `paseo-backend.test.ts`.
+ * The foreman's dispatcher (`docs/specs/dispatch.md` §The dispatcher, §Capacity, §Choosing a
+ * target), the port of the Python `factory-dispatch` since extended across targets, run in process
+ * as `factory` against the foreman's host laid out in a temporary root: a real local Git remote
+ * standing in for GitHub's (`insteadOf`), the release's real FFFlow adoption check and repository
+ * program, a stand-in `gh` on the caller's PATH, and fake dispatch targets holding the test's runs,
+ * each preparing a checkout with the worker's own `host dispatch prepare` over the same root (a
+ * target's own manifest and checkouts, by its hostname). Each case is one of the Python tests', or
+ * one the targets add. The remote adapter's Paseo requests are `paseo-remote.test.ts`'s.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-  chmod,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type AgentState, parseActivityDocument } from "../../src/domain/control-plane";
@@ -29,9 +19,15 @@ import {
   dispatchProjectionJson,
 } from "../../src/domain/dispatch-projection";
 import { type Pickup, pickupComment } from "../../src/domain/dispatch-policy";
-import { hostProjection, hostProjectionJson } from "../../src/domain/host-projection";
+import { NOT_PLACED, type TargetPreparation } from "../../src/domain/dispatch-preparation";
+import {
+  FOREMAN_CONFIGURATION,
+  type ForemanConfiguration,
+  foremanConfigurationText,
+} from "../../src/domain/foreman";
 import { WORKER_PATHS } from "../../src/domain/host-protocol";
-import type { FactoryId, HostKey, Lanes, Release } from "../../src/domain/instance";
+import type { FactoryId, HostKey, Lanes, Release, Repository } from "../../src/domain/instance";
+import { HOST_PROTOCOL_VERSION } from "../../src/domain/protocol-fields";
 import {
   ADOPTION_CHECK,
   REPOSITORY_MANIFEST_PATH,
@@ -43,28 +39,44 @@ import {
   laneOf,
   type Run,
   type RunRequest,
+  type RunStart,
   type WorkerRuns,
 } from "../../src/domain/run";
 import type { ApplySystem } from "../../src/host/apply";
+import { type Clock, systemClock } from "../../src/host/clock";
 import {
   DISPATCH_LOCK,
   type DispatchCaller,
   type DispatchTick,
   workerDispatcher,
 } from "../../src/host/dispatcher";
-import { executionBackend } from "../../src/host/execution-backend";
 import { flockExclusive } from "../../src/host/install-lock";
 import { RETIRED_DISPATCH_LOCK } from "../../src/host/paseo-backend";
 import { bunProcessRunner } from "../../src/infrastructure/local-tool-probe";
-import { fakeExecutionBackend } from "../support/fake-execution-backend";
+import { fakeTargets } from "../support/fake-dispatch-target";
+import { eventually } from "../support/processes";
 
 const REPOSITORY_STEPS = join(import.meta.dir, "../../assets/steps/repositories");
+/** The foreman's host: factory `test`'s host `host`, its hostname the two joined. */
+const FACTORY = "test";
 const HOST = "test-host";
+const OWN = "host" as HostKey;
+/** Another target: factory `test`'s host `other`. */
+const OTHER = "other" as HostKey;
 const REMOTE = "https://github.com/acme/product.git";
+/** Another repository's remote, which `insteadOf` puts on the same local remote. */
+const TOOLS_REMOTE = "https://github.com/acme/tools.git";
+const PRODUCT: Repository = { key: "product", remote: REMOTE, path: "product", branch: "main" };
+const TOOLS: Repository = { key: "tools", remote: TOOLS_REMOTE, path: "tools", branch: "main" };
 /** Dispatch's own GitHub login, as the stand-in `gh` answers `gh api user`. */
 const LOGIN = "factory-bot";
 /** Each case clones, commits and runs the release's real repository programs. */
 const SLOW = 60_000;
+/** Each target's read, and a preparation's connection, within this; a launch within 15 minutes. */
+const READ_BUDGET = 90_000;
+const LAUNCH_BUDGET = 900_000;
+/** How a failed `host dispatch prepare` reaches the foreman: its terminal ends without a document. */
+const NO_DOCUMENT = "no result document: the preparation ended without one";
 
 let root: string;
 let files: ReturnType<typeof paths>;
@@ -84,11 +96,7 @@ function paths(base: string) {
     remote: join(base, "remote.git"),
     checkout: join(base, "workspace/repos/product"),
     cwd: join(base, "home/factory"),
-    agents: join(base, "agents.json"),
-    rows: join(base, "paseo-rows.json"),
-    rowsFail: join(base, "paseo-rows-fail"),
     run: join(base, "run.json"),
-    ls: join(base, "ls.jsonl"),
     gh: join(base, "gh.jsonl"),
     comments: join(base, "comments.json"),
     issues: join(base, "issues.json"),
@@ -98,6 +106,9 @@ function paths(base: string) {
     gitconfig: join(base, "gitconfig"),
   };
 }
+
+/** Where a target's runs are kept in the test's world. */
+const runsOf = (key: string) => join(root, `agents-${key}.json`);
 
 /**
  * A stand-in program: a shell wrapper running a script by Bun itself, with the stand-in's paths
@@ -119,9 +130,10 @@ async function standIn(path: string, body: string) {
 /**
  * GitHub as the Python test's mock answered it, by MOCK_READINESS, and its issues' comments: read
  * from the test's world by issue, a posted one, its body from standard input, added to it as
- * dispatch's login's (`factory-bot`), and refused while `commentFails` is there. The test's other
- * issues (`issues`) are listed as GitHub filters by label and state, and viewed by number; its
- * open pull requests (`prs`), when given, replace the mode's.
+ * dispatch's login's (`factory-bot`), and refused while `commentFails` is there. Epics are
+ * `acme/product`'s alone. The test's other issues (`issues`) are listed as GitHub filters by
+ * repository, label and state, and viewed by number; its open pull requests (`prs`), when given,
+ * replace the mode's.
  */
 const GH = String.raw`
 const entry = { args: a, marker: process.env.MOCK_MARKER ?? null };
@@ -129,6 +141,7 @@ const posting = a[0] === "issue" && a[1] === "comment";
 if (posting) Object.assign(entry, { stdin: readFileSync(0, "utf8"), launched: existsSync(files.run) });
 appendFileSync(files.gh, JSON.stringify(entry) + "\n");
 const mode = process.env.MOCK_READINESS ?? "ready";
+const repo = a[a.indexOf("--repo") + 1];
 if (mode === "undecodable") { process.stdout.write(new Uint8Array([0x5b, 0xff, 0x5d])); process.exit(0); }
 if (mode === "invalid") { console.log("not JSON"); process.exit(0); }
 const comments = existsSync(files.comments) ? JSON.parse(readFileSync(files.comments, "utf8")) : {};
@@ -142,17 +155,17 @@ if (a[0] === "api" && a[1] === "user") {
   if (existsSync(files.commentFails)) { console.error("HTTP 403: Resource not accessible"); process.exit(1); }
   (comments[a[2]] ??= []).push({ author: { login: "factory-bot" }, body: entry.stdin });
   writeFileSync(files.comments, JSON.stringify(comments));
-  console.log("https://github.com/acme/product/issues/" + a[2] + "#issuecomment-1");
+  console.log("https://github.com/" + repo + "/issues/" + a[2] + "#issuecomment-1");
   process.exit(0);
 } else if (a[0] === "issue" && a[1] === "view" && a.at(-1) === "comments") {
   if (mode === "comments-fail") { console.error("HTTP 502: Bad Gateway"); process.exit(1); }
   value = { comments: comments[a[2]] ?? [] };
 } else if (a[0] === "issue" && a[1] === "list" && a.includes("ffflow-epic"))
-  value = mode === "no-epics" ? [] : [101, ...({ "two-epics": [103], "three-epics": [103, 105] }[mode] ?? [])]
+  value = mode === "no-epics" || repo !== "acme/product" ? [] : [101, ...({ "two-epics": [103], "three-epics": [103, 105] }[mode] ?? [])]
     .map((number) => ({ number, title: number === 101 ? "Epic: Test" : "Epic: Other", state: "OPEN" }));
 else if (a[0] === "issue" && a[1] === "list" && a.includes("ready")) {
   const wanted = a.filter((_, i) => a[i - 1] === "--label");
-  value = issues.filter((issue) => issue.state === "OPEN" && wanted.every((label) => issue.labels.includes(label)))
+  value = issues.filter((issue) => issue.repo === repo && issue.state === "OPEN" && wanted.every((label) => issue.labels.includes(label)))
     .map(({ number, title, state, labels }) => ({ number, title, state, labels: labels.map((name) => ({ id: "L" + name, name, description: "", color: "ededed" })) }));
 } else if (a[0] === "issue" && a[1] === "list")
   value = [{ number: 102, title: "T1: Test", state: "OPEN", body: "Acceptance criteria" }];
@@ -173,63 +186,21 @@ else { console.error("unexpected gh command: " + a); process.exit(1); }
 console.log(JSON.stringify(value));
 `;
 
-/**
- * Paseo behind the auth wrapper, for the cases through the real adapter. A work's labelled list
- * answers the test's dispatched runs for that repository and epic, or issue, by the label its
- * number carries (`idle` for any state but `working`); the launch records how it was run and adds
- * a working dispatched run for its labels. The adapter's own lists answer the rows a test writes,
- * a lane's list those dispatched in it (`lane`).
- */
-const PASEO = String.raw`
-const read = (path, empty) => existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : empty;
-const label = (name) => a.find((arg) => arg.startsWith(name + "="))?.slice(name.length + 1);
-if (a[0] === "ls") {
-  appendFileSync(files.ls, JSON.stringify({ args: a, agent: process.env.PASEO_AGENT_ID ?? null }) + "\n");
-  const kind = label("factory-epic") !== undefined ? "epic" : label("factory-issue") !== undefined ? "issue" : undefined;
-  if (kind !== undefined) {
-    const repository = label("factory-repository");
-    const item = label("factory-" + kind);
-    const runs = read(files.agents, { agents: [] }).agents.filter((run) => run.dispatched &&
-      run.work?.kind === kind && run.work?.repository === repository && String(run.work?.workItem) === item);
-    console.log(JSON.stringify(runs.map(({ id, state }) => ({ id, status: state === "working" ? "initializing" : "idle" }))));
-  } else if (existsSync(files.rowsFail)) {
-    console.error("connect ECONNREFUSED 127.0.0.1\nat the daemon");
-    process.exit(1);
-  } else {
-    const rows = read(files.rows, []);
-    const lane = label("factory-lane");
-    console.log(JSON.stringify(lane !== undefined ? rows.filter((row) => row.dispatched && row.lane === lane)
-      : a.includes("--label") ? rows.filter((row) => row.dispatched) : rows));
-  }
-} else if (a[0] === "agent" && a[1] === "inspect") {
-  console.log(JSON.stringify({ Id: a[2], PendingPermissions: [], Extra: true }));
-} else if (a[0] === "run") {
-  writeFileSync(files.run, JSON.stringify({
-    args: a, cwd: process.cwd(), parent: process.env.PASEO_AGENT_ID ?? null,
-    workspace: process.env.PASEO_WORKSPACE_ID ?? null, marker: process.env.MOCK_MARKER ?? null,
-  }));
-  const document = read(files.agents, { agents: [] });
-  const kind = label("factory-issue") !== undefined ? "issue" : "epic";
-  const work = { kind, repository: label("factory-repository"), workItem: Number(label("factory-" + kind)) };
-  document.agents.push({ id: "agent-1", state: "working", dispatched: true, work, lane: label("factory-lane") });
-  writeFileSync(files.agents, JSON.stringify(document));
-  console.log(JSON.stringify({ agentId: "agent-1", status: "running" }));
-} else { console.error("unexpected paseo command: " + a); process.exit(1); }
-`;
-
 function git(args: string[], cwd?: string): string {
   const result = Bun.spawnSync(["git", ...args], { cwd, env: environment });
   if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`);
   return result.stdout.toString().trim();
 }
 
+type Agents = [string, AgentState, boolean, number?, string?, (Lane | null)?][];
+
 /**
- * The worker's runs in fffactory's states: (id, state, dispatched, and for a dispatched one the
- * work item it was launched for, 101 unless given, its repository, `product` unless given, and
- * its lane, `epic` unless given, or `null` for one launched before lanes, an epic's) each. A run
- * in the issue lane is launched for an issue.
+ * A target's runs in fffactory's states: (id, state, dispatched, and for a dispatched one the work
+ * item it was launched for, 101 unless given, its repository, `product` unless given, and its
+ * lane, `epic` unless given, or `null` for one launched before lanes, an epic's) each. A run in
+ * the issue lane is launched for an issue.
  */
-async function agents(...list: [string, AgentState, boolean, number?, string?, (Lane | null)?][]) {
+async function agentsOn(key: string, ...list: Agents) {
   const runs: Run[] = list.map(([id, state, dispatched, item, repository, lane = "epic"]) =>
     dispatched
       ? {
@@ -245,10 +216,13 @@ async function agents(...list: [string, AgentState, boolean, number?, string?, (
         }
       : { id, state, dispatched },
   );
-  await writeFile(files.agents, JSON.stringify({ agents: runs }));
+  await writeFile(runsOf(key), JSON.stringify({ agents: runs }));
 }
 
-/** The persisted projection, active unless not, with the foreman's host's slots, one each unless given. */
+/** The foreman's own host's runs. */
+const agents = (...list: Agents) => agentsOn(OWN, ...list);
+
+/** The persisted projection, active unless not, with lanes the tick leaves unread. */
 async function writeProjection(active = true, lanes: Lanes = { epic: 1, issue: 1 }) {
   const projection = dispatchProjection(
     HOST,
@@ -260,13 +234,47 @@ async function writeProjection(active = true, lanes: Lanes = { epic: 1, issue: 1
   await writeFile(join(root, DISPATCH_PROJECTION_PATH), dispatchProjectionJson(projection));
 }
 
-/** The host configuration `host apply` keeps, of factory `test`'s worker `host` (`test-host`). */
-async function writeConfiguration(factory = "test") {
-  const projection = hostProjection(factory as FactoryId, "host" as HostKey, "0.3.0" as Release);
-  await writeFile(join(root, WORKER_PATHS.configuration), hostProjectionJson(projection));
+/** A target as the foreman is told of it: its key, slots (one each unless given) and placement. */
+interface TargetOptions {
+  readonly key: string;
+  readonly lanes?: Lanes;
+  /** The repositories it places; absent, it places nothing. */
+  readonly repositories?: readonly string[];
 }
 
-async function writeManifest(branch = "main") {
+/**
+ * The foreman's configuration on its host: factory `test`, placed on `host` unless given, its
+ * repositories (`product` unless given) and its targets, `host` placing `product` unless given.
+ */
+async function writeForeman(
+  options: {
+    readonly hostKey?: string;
+    readonly repositories?: readonly Repository[];
+    readonly targets?: readonly TargetOptions[];
+  } = {},
+) {
+  const targets = (options.targets ?? [{ key: OWN, repositories: ["product"] }]).map(
+    ({ key, lanes, repositories }) => ({
+      key: key as HostKey,
+      hostname: `${FACTORY}-${key}`,
+      lanes: lanes ?? { epic: 1, issue: 1 },
+      ...(repositories === undefined ? {} : { repositories }),
+    }),
+  );
+  const configuration: ForemanConfiguration = {
+    protocol_version: HOST_PROTOCOL_VERSION,
+    factory_id: FACTORY as FactoryId,
+    host_key: (options.hostKey ?? OWN) as HostKey,
+    dispatch: { enabled: true, ...schedule },
+    repositories: options.repositories ?? [PRODUCT],
+    targets,
+  };
+  await mkdir(join(root, dirname(FOREMAN_CONFIGURATION)), { recursive: true });
+  await writeFile(join(root, FOREMAN_CONFIGURATION), foremanConfigurationText(configuration));
+}
+
+/** Each target's own repository manifest, placing `product` on the hosts given (both unless). */
+async function writeManifest(branch = "main", hosts: readonly string[] = [HOST, "test-other"]) {
   await writeFile(
     join(root, REPOSITORY_MANIFEST_PATH),
     JSON.stringify({
@@ -275,7 +283,7 @@ async function writeManifest(branch = "main") {
         product: { remote: REMOTE, path: "product", branch, update_policy: "fast-forward-only" },
       },
       repository_sets: { core: ["product"] },
-      hosts: { [HOST]: { repository_sets: ["core"] } },
+      hosts: Object.fromEntries(hosts.map((host) => [host, { repository_sets: ["core"] }])),
     }),
   );
 }
@@ -286,7 +294,10 @@ beforeEach(async () => {
   await mkdir(files.bin, { recursive: true });
   await mkdir(files.cwd, { recursive: true });
   await mkdir(join(root, WORKER_PATHS.state), { recursive: true });
-  await writeFile(files.gitconfig, `[url "file://${files.remote}"]\n\tinsteadOf = ${REMOTE}\n`);
+  await writeFile(
+    files.gitconfig,
+    `[url "file://${files.remote}"]\n\tinsteadOf = ${REMOTE}\n\tinsteadOf = ${TOOLS_REMOTE}\n`,
+  );
   environment = {
     ...Object.fromEntries(
       Object.entries(process.env).filter((entry): entry is [string, string] => !!entry[1]),
@@ -298,8 +309,6 @@ beforeEach(async () => {
     MOCK_MARKER: "the caller's",
   };
   await standIn(join(files.bin, "gh"), GH);
-  const steps = join(root, WORKER_PATHS.activeRelease, "steps");
-  await standIn(join(steps, "control-plane/paseo-auth.sh"), PASEO);
   await mkdir(join(root, dirname(ADOPTION_CHECK)), { recursive: true });
   await symlink(join(REPOSITORY_STEPS, "check-ffflow-adoption.sh"), join(root, ADOPTION_CHECK));
   await writeFile(
@@ -308,6 +317,7 @@ beforeEach(async () => {
     { mode: 0o755 },
   );
   await agents();
+  await agentsOn(OTHER);
   git(["init", "--quiet", "--bare", "--initial-branch=main", files.remote]);
   git(["clone", "--quiet", files.remote, files.checkout]);
   git(["config", "user.name", "Test"], files.checkout);
@@ -322,7 +332,6 @@ beforeEach(async () => {
   git(["push", "--quiet", "origin", "main"], files.checkout);
   git(["remote", "set-url", "origin", REMOTE], files.checkout);
   await writeManifest();
-  await writeConfiguration();
   schedule = {
     cron: "*/17 * * * *",
     timezone: "America/Chicago",
@@ -331,6 +340,7 @@ beforeEach(async () => {
     mode: "default",
     cwd: "/home/factory",
   };
+  await writeForeman();
   await writeProjection();
 });
 
@@ -338,11 +348,11 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-function worker(isRoot = false): ApplySystem {
+function worker(isRoot = false, hostname = HOST): ApplySystem {
   return {
     root,
     run: bunProcessRunner,
-    hostname: () => HOST,
+    hostname: () => hostname,
     machine: () => "x86_64",
     availableBytes: async () => 0,
     now: () => new Date("2026-11-09T07:05:03Z"),
@@ -354,38 +364,81 @@ function worker(isRoot = false): ApplySystem {
 }
 
 /**
- * The backend's runs as the test's world holds them; a start records its request and takes a slot,
- * its run `agent-1`, then `agent-2` and on.
+ * The target's own `host dispatch prepare ALIAS`, as it runs in the target's terminal: the
+ * worker's preparation from the target's manifest and checkouts, its hostname the target's. A
+ * failure writes no document, so the foreman reads none.
  */
-function backend() {
-  const world = async () => JSON.parse(await readFile(files.agents, "utf8")) as { agents: Run[] };
+async function preparedOn(key: string, alias: string): Promise<TargetPreparation> {
+  const caller: DispatchCaller = { environment, cwd: () => root };
+  const preparation = await workerDispatcher(
+    worker(false, `${FACTORY}-${key}`),
+    caller,
+  ).prepareDispatch(alias);
+  return preparation.kind === "failed" ? { kind: "unknown", reason: NO_DOCUMENT } : preparation;
+}
+
+/** How a test's targets answer in place of their world. */
+interface TargetOverrides {
+  readonly runs?: Readonly<Record<string, WorkerRuns | (() => Promise<WorkerRuns>)>>;
+  readonly prepare?: Readonly<Record<string, TargetPreparation>>;
+  /** A function answers each launch in turn, undefined starting it as the world does. */
+  readonly startRun?: Readonly<Record<string, RunStart | (() => RunStart | undefined)>>;
+  readonly clock?: Clock;
+}
+
+/**
+ * Every target as the test's world holds it: its runs read afresh, its checkout prepared by the
+ * worker's own preparation, and a start recording its request and adding a working dispatched run
+ * in its lane, `agent-1`, then `agent-2` and on, across targets; each as overridden.
+ */
+function targets(overrides: TargetOverrides = {}) {
   let starts = 0;
-  return fakeExecutionBackend({
-    runs: async () => ({ kind: "listed", runs: (await world()).agents }),
+  const world = async (key: string) =>
+    JSON.parse(await readFile(runsOf(key), "utf8")) as { agents: Run[] };
+  const fake = fakeTargets((key) => ({
+    runs: async () => {
+      const runs = overrides.runs?.[key];
+      if (runs !== undefined) return typeof runs === "function" ? runs() : runs;
+      return { kind: "listed", runs: (await world(key)).agents };
+    },
+    prepare: async (repository) => overrides.prepare?.[key] ?? preparedOn(key, repository.key),
     startRun: async (request) => {
+      const override = overrides.startRun?.[key];
+      const start = typeof override === "function" ? override() : override;
+      if (start !== undefined) return start;
       await writeFile(files.run, JSON.stringify(request));
-      const document = await world();
+      const document = await world(key);
       const { kind, repository, workItem } = request.launch;
       starts += 1;
       const id = `agent-${starts}`;
+      const lane = laneOf(request.launch);
       document.agents.push({
         id,
         state: "working",
         dispatched: true,
         work: { kind, repository, workItem },
-        lane: laneOf(request.launch),
+        lane,
       });
-      await writeFile(files.agents, JSON.stringify(document));
+      await writeFile(runsOf(key), JSON.stringify(document));
       return { kind: "started", handle: { id } };
     },
-  });
+  }));
+  return {
+    seams: { targetOf: fake.targetOf, clock: overrides.clock ?? systemClock },
+    calls: fake.calls,
+  };
 }
+
+type World = ReturnType<typeof targets>;
+
+/** The targets the last tick reached. */
+let world: World;
 
 interface Options {
   readonly mode?: string;
   readonly adoptionOnly?: boolean;
   readonly cwd?: string;
-  readonly select?: ReturnType<typeof backend>["select"];
+  readonly targets?: World;
 }
 
 /** One run of the dispatcher, as the dispatch skill runs it from the declared directory. */
@@ -394,13 +447,12 @@ async function dispatcher(options: Options = {}): Promise<DispatchTick> {
     environment: { ...environment, MOCK_READINESS: options.mode ?? "ready" },
     cwd: () => options.cwd ?? files.cwd,
   };
-  return workerDispatcher(worker(), caller, options.select ?? backend().select).runDispatch(
-    options.adoptionOnly ?? false,
-  );
+  world = options.targets ?? targets();
+  return workerDispatcher(worker(), caller, world.seams).runDispatch(options.adoptionOnly ?? false);
 }
 
-async function invoke(mode = "ready") {
-  const tick = await dispatcher({ mode });
+async function invoke(mode = "ready", options: Omit<Options, "mode"> = {}) {
+  const tick = await dispatcher({ ...options, mode });
   if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
   return tick.summary;
 }
@@ -416,27 +468,9 @@ async function lines(path: string): Promise<unknown[]> {
   }
 }
 
-/** The duplicate check's Paseo lists, through the real adapter. */
-async function duplicateChecks() {
-  return ((await lines(files.ls)) as { args: string[]; agent: string | null }[]).filter(
-    ({ args }) => args.some((arg) => /^factory-(epic|issue)=/.test(arg)),
-  );
-}
-
-/** The request the backend was asked to start. */
+/** The request the target was asked to start. */
 async function launchRequest() {
   return JSON.parse(await readFile(files.run, "utf8")) as RunRequest;
-}
-
-/** How Paseo's launch was run, through the real adapter. */
-async function launchCall() {
-  return JSON.parse(await readFile(files.run, "utf8")) as {
-    args: string[];
-    cwd: string;
-    parent: string | null;
-    workspace: string | null;
-    marker: string | null;
-  };
 }
 
 const launched = () =>
@@ -445,19 +479,17 @@ const launched = () =>
     () => false,
   );
 
-/** No epic was read, no sync run, no duplicate checked and nothing launched. */
-async function nothingDispatched() {
+/** No issue was read, no sync run, no target asked anything and nothing launched. */
+async function nothingRan() {
   expect(await lines(files.gh)).toEqual([]);
   expect(await readFile(files.sync).catch(() => "")).toBe("");
-  expect(await duplicateChecks()).toEqual([]);
+  expect(world.calls).toEqual([]);
   expect(await launched()).toBe(false);
 }
 
-/** Nothing was read or launched, and no Paseo list at all. */
-async function nothingRan() {
-  await nothingDispatched();
-  expect(await lines(files.ls)).toEqual([]);
-}
+/** The calls made on the targets, by target and method, without their arguments. */
+const asked = (from: World = world) =>
+  from.calls.map(({ target, method, budgetMs }) => ({ target, method, budgetMs }));
 
 /** The one list of a repository's standalone issues, beside its epics'. */
 const STANDALONE_ISSUES = [
@@ -477,10 +509,20 @@ const STANDALONE_ISSUES = [
   "number,title,state,labels",
 ];
 
-/** The prompt the dispatcher asks the backend to start epic 101 with, off `base`. */
+/** The prompt the dispatcher asks a target to start epic 101 with, off `base`. */
 const invocation = (base = "origin/main") =>
   "/fff:work-epic 101\n\nThis fresh worktree starts on a dispatch branch; create " +
   `epic/101 from ${base} here as work-epic requires.`;
+
+/** The request that starts epic 101 off `origin/main`, from its prepared checkout. */
+const epicRequest = (): RunRequest => ({
+  launch: { kind: "epic", repository: "product", workItem: 101, attempt: "20261109T070503Z" },
+  checkout: files.checkout,
+  base: "origin/main",
+  branch: "dispatch/epic-101-20261109T070503Z",
+  invocation: invocation(),
+  agent: { provider: "codex", model: "configured-model", mode: "default" },
+});
 
 interface GhCall {
   readonly args: string[];
@@ -496,11 +538,11 @@ const ghCalls = async () => (await lines(files.gh)) as GhCall[];
 const posted = async () =>
   (await ghCalls()).filter(({ args }) => args[0] === "issue" && args[1] === "comment");
 
-/** The pickup this worker's launch of epic 101 makes, at the worker's clock. */
+/** The pickup a launch of epic 101 on the foreman's own host makes, at the worker's clock. */
 const pickup = (overrides: Partial<Pickup> = {}): Pickup => ({
   work: { kind: "epic", repository: "product", workItem: 101 },
-  factory: "test",
-  worker: "host",
+  factory: FACTORY,
+  worker: OWN,
   agentId: "agent-1",
   launchedAt: new Date("2026-11-09T07:05:03Z"),
   ...overrides,
@@ -512,12 +554,24 @@ async function commented(issue: number, ...comments: [author: string, body: stri
   await writeFile(files.comments, JSON.stringify({ [issue]: list }));
 }
 
+/** The modes the release's repository program was run in, in order. */
+const syncModes = async () =>
+  (await readFile(files.sync, "utf8").catch(() => "")).split("\n").filter(Boolean);
+
+/** A started entry, on the foreman's own host unless given. */
+const startedEpic = (agentId = "agent-1", target: HostKey = OWN) => ({
+  repository: "product",
+  epic: 101,
+  target,
+  agent_id: agentId,
+});
+
 describe("launching (dispatch §The dispatcher)", () => {
   test(
     "starts one run, then respects the cap",
     async () => {
       const first = await invoke();
-      expect(first.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
+      expect(first.started).toEqual([startedEpic()]);
       const request = await launchRequest();
       expect(request.agent).toEqual({
         provider: "codex",
@@ -538,132 +592,40 @@ describe("launching (dispatch §The dispatcher)", () => {
   );
 
   test(
-    "asks the backend for each lane's runs and the epic's, then to start it, acting for the caller",
+    "reads every target once, has the chosen one prepare the checkout, then starts the run there from it",
     async () => {
-      const chosen = backend();
-      const tick = await dispatcher({ select: chosen.select });
-      if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
-      const request: RunRequest = {
-        launch: { kind: "epic", repository: "product", workItem: 101, attempt: "20261109T070503Z" },
-        checkout: files.checkout,
-        base: "origin/main",
-        branch: "dispatch/epic-101-20261109T070503Z",
-        invocation: invocation(),
-        agent: { provider: "codex", model: "configured-model", mode: "default" },
-      };
-      expect(chosen.calls).toEqual([
-        { method: "runs", lane: "epic" },
-        { method: "runs", lane: "issue" },
-        { method: "runs", work: { kind: "epic", repository: "product", workItem: 101 } },
-        { method: "startRun", request },
+      const summary = await invoke();
+      // The read and the preparation's connection within a read's budget, the launch within 15
+      // minutes; the foreman's own host reached through the port like any other.
+      expect(world.calls).toEqual([
+        { target: OWN, method: "runs", budgetMs: READ_BUDGET },
+        { target: OWN, method: "prepare", budgetMs: READ_BUDGET, repository: PRODUCT },
+        { target: OWN, method: "startRun", budgetMs: LAUNCH_BUDGET, request: epicRequest() },
       ]);
-      // Capacity, both lanes, within the agents' budget; the duplicate check and the launch each
-      // within a command's, in the caller's own environment.
-      expect(chosen.budgets).toEqual([90_000, 900_000, 900_000]);
-      const callerEnvironment = { ...environment, MOCK_READINESS: "ready" };
-      expect(chosen.environments).toEqual([undefined, callerEnvironment, callerEnvironment]);
+      expect(await syncModes()).toEqual(["--plan", "--apply"]);
       // gh gets the caller's whole environment.
       const gh = (await lines(files.gh)) as { marker: string }[];
       expect(new Set(gh.map(({ marker }) => marker))).toEqual(new Set(["the caller's"]));
-      expect(tick.summary).toEqual({
+      expect(summary).toEqual({
         host: HOST,
-        cap: { epic: 1, issue: 1 },
-        running: { epic: 0, issue: 0 },
+        cap: { host: { epic: 1, issue: 1 } },
+        running: { host: { epic: 0, issue: 0 } },
+        unknown: [],
         considered: [{ repository: "product", epic: 101 }],
         skipped: [],
-        started: [{ repository: "product", epic: 101, agent_id: "agent-1" }],
-        running_after: { epic: 1, issue: 0 },
+        started: [startedEpic()],
+        running_after: { host: { epic: 1, issue: 0 } },
       });
     },
     SLOW,
   );
 
   test(
-    "through the Paseo backend, launches exactly as the Python dispatcher did, top-level, from the checkout, in the caller's environment",
-    async () => {
-      await agents(["agent-other", "finished", true, 102]);
-      const summary = await (async () => {
-        const tick = await dispatcher({ select: executionBackend });
-        if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
-        return tick.summary;
-      })();
-      expect(summary.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
-      const call = await launchCall();
-      expect(call.args).toEqual([
-        "run",
-        "--no-wait",
-        "--json",
-        "--provider",
-        "codex/configured-model",
-        "--mode",
-        "default",
-        "--new-workspace",
-        "worktree",
-        "--worktree-mode",
-        "branch-off",
-        "--new-branch",
-        "dispatch/epic-101-20261109T070503Z",
-        "--base",
-        "origin/main",
-        "--cwd",
-        files.checkout,
-        "--label",
-        "factory-dispatch=true",
-        "--label",
-        "factory-repository=product",
-        "--label",
-        "factory-epic=101",
-        "--label",
-        "factory-lane=epic",
-        "--label",
-        "factory-dispatched-at=20261109T070503Z",
-        invocation(),
-      ]);
-      expect(call.cwd).toBe(await realpath(files.checkout));
-      expect(call.marker).toBe("the caller's");
-      expect(call.parent).toBeNull();
-      expect(call.workspace).toBeNull();
-      // The duplicate check lists background workspaces' runs too, in the caller's whole
-      // environment, its Paseo identity among it.
-      const checks = await duplicateChecks();
-      expect(checks.map(({ args }) => args)).toEqual([
-        [
-          "ls",
-          "--global",
-          "--background",
-          "--label",
-          "factory-dispatch=true",
-          "--label",
-          "factory-repository=product",
-          "--label",
-          "factory-epic=101",
-          "--json",
-        ],
-      ]);
-      expect(checks.map(({ agent }) => agent)).toEqual(["scheduled-agent"]);
-    },
-    SLOW,
-  );
-
-  test(
-    "through the Paseo backend, a run labelled for the epic prevents a duplicate",
-    async () => {
-      await agents(["agent-old", "finished", true]);
-      const tick = await dispatcher({ select: executionBackend });
-      if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
-      expect(tick.summary.skipped[0]?.reason).toBe("existing dispatched agent");
-      expect(await launched()).toBe(false);
-    },
-    SLOW,
-  );
-
-  test(
-    "through the Paseo backend, another repository's run for the same epic is no duplicate",
+    "another repository's run for the same epic is no duplicate",
     async () => {
       await agents(["agent-other", "finished", true, 101, "elsewhere"]);
-      const tick = await dispatcher({ select: executionBackend });
-      if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
-      expect(tick.summary.skipped).toEqual([]);
+      const summary = await invoke();
+      expect(summary.skipped).toEqual([]);
       expect(await launched()).toBe(true);
     },
     SLOW,
@@ -674,9 +636,10 @@ describe("launching (dispatch §The dispatcher)", () => {
     async () => {
       await agents(["agent-old", "finished", true]);
       const summary = await invoke();
-      expect(summary.running).toEqual({ epic: 0, issue: 0 });
+      expect(summary.running).toEqual({ host: { epic: 0, issue: 0 } });
       expect(summary.started).toEqual([]);
       expect(summary.skipped[0]?.reason).toBe("existing dispatched agent");
+      expect(asked()).toEqual([{ target: OWN, method: "runs", budgetMs: READ_BUDGET }]);
     },
     SLOW,
   );
@@ -687,44 +650,101 @@ describe("launching (dispatch §The dispatcher)", () => {
       await agents(["agent-old", "finished", true, 102]);
       const summary = await invoke();
       expect(summary.skipped).toEqual([]);
-      expect(summary.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
+      expect(summary.started).toEqual([startedEpic()]);
     },
     SLOW,
   );
 
   test(
-    "runs it cannot read for the epic fail the tick before anything is launched",
+    "a run its target could not start skips the epic in its words, tries no other target, and the tick goes on",
     async () => {
-      const chosen = backend();
-      const unknown: WorkerRuns = { kind: "unknown", reason: "Paseo activity was invalid" };
-      const select: typeof chosen.select = (system, budgetMs, env) => {
-        const real = chosen.select(system, budgetMs, env);
-        return {
-          ...real,
-          runs: (asked) =>
-            typeof asked === "object" ? Promise.resolve(unknown) : real.runs(asked),
-        };
+      // A launch that timed out may still finish on the daemon: another target would launch it
+      // twice. The next tick's duplicate check, over every target's runs, sees it if it started.
+      await writeForeman({
+        targets: [
+          { key: OWN, repositories: ["product"] },
+          { key: OTHER, repositories: ["product"] },
+        ],
+      });
+      const failed: RunStart = { kind: "failed", reason: "starting a Paseo run timed out" };
+      const tick = await dispatcher({ targets: targets({ startRun: { [OWN]: failed } }) });
+      if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
+      expect(tick.summary.skipped).toEqual([
+        {
+          repository: "product",
+          epic: 101,
+          reason: "the epic's run could not be started on host: starting a Paseo run timed out",
+        },
+      ]);
+      expect(tick.summary.started).toEqual([]);
+      expect(tick.summary.running_after).toEqual({
+        host: { epic: 1, issue: 0 },
+        other: { epic: 0, issue: 0 },
+      });
+      expect(asked().filter(({ method }) => method !== "runs")).toEqual([
+        { target: OWN, method: "prepare", budgetMs: READ_BUDGET },
+        { target: OWN, method: "startRun", budgetMs: LAUNCH_BUDGET },
+      ]);
+      expect(await posted()).toEqual([]);
+    },
+    SLOW,
+  );
+
+  test(
+    "a run its target could not start takes its slot there: the next work never fills that lane past its slots",
+    async () => {
+      // A launch that timed out may still start: its slot stays taken for the rest of the tick.
+      await writeForeman({
+        targets: [{ key: OWN, lanes: { epic: 2, issue: 1 }, repositories: ["product"] }],
+      });
+      let launches = 0;
+      const failFirst = (): RunStart | undefined => {
+        launches += 1;
+        return launches === 1
+          ? { kind: "failed", reason: "starting a Paseo run timed out" }
+          : undefined;
       };
-      expect(await dispatcher({ select })).toEqual({
-        kind: "failed",
-        reason: "the epic's runs could not be read: Paseo activity was invalid",
+      const summary = await invoke("three-epics", {
+        targets: targets({ startRun: { [OWN]: failFirst } }),
       });
-      expect(await readFile(files.sync).catch(() => "")).toBe("");
-      expect(await launched()).toBe(false);
+      expect(summary.skipped).toEqual([
+        {
+          repository: "product",
+          epic: 101,
+          reason: "the epic's run could not be started on host: starting a Paseo run timed out",
+        },
+        { repository: "product", epic: 105, reason: "host cap reached" },
+      ]);
+      expect(summary.started).toEqual([
+        { repository: "product", epic: 103, target: OWN, agent_id: "agent-1" },
+      ]);
+      expect(summary.running_after).toEqual({ host: { epic: 2, issue: 0 } });
     },
     SLOW,
   );
 
-  test(
-    "a run the backend could not start fails the tick in its words",
-    async () => {
-      const chosen = fakeExecutionBackend({
-        startRun: { kind: "failed", reason: "starting a Paseo run exited with status 1" },
-      });
-      expect(await dispatcher({ select: chosen.select })).toEqual({
-        kind: "failed",
-        reason: "the epic's run could not be started: starting a Paseo run exited with status 1",
-      });
+  test.each([
+    ["prepare", "no target prepared the checkout: host unknown: preparing the checkout failed"],
+    ["startRun", "the epic's run could not be started on host: starting the run failed"],
+  ] as const)(
+    "a port whose %s rejects is answered in fffactory's words, never the error's",
+    async (method, reason) => {
+      const throwing = targets();
+      const { targetOf } = throwing.seams;
+      const seams = {
+        ...throwing.seams,
+        targetOf: (target: Parameters<typeof targetOf>[0], budgetMs: number) => ({
+          ...targetOf(target, budgetMs),
+          [method]: async () => {
+            throw new Error("ws://test-host:6767/ws refused hunter2");
+          },
+        }),
+      };
+      const summary = await invoke("ready", { targets: { ...throwing, seams } });
+      expect(summary.skipped).toEqual([{ repository: "product", epic: 101, reason }]);
+      expect(summary.started).toEqual([]);
+      expect(JSON.stringify(summary)).not.toContain("hunter2");
+      expect(await posted()).toEqual([]);
     },
     SLOW,
   );
@@ -735,6 +755,7 @@ describe("launching (dispatch §The dispatcher)", () => {
       git(["branch", "-m", "develop"], files.checkout);
       git(["push", "--quiet", "origin", "develop"], files.checkout);
       await writeManifest("develop");
+      await writeForeman({ repositories: [{ ...PRODUCT, branch: "develop" }] });
       const summary = await invoke();
       expect(summary.started[0]?.agent_id).toBe("agent-1");
       const request = await launchRequest();
@@ -745,12 +766,251 @@ describe("launching (dispatch §The dispatcher)", () => {
   );
 });
 
+describe("across targets (dispatch §Choosing a target, foreman)", () => {
+  test(
+    "a ready epic placed only on another worker is launched there by a foreman on its own worker, its marker naming that worker",
+    async () => {
+      await writeForeman({
+        repositories: [PRODUCT, TOOLS],
+        targets: [
+          { key: OWN, repositories: ["tools"] },
+          { key: OTHER, repositories: ["product"] },
+        ],
+      });
+      const summary = await invoke();
+      expect(summary).toEqual({
+        host: HOST,
+        cap: { host: { epic: 1, issue: 1 }, other: { epic: 1, issue: 1 } },
+        running: { host: { epic: 0, issue: 0 }, other: { epic: 0, issue: 0 } },
+        unknown: [],
+        considered: [{ repository: "product", epic: 101 }],
+        skipped: [],
+        started: [startedEpic("agent-1", OTHER)],
+        running_after: { host: { epic: 0, issue: 0 }, other: { epic: 1, issue: 0 } },
+      });
+      expect(world.calls).toEqual([
+        { target: OWN, method: "runs", budgetMs: READ_BUDGET },
+        { target: OTHER, method: "runs", budgetMs: READ_BUDGET },
+        { target: OTHER, method: "prepare", budgetMs: READ_BUDGET, repository: PRODUCT },
+        { target: OTHER, method: "startRun", budgetMs: LAUNCH_BUDGET, request: epicRequest() },
+      ]);
+      expect(JSON.parse(await readFile(runsOf(OTHER), "utf8")).agents).toHaveLength(1);
+      expect(await posted()).toEqual([
+        {
+          args: ["issue", "comment", "101", "--repo", "acme/product", "--body-file", "-"],
+          marker: "the caller's",
+          stdin: pickupComment(pickup({ worker: OTHER })),
+          launched: true,
+        },
+      ]);
+      expect((await posted())[0]?.stdin).toContain(" worker=other ");
+    },
+    SLOW,
+  );
+
+  test(
+    "the same by a foreman on a host placing no repositories, which its own manifest does not name",
+    async () => {
+      await writeManifest("main", ["test-other"]);
+      await writeForeman({
+        targets: [
+          { key: OWN, lanes: { epic: 0, issue: 0 } },
+          { key: OTHER, repositories: ["product"] },
+        ],
+      });
+      const summary = await invoke();
+      expect(summary.started).toEqual([startedEpic("agent-1", OTHER)]);
+      expect(summary.cap).toEqual({ host: { epic: 0, issue: 0 }, other: { epic: 1, issue: 1 } });
+      expect(asked().filter(({ method }) => method !== "runs")).toEqual([
+        { target: OTHER, method: "prepare", budgetMs: READ_BUDGET },
+        { target: OTHER, method: "startRun", budgetMs: LAUNCH_BUDGET },
+      ]);
+      expect((await posted()).map(({ stdin }) => stdin)).toEqual([
+        pickupComment(pickup({ worker: OTHER })),
+      ]);
+    },
+    SLOW,
+  );
+
+  test(
+    "a run on another target holds the work, even one no longer placing its repository",
+    async () => {
+      await writeForeman({
+        targets: [
+          { key: OWN, repositories: ["product"] },
+          { key: OTHER, repositories: [] },
+        ],
+      });
+      await agentsOn(OTHER, ["agent-there", "finished", true]);
+      const summary = await invoke();
+      expect(summary.skipped).toEqual([
+        { repository: "product", epic: 101, reason: "existing dispatched agent" },
+      ]);
+      expect(summary.started).toEqual([]);
+      expect(asked().map(({ method }) => method)).toEqual(["runs", "runs"]);
+      expect(await syncModes()).toEqual([]);
+    },
+    SLOW,
+  );
+
+  test(
+    "an unreadable target skips its repositories' work while other work proceeds, and never offers a slot",
+    async () => {
+      await writeForeman({
+        repositories: [TOOLS, PRODUCT],
+        targets: [
+          { key: OWN, repositories: ["product"] },
+          { key: OTHER, lanes: { epic: 4, issue: 4 }, repositories: ["tools"] },
+        ],
+      });
+      await issues({ number: 7, repo: "acme/tools" });
+      const unreadable: WorkerRuns = { kind: "unknown", reason: "Paseo could not be reached" };
+      const summary = await invoke("ready", {
+        targets: targets({ runs: { [OTHER]: unreadable } }),
+      });
+      expect(summary).toEqual({
+        host: HOST,
+        cap: { host: { epic: 1, issue: 1 } },
+        running: { host: { epic: 0, issue: 0 } },
+        unknown: [{ key: OTHER, reason: "Paseo could not be reached" }],
+        considered: [
+          { repository: "tools", issue: 7 },
+          { repository: "product", epic: 101 },
+        ],
+        skipped: [
+          {
+            repository: "tools",
+            issue: 7,
+            reason: "a target placing the repository could not be read: other",
+          },
+        ],
+        started: [startedEpic()],
+        running_after: { host: { epic: 1, issue: 0 } },
+      });
+      expect(asked().filter(({ target }) => target === OTHER)).toEqual([
+        { target: OTHER, method: "runs", budgetMs: READ_BUDGET },
+      ]);
+    },
+    SLOW,
+  );
+
+  test(
+    "a target that never answers is unknown once its read's budget passes, never waited for past it",
+    async () => {
+      await writeForeman({
+        targets: [{ key: OWN, repositories: ["product"] }, { key: OTHER }],
+      });
+      const deadlines: { ms: number; expire: () => void }[] = [];
+      const clock: Clock = (ms) => {
+        let expire: () => void = () => undefined;
+        const expired = new Promise<void>((resolve) => {
+          expire = resolve;
+        });
+        deadlines.push({ ms, expire });
+        return { expired, cancel: () => undefined };
+      };
+      const silent = targets({ runs: { [OTHER]: () => new Promise(() => {}) }, clock });
+      const tick = invoke("ready", { targets: silent });
+      const late = await eventually(5_000, () => deadlines[1]);
+      late?.expire();
+      const summary = await tick;
+      expect(deadlines.map(({ ms }) => ms)).toEqual([92_000, 92_000]);
+      expect(summary.unknown).toEqual([{ key: OTHER, reason: "reading the target timed out" }]);
+      expect(summary.started).toEqual([startedEpic()]);
+    },
+    SLOW,
+  );
+
+  test(
+    "candidates are tried by most free slots in the work's lane, ties in hosts[] order",
+    async () => {
+      await writeForeman({
+        targets: [
+          { key: OWN, repositories: ["product"] },
+          { key: OTHER, lanes: { epic: 2, issue: 1 }, repositories: ["product"] },
+        ],
+      });
+      const summary = await invoke("two-epics");
+      // Other has two free epic slots, so takes 101; then each has one, and the tie goes to host.
+      expect(summary.started).toEqual([
+        startedEpic("agent-1", OTHER),
+        { repository: "product", epic: 103, target: OWN, agent_id: "agent-2" },
+      ]);
+      expect(summary.running_after).toEqual({
+        host: { epic: 1, issue: 0 },
+        other: { epic: 1, issue: 0 },
+      });
+    },
+    SLOW,
+  );
+
+  test.each([
+    [
+      "refused",
+      {
+        kind: "refused",
+        repository: "product",
+        reason: "/workspace/repos/product: checkout is dirty",
+      },
+    ],
+    ["unknown", { kind: "unknown", reason: "Paseo could not be reached" }],
+  ] as [string, TargetPreparation][])(
+    "a preparation %s tries the next candidate, and the run starts there",
+    async (_name, failure) => {
+      await writeForeman({
+        targets: [
+          { key: OWN, repositories: ["product"] },
+          { key: OTHER, repositories: ["product"] },
+        ],
+      });
+      const summary = await invoke("ready", { targets: targets({ prepare: { [OWN]: failure } }) });
+      expect(summary.skipped).toEqual([]);
+      expect(summary.started).toEqual([startedEpic("agent-1", OTHER)]);
+      expect(asked().filter(({ method }) => method !== "runs")).toEqual([
+        { target: OWN, method: "prepare", budgetMs: READ_BUDGET },
+        { target: OTHER, method: "prepare", budgetMs: READ_BUDGET },
+        { target: OTHER, method: "startRun", budgetMs: LAUNCH_BUDGET },
+      ]);
+      expect((await posted()).map(({ stdin }) => stdin)).toEqual([
+        pickupComment(pickup({ worker: OTHER })),
+      ]);
+    },
+    SLOW,
+  );
+
+  test(
+    "once every candidate failed to prepare, the work is skipped naming each target's reason",
+    async () => {
+      await writeForeman({
+        targets: [
+          { key: OWN, repositories: ["product"] },
+          { key: OTHER, repositories: ["product"] },
+        ],
+      });
+      await writeFile(join(files.checkout, "dirty.txt"), "local change");
+      const unknown: TargetPreparation = { kind: "unknown", reason: "Paseo could not be reached" };
+      const summary = await invoke("ready", {
+        targets: targets({ prepare: { [OTHER]: unknown } }),
+      });
+      expect(summary.started).toEqual([]);
+      expect(summary.skipped).toHaveLength(1);
+      const reason = summary.skipped[0]?.reason ?? "";
+      expect(reason).toStartWith("no target prepared the checkout: host refused: ");
+      expect(reason).toContain("DIRTY");
+      expect(reason).toEndWith("; other unknown: Paseo could not be reached");
+      expect(asked().some(({ method }) => method === "startRun")).toBe(false);
+      expect(await posted()).toEqual([]);
+    },
+    SLOW,
+  );
+});
+
 describe("the pickup comment (dispatch §The pickup comment)", () => {
   test(
     "a launched epic gets exactly one, posted after the launch, its body on standard input",
     async () => {
       const summary = await invoke();
-      expect(summary.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
+      expect(summary.started).toEqual([startedEpic()]);
       const comments = await posted();
       expect(comments).toEqual([
         {
@@ -764,6 +1024,16 @@ describe("the pickup comment (dispatch §The pickup comment)", () => {
       const marker = "fffactory:dispatched";
       for (const { args } of await ghCalls())
         expect(args.some((arg) => arg.includes(marker))).toBe(false);
+    },
+    SLOW,
+  );
+
+  test(
+    "names the factory from the foreman's configuration, the host configuration unread",
+    async () => {
+      await rm(join(root, WORKER_PATHS.configuration), { force: true });
+      expect((await invoke()).started).toEqual([startedEpic()]);
+      expect((await posted())[0]?.stdin).toBe(pickupComment(pickup()));
     },
     SLOW,
   );
@@ -792,7 +1062,7 @@ describe("the pickup comment (dispatch §The pickup comment)", () => {
   );
 
   test(
-    "another worker's tick, holding none of the runs, finds the epic picked up",
+    "another tick, holding none of the runs, finds the epic picked up",
     async () => {
       expect((await invoke()).started).toHaveLength(1);
       await agents();
@@ -813,7 +1083,7 @@ describe("the pickup comment (dispatch §The pickup comment)", () => {
       await commented(101, ["someone", pickupComment(pickup({ agentId: "agent-0" }))]);
       const summary = await invoke();
       expect(summary.skipped).toEqual([]);
-      expect(summary.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
+      expect(summary.started).toEqual([startedEpic()]);
       expect(await posted()).toHaveLength(1);
     },
     SLOW,
@@ -847,13 +1117,11 @@ describe("the pickup comment (dispatch §The pickup comment)", () => {
       if (tick.kind !== "dispatched") return;
       expect(tick.summary.started).toEqual([
         {
-          repository: "product",
-          epic: 101,
-          agent_id: "agent-1",
+          ...startedEpic(),
           warning: "pickup comment failed: gh issue comment: HTTP 403: Resource not accessible",
         },
       ]);
-      expect(tick.summary.running_after).toEqual({ epic: 1, issue: 0 });
+      expect(tick.summary.running_after).toEqual({ host: { epic: 1, issue: 0 } });
       expect(await launched()).toBe(true);
     },
     SLOW,
@@ -862,10 +1130,9 @@ describe("the pickup comment (dispatch §The pickup comment)", () => {
   test(
     "no comment when the launch fails",
     async () => {
-      const chosen = fakeExecutionBackend({
-        startRun: { kind: "failed", reason: "starting a Paseo run exited with status 1" },
-      });
-      expect(await dispatcher({ select: chosen.select })).toMatchObject({ kind: "failed" });
+      const failed: RunStart = { kind: "failed", reason: "Paseo could not be reached" };
+      const summary = await invoke("ready", { targets: targets({ startRun: { [OWN]: failed } }) });
+      expect(summary.started).toEqual([]);
       expect(await posted()).toEqual([]);
     },
     SLOW,
@@ -888,11 +1155,12 @@ describe("the pickup comment (dispatch §The pickup comment)", () => {
 });
 
 /**
- * A standalone issue in GitHub's world: open, labelled `ready` and `ffflow-task` unless given
- * other labels, its body and comments as given.
+ * A standalone issue in GitHub's world: `acme/product`'s unless given, open, labelled `ready` and
+ * `ffflow-task` unless given other labels, its body and comments as given.
  */
 interface WorldIssue {
   readonly number: number;
+  readonly repo?: string;
   readonly state?: string;
   readonly labels?: readonly string[];
   readonly body?: string;
@@ -900,8 +1168,9 @@ interface WorldIssue {
 }
 
 async function issues(...list: WorldIssue[]) {
-  const world = list.map(({ number, state, labels, body, comments }) => ({
+  const world = list.map(({ number, repo, state, labels, body, comments }) => ({
     number,
+    repo: repo ?? "acme/product",
     title: `Standalone ${number}`,
     state: state ?? "OPEN",
     labels: labels ?? ["ready", "ffflow-task"],
@@ -915,7 +1184,7 @@ async function issues(...list: WorldIssue[]) {
 const issueEntries = <T extends object>(entries: readonly T[]) =>
   entries.filter((entry) => "issue" in entry);
 
-/** The prompt the dispatcher asks the backend to start issue `n` with, off `base`. */
+/** The prompt the dispatcher asks a target to start issue `n` with, off `base`. */
 const issueInvocation = (n: number, base = "origin/main") =>
   `/fff:work-issue ${n}\n\nThis fresh worktree starts on a dispatch branch; create the issue's ` +
   `work branch from ${base} here, named by its Branch: line, or issue/${n} when it has none.`;
@@ -928,20 +1197,19 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
     async () => {
       await agents(["agent-epic", "working", true, 99]);
       await issues({ number: 7 });
-      const chosen = backend();
-      const tick = await dispatcher({ select: chosen.select });
-      if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
-      expect(tick.summary).toEqual({
+      const summary = await invoke();
+      expect(summary).toEqual({
         host: HOST,
-        cap: { epic: 1, issue: 1 },
-        running: { epic: 1, issue: 0 },
+        cap: { host: { epic: 1, issue: 1 } },
+        running: { host: { epic: 1, issue: 0 } },
+        unknown: [],
         considered: [
           { repository: "product", epic: 101 },
           { repository: "product", issue: 7 },
         ],
         skipped: [{ repository: "product", epic: 101, reason: "host cap reached" }],
-        started: [{ repository: "product", issue: 7, agent_id: "agent-1" }],
-        running_after: { epic: 1, issue: 1 },
+        started: [{ repository: "product", issue: 7, target: OWN, agent_id: "agent-1" }],
+        running_after: { host: { epic: 1, issue: 1 } },
       });
       const request: RunRequest = {
         launch: { ...ISSUE_7, attempt: "20261109T070503Z" },
@@ -951,11 +1219,10 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
         invocation: issueInvocation(7),
         agent: { provider: "codex", model: "configured-model", mode: "default" },
       };
-      expect(chosen.calls).toEqual([
-        { method: "runs", lane: "epic" },
-        { method: "runs", lane: "issue" },
-        { method: "runs", work: ISSUE_7 },
-        { method: "startRun", request },
+      expect(world.calls).toEqual([
+        { target: OWN, method: "runs", budgetMs: READ_BUDGET },
+        { target: OWN, method: "prepare", budgetMs: READ_BUDGET, repository: PRODUCT },
+        { target: OWN, method: "startRun", budgetMs: LAUNCH_BUDGET, request },
       ]);
       expect(await posted()).toEqual([
         {
@@ -978,7 +1245,7 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
         { number: 303, state: "CLOSED", labels: [] },
       );
       expect((await invoke("no-epics")).started).toEqual([
-        { repository: "product", issue: 7, agent_id: "agent-1" },
+        { repository: "product", issue: 7, target: OWN, agent_id: "agent-1" },
       ]);
       expect((await ghCalls()).map(({ args }) => args)).toEqual([
         [
@@ -1031,16 +1298,11 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
         { number: 106, labels: ["ready"] },
         { number: 107, state: "CLOSED" },
       );
-      const chosen = backend();
-      const tick = await dispatcher({ mode: "no-epics", select: chosen.select });
-      if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
-      expect(tick.summary.considered).toEqual([]);
-      expect(tick.summary.skipped).toEqual([]);
-      expect(tick.summary.started).toEqual([]);
-      expect(chosen.calls).toEqual([
-        { method: "runs", lane: "epic" },
-        { method: "runs", lane: "issue" },
-      ]);
+      const summary = await invoke("no-epics");
+      expect(summary.considered).toEqual([]);
+      expect(summary.skipped).toEqual([]);
+      expect(summary.started).toEqual([]);
+      expect(asked()).toEqual([{ target: OWN, method: "runs", budgetMs: READ_BUDGET }]);
       expect((await ghCalls()).map(({ args }) => args.slice(0, 2))).toEqual([
         ["issue", "list"],
         ["issue", "list"],
@@ -1054,33 +1316,23 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
     "issues are considered by number, oldest first, after the repository's epics",
     async () => {
       await issues({ number: 9 }, { number: 7 });
-      const chosen = backend();
-      const tick = await dispatcher({ select: chosen.select });
-      if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
-      const summary = tick.summary;
+      const summary = await invoke();
       expect(summary.considered).toEqual([
         { repository: "product", epic: 101 },
         { repository: "product", issue: 7 },
         { repository: "product", issue: 9 },
       ]);
       expect(summary.started).toEqual([
-        { repository: "product", epic: 101, agent_id: "agent-1" },
-        { repository: "product", issue: 7, agent_id: "agent-2" },
+        startedEpic(),
+        { repository: "product", issue: 7, target: OWN, agent_id: "agent-2" },
       ]);
       expect(summary.skipped).toEqual([
         { repository: "product", issue: 9, reason: "issue lane full" },
       ]);
-      expect(summary.running_after).toEqual({ epic: 1, issue: 1 });
+      expect(summary.running_after).toEqual({ host: { epic: 1, issue: 1 } });
       // Each of its own kind, so in its own lane, on that kind's branch, with its invocation.
       const run = { checkout: files.checkout, base: "origin/main" };
       const agent = { provider: "codex", model: "configured-model", mode: "default" };
-      const epic: RunRequest = {
-        ...run,
-        launch: { kind: "epic", repository: "product", workItem: 101, attempt: "20261109T070503Z" },
-        branch: "dispatch/epic-101-20261109T070503Z",
-        invocation: invocation(),
-        agent,
-      };
       const issue: RunRequest = {
         ...run,
         launch: { ...ISSUE_7, attempt: "20261109T070503Z" },
@@ -1088,13 +1340,9 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
         invocation: issueInvocation(7),
         agent,
       };
-      expect(chosen.calls).toEqual([
-        { method: "runs", lane: "epic" },
-        { method: "runs", lane: "issue" },
-        { method: "runs", work: { kind: "epic", repository: "product", workItem: 101 } },
-        { method: "startRun", request: epic },
-        { method: "runs", work: ISSUE_7 },
-        { method: "startRun", request: issue },
+      expect(world.calls.filter(({ method }) => method === "startRun")).toEqual([
+        { target: OWN, method: "startRun", budgetMs: LAUNCH_BUDGET, request: epicRequest() },
+        { target: OWN, method: "startRun", budgetMs: LAUNCH_BUDGET, request: issue },
       ]);
       // Each gets its own pickup comment, on its own number.
       const comment = (n: number, work: LaunchedWork, agentId: string) => ({
@@ -1153,15 +1401,20 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
   );
 
   test(
-    "a run dispatch launched for it, finished, holds it",
+    "a run dispatch launched for it, finished, holds it, and an epic's run of its number does not",
     async () => {
       await issues({ number: 7 });
       await agents(["agent-old", "finished", true, 7, "product", "issue"]);
-      const summary = await invoke("no-epics");
-      expect(summary.skipped).toEqual([
+      const held = await invoke("no-epics");
+      expect(held.skipped).toEqual([
         { repository: "product", issue: 7, reason: "existing dispatched agent" },
       ]);
       expect(await launched()).toBe(false);
+      await agents(["agent-epic-7", "finished", true, 7]);
+      const free = await invoke("no-epics");
+      expect(free.started).toEqual([
+        { repository: "product", issue: 7, target: OWN, agent_id: "agent-1" },
+      ]);
     },
     SLOW,
   );
@@ -1183,7 +1436,9 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
       expect(summary.skipped).toEqual([
         { repository: "product", issue: 7, reason: "picked up by dispatch" },
       ]);
-      expect(summary.started).toEqual([{ repository: "product", issue: 8, agent_id: "agent-1" }]);
+      expect(summary.started).toEqual([
+        { repository: "product", issue: 8, target: OWN, agent_id: "agent-1" },
+      ]);
       const views = (await ghCalls()).map(({ args }) => args).filter((args) => args[1] === "view");
       expect(views.filter((args) => args[2] === "7")).toEqual([
         ["issue", "view", "7", "--repo", "acme/product", "--json", "comments"],
@@ -1198,27 +1453,31 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
       await issues({ number: 7 });
       await agents(["agent-issue", "needs_input", true, 8, "product", "issue"]);
       const full = await invoke();
-      expect(full.running).toEqual({ epic: 0, issue: 1 });
+      expect(full.running).toEqual({ host: { epic: 0, issue: 1 } });
       expect(issueEntries(full.skipped)).toEqual([
         { repository: "product", issue: 7, reason: "issue lane full" },
       ]);
-      expect(full.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
-      expect(full.running_after).toEqual({ epic: 1, issue: 1 });
+      expect(full.started).toEqual([startedEpic()]);
+      expect(full.running_after).toEqual({ host: { epic: 1, issue: 1 } });
     },
     SLOW,
   );
 
   test(
-    "an issue's run the backend could not start fails the tick in its words",
+    "an issue's run its target could not start skips it in the issue's words",
     async () => {
       await issues({ number: 7 });
-      const chosen = fakeExecutionBackend({
-        startRun: { kind: "failed", reason: "starting a Paseo run exited with status 1" },
+      const failed: RunStart = { kind: "failed", reason: "Paseo could not be reached" };
+      const summary = await invoke("no-epics", {
+        targets: targets({ startRun: { [OWN]: failed } }),
       });
-      expect(await dispatcher({ mode: "no-epics", select: chosen.select })).toEqual({
-        kind: "failed",
-        reason: "the issue's run could not be started: starting a Paseo run exited with status 1",
-      });
+      expect(summary.skipped).toEqual([
+        {
+          repository: "product",
+          issue: 7,
+          reason: "the issue's run could not be started on host: Paseo could not be reached",
+        },
+      ]);
       expect(await posted()).toEqual([]);
     },
     SLOW,
@@ -1234,69 +1493,11 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
         { repository: "product", epic: 101 },
         { repository: "product", issue: 7 },
       ]);
-      expect(summary.skipped.map((entry) => "issue" in entry && entry.reason)).toEqual([
-        false,
-        `${files.checkout}: checkout is dirty`,
+      expect(summary.skipped.map(({ reason }) => reason.split(": ").slice(0, 2))).toEqual([
+        ["no target prepared the checkout", "host refused"],
+        ["no target prepared the checkout", "host refused"],
       ]);
-      expect(await launched()).toBe(false);
-    },
-    SLOW,
-  );
-
-  test(
-    "through the Paseo backend, an issue is labelled and listed as one, and an epic's run of its number is no duplicate",
-    async () => {
-      await issues({ number: 7 });
-      // The epic lane is full, so only the issue launches; an epic's finished run carries 7.
-      await writeFile(
-        files.rows,
-        JSON.stringify([{ id: "busy", status: "running", dispatched: true, lane: "epic" }]),
-      );
-      await agents(["agent-epic-7", "finished", true, 7]);
-      const tick = await dispatcher({ select: executionBackend });
-      if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
-      expect(tick.summary.started).toEqual([
-        { repository: "product", issue: 7, agent_id: "agent-1" },
-      ]);
-      const call = await launchCall();
-      const labels = call.args.filter((_, i) => call.args[i - 1] === "--label");
-      expect(labels).toEqual([
-        "factory-dispatch=true",
-        "factory-repository=product",
-        "factory-issue=7",
-        "factory-lane=issue",
-        "factory-dispatched-at=20261109T070503Z",
-      ]);
-      expect(call.args.at(-1)).toBe(issueInvocation(7));
-      expect(call.args).toContain("dispatch/issue-7-20261109T070503Z");
-      const checks = (await duplicateChecks()).map(({ args }) =>
-        args.filter((arg) => arg.startsWith("factory-")),
-      );
-      expect(checks).toEqual([
-        ["factory-dispatch=true", "factory-repository=product", "factory-issue=7"],
-      ]);
-    },
-    SLOW,
-  );
-
-  test(
-    "runs it cannot read for the issue fail the tick in the issue's words",
-    async () => {
-      await issues({ number: 7 });
-      const chosen = backend();
-      const unknown: WorkerRuns = { kind: "unknown", reason: "Paseo activity was invalid" };
-      const select: typeof chosen.select = (system, budgetMs, env) => {
-        const real = chosen.select(system, budgetMs, env);
-        return {
-          ...real,
-          runs: (asked) =>
-            typeof asked === "object" ? Promise.resolve(unknown) : real.runs(asked),
-        };
-      };
-      expect(await dispatcher({ mode: "no-epics", select })).toEqual({
-        kind: "failed",
-        reason: "the issue's runs could not be read: Paseo activity was invalid",
-      });
+      expect(summary.skipped.every(({ reason }) => reason.includes("DIRTY"))).toBe(true);
       expect(await launched()).toBe(false);
     },
     SLOW,
@@ -1305,23 +1506,16 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
 
 describe("capacity (dispatch §Capacity)", () => {
   test(
-    "asks the execution backend's runs, never a Paseo list",
+    "reads each target's runs once, through the port, for every lane and the duplicate check",
     async () => {
-      // The backend translates its runs into fffactory's states (D7): the capacity check lists
-      // nothing itself, so no Paseo status reaches the dispatcher.
+      // The port translates its runs into fffactory's states: no backend status reaches the
+      // dispatcher, and nothing is asked per lane or per work.
       await agents(["agent-busy", "working", true]);
-      const chosen = backend();
-      const summary = await (async () => {
-        const tick = await dispatcher({ select: chosen.select });
-        if (tick.kind !== "dispatched") throw new Error("the tick failed");
-        return tick.summary;
-      })();
-      expect(chosen.calls).toEqual([
-        { method: "runs", lane: "epic" },
-        { method: "runs", lane: "issue" },
+      await issues({ number: 7 }, { number: 9 });
+      const summary = await invoke();
+      expect(asked().filter(({ method }) => method === "runs")).toEqual([
+        { target: OWN, method: "runs", budgetMs: READ_BUDGET },
       ]);
-      expect(chosen.budgets).toEqual([90_000]);
-      expect(await lines(files.ls)).toEqual([]);
       expect(summary.skipped[0]?.reason).toBe("host cap reached");
     },
     SLOW,
@@ -1356,7 +1550,7 @@ describe("capacity (dispatch §Capacity)", () => {
     async (_name, list, running, started, skipped) => {
       await agents(...list);
       const summary = await invoke();
-      expect(summary.running).toEqual({ epic: running, issue: 0 });
+      expect(summary.running).toEqual({ host: { epic: running, issue: 0 } });
       expect({
         started: summary.started.map(({ agent_id }) => agent_id),
         skipped: summary.skipped.map(({ reason }) => reason),
@@ -1366,14 +1560,17 @@ describe("capacity (dispatch §Capacity)", () => {
   );
 
   test(
-    "counts by the projection's slots: with epic 2, two ready epics launch in one tick and a third is skipped",
+    "counts by the configuration's slots: with epic 2, two ready epics launch in one tick and a third is skipped",
     async () => {
-      await writeProjection(true, { epic: 2, issue: 1 });
+      await writeForeman({
+        targets: [{ key: OWN, lanes: { epic: 2, issue: 1 }, repositories: ["product"] }],
+      });
       const summary = await invoke("three-epics");
       expect(summary).toEqual({
         host: HOST,
-        cap: { epic: 2, issue: 1 },
-        running: { epic: 0, issue: 0 },
+        cap: { host: { epic: 2, issue: 1 } },
+        running: { host: { epic: 0, issue: 0 } },
+        unknown: [],
         considered: [
           { repository: "product", epic: 101 },
           { repository: "product", epic: 103 },
@@ -1381,17 +1578,26 @@ describe("capacity (dispatch §Capacity)", () => {
         ],
         skipped: [{ repository: "product", epic: 105, reason: "host cap reached" }],
         started: [
-          { repository: "product", epic: 101, agent_id: "agent-1" },
-          { repository: "product", epic: 103, agent_id: "agent-2" },
+          startedEpic(),
+          { repository: "product", epic: 103, target: OWN, agent_id: "agent-2" },
         ],
-        running_after: { epic: 2, issue: 0 },
+        running_after: { host: { epic: 2, issue: 0 } },
       });
       // The next tick finds both slots taken.
       await rm(files.comments);
       const next = await invoke("three-epics");
-      expect(next.running).toEqual({ epic: 2, issue: 0 });
+      expect(next.running).toEqual({ host: { epic: 2, issue: 0 } });
       expect(next.started).toEqual([]);
       expect(next.skipped.map(({ reason }) => reason)).toEqual(Array(3).fill("host cap reached"));
+    },
+    SLOW,
+  );
+
+  test(
+    "leaves the projection's lanes unread: the configuration's slots alone count",
+    async () => {
+      await writeProjection(true, { epic: 0, issue: 0 });
+      expect((await invoke()).started).toEqual([startedEpic()]);
     },
     SLOW,
   );
@@ -1414,13 +1620,13 @@ describe("capacity (dispatch §Capacity)", () => {
   ] as const)(
     "a lane with 0 slots launches nothing: %s",
     async (lane, lanes, mode, work, reason) => {
-      await writeProjection(true, lanes);
+      await writeForeman({ targets: [{ key: OWN, lanes, repositories: ["product"] }] });
       await issues({ number: 7 });
       const summary = await invoke(mode);
-      expect(summary.cap).toEqual(lanes);
+      expect(summary.cap).toEqual({ host: lanes });
       expect(summary.skipped).toContainEqual({ ...work, reason });
       expect(summary.started).not.toContainEqual(expect.objectContaining(work));
-      expect(summary.running_after[lane]).toBe(0);
+      expect(summary.running_after.host?.[lane]).toBe(0);
     },
     SLOW,
   );
@@ -1430,9 +1636,9 @@ describe("capacity (dispatch §Capacity)", () => {
     async () => {
       await agents(["agent-old", "working", true, 102, "product", null]);
       const summary = await invoke();
-      expect(summary.running).toEqual({ epic: 0, issue: 0 });
-      expect(summary.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
-      expect(summary.running_after).toEqual({ epic: 1, issue: 0 });
+      expect(summary.running).toEqual({ host: { epic: 0, issue: 0 } });
+      expect(summary.started).toEqual([startedEpic()]);
+      expect(summary.running_after).toEqual({ host: { epic: 1, issue: 0 } });
     },
     SLOW,
   );
@@ -1442,10 +1648,10 @@ describe("capacity (dispatch §Capacity)", () => {
     async () => {
       await agents(["agent-issue", "needs_input", true, 7, "product", "issue"]);
       const summary = await invoke();
-      expect(summary.cap).toEqual({ epic: 1, issue: 1 });
-      expect(summary.running).toEqual({ epic: 0, issue: 1 });
-      expect(summary.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
-      expect(summary.running_after).toEqual({ epic: 1, issue: 1 });
+      expect(summary.cap).toEqual({ host: { epic: 1, issue: 1 } });
+      expect(summary.running).toEqual({ host: { epic: 0, issue: 1 } });
+      expect(summary.started).toEqual([startedEpic()]);
+      expect(summary.running_after).toEqual({ host: { epic: 1, issue: 1 } });
     },
     SLOW,
   );
@@ -1471,137 +1677,42 @@ describe("capacity (dispatch §Capacity)", () => {
       if (!parsed.ok || parsed.document.kind !== "listed") throw new Error("fixture unreadable");
       const inEpic = parsed.document.agents.map((agent) => ({ ...agent, lane: "epic" as const }));
       const runs: WorkerRuns = { kind: "listed", runs: inEpic };
-      const summary = await (async () => {
-        const tick = await dispatcher({ select: fakeExecutionBackend({ runs }).select });
-        if (tick.kind !== "dispatched") throw new Error("the tick failed");
-        return tick.summary;
-      })();
-      expect(summary.running).toEqual({ epic: 1, issue: 0 });
+      const summary = await invoke("ready", { targets: targets({ runs: { [OWN]: runs } }) });
+      expect(summary.running).toEqual({ host: { epic: 1, issue: 0 } });
       expect(summary.skipped[0]?.reason).toBe("host cap reached");
     },
     SLOW,
   );
 
   test.each([
-    "Paseo activity could not be read",
-    "Paseo activity was invalid",
+    "Paseo could not be reached",
+    "Paseo's agent list was invalid",
     "Paseo reported an agent status fffactory does not know",
-    "a Paseo agent's inspection was invalid",
+    "reading the target timed out",
   ])(
-    "agents the backend cannot read (%s) fail the tick before anything is read or launched",
+    "a target whose runs cannot be read (%s) never frees a slot: its work is skipped, the target reported unknown",
     async (reason) => {
-      const tick = await dispatcher({
-        select: fakeExecutionBackend({ runs: { kind: "unknown", reason } }).select,
+      const unreadable: WorkerRuns = { kind: "unknown", reason };
+      const summary = await invoke("ready", { targets: targets({ runs: { [OWN]: unreadable } }) });
+      expect(summary).toEqual({
+        host: HOST,
+        cap: {},
+        running: {},
+        unknown: [{ key: OWN, reason }],
+        considered: [{ repository: "product", epic: 101 }],
+        skipped: [
+          {
+            repository: "product",
+            epic: 101,
+            reason: "a target placing the repository could not be read: host",
+          },
+        ],
+        started: [],
+        running_after: {},
       });
-      expect(tick).toEqual({
-        kind: "failed",
-        reason: `the worker's agents could not be read: ${reason}`,
-      });
-      await nothingRan();
-    },
-    SLOW,
-  );
-
-  /**
-   * The Paseo adapter's own list, as Paseo 0.20.3 prints it, read by the real backend: a row's
-   * `dispatched` and `lane` stand for its labels.
-   */
-  async function paseoRows(rows: unknown) {
-    await writeFile(files.rows, JSON.stringify(rows));
-  }
-  const viaPaseo = () => dispatcher({ select: executionBackend });
-
-  test.each([
-    ["a row with no field of Paseo's", [{ dispatched: true, lane: "epic" }]],
-    ["an unknown status", [{ id: "busy", status: "unexpected", dispatched: true, lane: "epic" }]],
-    ["no status", [{ id: "busy", dispatched: true, lane: "epic" }]],
-    ["no ID", [{ status: "running", dispatched: true, lane: "epic" }]],
-    [
-      "an ID read as an option",
-      [{ id: "-busy", status: "running", dispatched: true, lane: "epic" }],
-    ],
-    ["an ID with a newline", [{ id: "busy\n", status: "running", dispatched: true, lane: "epic" }]],
-    ["an ID that is not a string", [{ id: 7, status: "running", dispatched: true, lane: "epic" }]],
-    ["not a list", { agents: [] }],
-  ])(
-    "an agent the backend cannot read, %s, fails the tick and never frees a slot",
-    async (_name, rows) => {
-      await paseoRows(rows);
-      const tick = await viaPaseo();
-      expect(tick.kind).toBe("failed");
-      expect(tick.kind === "failed" && tick.reason).toStartWith(
-        "the worker's agents could not be read: ",
-      );
-      await nothingDispatched();
-    },
-    SLOW,
-  );
-
-  test(
-    "ignores fields the backend's agents carry that it does not know",
-    async () => {
-      // The adapter's rows gain fields within a Paseo version, as 0.20 added these to 0.15.0's
-      // row; readers ignore them.
-      await paseoRows([
-        {
-          id: "busy",
-          status: "running",
-          dispatched: true,
-          lane: "epic",
-          createdAt: "2026-12-09T05:00:00.000Z",
-          archivedAt: null,
-          background: false,
-          labels: { "factory-dispatch": "true", "factory-lane": "epic" },
-          workspaceId: "wks_0f1e2d3c4b5a6978",
-        },
-      ]);
-      const summary = await (async () => {
-        const tick = await viaPaseo();
-        if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
-        return tick.summary;
-      })();
-      expect(summary.running).toEqual({ epic: 1, issue: 0 });
-      expect(summary.skipped[0]?.reason).toBe("host cap reached");
-    },
-    SLOW,
-  );
-
-  test(
-    "through the Paseo backend, reads each lane by its label, a busy run without one in none",
-    async () => {
-      await paseoRows([
-        { id: "old", status: "running", dispatched: true },
-        { id: "issue-run", status: "running", dispatched: true, lane: "issue" },
-      ]);
-      const summary = await (async () => {
-        const tick = await viaPaseo();
-        if (tick.kind !== "dispatched") throw new Error(`the tick failed: ${JSON.stringify(tick)}`);
-        return tick.summary;
-      })();
-      expect(summary.running).toEqual({ epic: 0, issue: 1 });
-      expect(summary.started).toEqual([{ repository: "product", epic: 101, agent_id: "agent-1" }]);
-      const listed = ((await lines(files.ls)) as { args: string[] }[]).map(({ args }) =>
-        args.filter((arg) => arg.startsWith("factory-")),
-      );
-      expect(listed).toEqual([
-        ["factory-dispatch=true", "factory-lane=epic"],
-        ["factory-dispatch=true", "factory-lane=issue"],
-        ["factory-dispatch=true", "factory-repository=product", "factory-epic=101"],
-      ]);
-    },
-    SLOW,
-  );
-
-  test(
-    "a backend that cannot read its agents names its reason on one line, never Paseo's output",
-    async () => {
-      await writeFile(files.rowsFail, "");
-      const tick = await viaPaseo();
-      expect(tick).toEqual({
-        kind: "failed",
-        reason: "the worker's agents could not be read: Paseo activity could not be read",
-      });
-      await nothingDispatched();
+      expect(asked()).toEqual([{ target: OWN, method: "runs", budgetMs: READ_BUDGET }]);
+      expect(await syncModes()).toEqual([]);
+      expect(await launched()).toBe(false);
     },
     SLOW,
   );
@@ -1612,23 +1723,21 @@ describe("the lock (dispatch trigger §The trigger's contract)", () => {
     "a tick overlapping a running one fails before anything runs",
     async () => {
       // The running tick holds the dispatch lock in factory's own state directory for its whole
-      // run: an overlapping tick reads no agent or epic, runs no sync and launches nothing. Once
+      // run: an overlapping tick reads no target or epic, runs no sync and launches nothing. Once
       // the lock is free, the next tick runs.
       expect(DISPATCH_LOCK).toBe("/home/factory/.local/state/fffactory/dispatch.lock");
       const path = join(root, DISPATCH_LOCK);
       await mkdir(dirname(path), { recursive: true });
       const held = await flockExclusive(path);
       if (held === undefined) throw new Error("the lock was not taken");
-      const chosen = backend();
       try {
-        expect(await dispatcher({ select: chosen.select })).toEqual({
+        expect(await dispatcher()).toEqual({
           kind: "failed",
           reason: "another dispatch tick holds its lock",
         });
       } finally {
         held.release();
       }
-      expect(chosen.calls).toEqual([]);
       await nothingRan();
       expect((await invoke()).started[0]?.agent_id).toBe("agent-1");
     },
@@ -1645,16 +1754,14 @@ describe("the lock (dispatch trigger §The trigger's contract)", () => {
       await mkdir(dirname(path), { recursive: true });
       const held = await flockExclusive(path);
       if (held === undefined) throw new Error("the lock was not taken");
-      const chosen = backend();
       try {
-        expect(await dispatcher({ select: chosen.select })).toEqual({
+        expect(await dispatcher()).toEqual({
           kind: "failed",
           reason: "another dispatch tick holds its lock",
         });
       } finally {
         held.release();
       }
-      expect(chosen.calls).toEqual([]);
       await nothingRan();
       expect((await invoke()).started).toHaveLength(1);
       for (const lock of [DISPATCH_LOCK, RETIRED_DISPATCH_LOCK]) {
@@ -1704,12 +1811,18 @@ describe("readiness (dispatch §The dispatcher)", () => {
   );
 
   test(
-    "an existing remote epic branch is not ready",
+    "an existing remote epic branch is not ready, read from the remote with no checkout",
     async () => {
       git(["update-ref", "refs/heads/epic/101", "HEAD"], files.checkout);
       git(["push", "--quiet", "origin", "epic/101"], files.checkout);
+      // The foreman's host places nothing: the remote is asked by its URL alone.
+      await writeManifest("main", ["test-other"]);
+      await writeForeman({
+        targets: [{ key: OWN }, { key: OTHER, repositories: ["product"] }],
+      });
       const summary = await invoke();
       expect(summary.skipped[0]?.reason).toBe("remote branch epic/101 already exists");
+      expect(asked().map(({ method }) => method)).toEqual(["runs", "runs"]);
     },
     SLOW,
   );
@@ -1774,14 +1887,14 @@ describe("readiness (dispatch §The dispatcher)", () => {
   );
 });
 
-describe("the checkout (dispatch §The dispatcher)", () => {
+describe("the checkout, prepared by its target (dispatch §The dispatcher)", () => {
   test(
     "a dirty checkout is skipped",
     async () => {
       await writeFile(join(files.checkout, "dirty.txt"), "local change");
       const summary = await invoke();
       expect(summary.started).toEqual([]);
-      expect(summary.skipped[0]?.reason).toContain("dirty");
+      expect(summary.skipped[0]?.reason).toContain("DIRTY");
     },
     SLOW,
   );
@@ -1792,7 +1905,7 @@ describe("the checkout (dispatch §The dispatcher)", () => {
       git(["remote", "set-url", "origin", "https://github.com/acme/other.git"], files.checkout);
       const summary = await invoke();
       expect(summary.started).toEqual([]);
-      expect(summary.skipped[0]?.reason).toContain("wrong origin remote");
+      expect(summary.skipped[0]?.reason).toContain("origin is https://github.com/acme/other.git");
     },
     SLOW,
   );
@@ -1800,27 +1913,37 @@ describe("the checkout (dispatch §The dispatcher)", () => {
   test(
     "a diverged checkout is skipped",
     async () => {
-      const other = join(root, "other");
-      git(["clone", "--quiet", files.remote, other]);
-      git(["config", "user.name", "Test"], other);
-      git(["config", "user.email", "test@example.invalid"], other);
-      await writeFile(join(other, "remote.txt"), "remote");
-      git(["add", "remote.txt"], other);
-      git(["commit", "--quiet", "-m", "Remote work"], other);
-      git(["push", "--quiet", "origin", "main"], other);
-      await writeFile(join(files.checkout, "local.txt"), "local");
-      git(["add", "local.txt"], files.checkout);
-      git(["commit", "--quiet", "-m", "Local work"], files.checkout);
+      await pushedElsewhere();
+      await committedLocally();
       const summary = await invoke();
       expect(summary.started).toEqual([]);
       expect(summary.skipped[0]?.reason).toContain("DIVERGED");
-      expect((await readFile(files.sync, "utf8")).split("\n").filter(Boolean)).toEqual(["--plan"]);
+      expect(await syncModes()).toEqual(["--plan"]);
     },
     SLOW,
   );
 
   test(
-    "a repository that fails the FFFlow adoption check is skipped, its epics never read",
+    "a preparation that fails on its target, its document lost, is unknown and skips the work",
+    async () => {
+      // The target's own manifest gone: its `host dispatch prepare` fails, writing no document.
+      // The foreman's tick itself reads no manifest.
+      await rm(join(root, REPOSITORY_MANIFEST_PATH));
+      const summary = await invoke();
+      expect(summary.skipped).toEqual([
+        {
+          repository: "product",
+          epic: 101,
+          reason: `no target prepared the checkout: host unknown: ${NO_DOCUMENT}`,
+        },
+      ]);
+      expect(await launched()).toBe(false);
+    },
+    SLOW,
+  );
+
+  test(
+    "a repository that fails the FFFlow adoption check, run on the foreman's host, is skipped, its epics never read",
     async () => {
       git(["rm", "--quiet", ".ffflow/config.yaml"], files.checkout);
       git(["commit", "--quiet", "-m", "Unadopt"], files.checkout);
@@ -1833,14 +1956,249 @@ describe("the checkout (dispatch §The dispatcher)", () => {
         `FFFlow adoption check failed: ${join(root, ADOPTION_CHECK)} ${REMOTE} main: `,
       );
       expect(await lines(files.gh)).toEqual([]);
+      expect(asked().map(({ method }) => method)).toEqual(["runs"]);
+    },
+    SLOW,
+  );
+
+  test(
+    "a repository no target places is passed over, nothing of it read",
+    async () => {
+      await writeForeman({ repositories: [PRODUCT], targets: [{ key: OWN }] });
+      const summary = await invoke();
+      expect(summary.considered).toEqual([]);
+      expect(summary.skipped).toEqual([]);
+      expect(await lines(files.gh)).toEqual([]);
     },
     SLOW,
   );
 });
 
+/**
+ * `host dispatch prepare ALIAS` as `factory`, from wherever its caller runs it (`root`, not the
+ * dispatch directory), with targets it never asks.
+ */
+function prepare(alias = "product", options: { isRoot?: boolean } = {}) {
+  const caller: DispatchCaller = { environment, cwd: () => root };
+  world = targets();
+  return workerDispatcher(worker(options.isRoot), caller, world.seams).prepareDispatch(alias);
+}
+
+/** A commit on the remote's `main` the checkout does not have, pushed from another clone. */
+async function pushedElsewhere(file = "remote.txt") {
+  const other = join(root, "other");
+  git(["clone", "--quiet", files.remote, other]);
+  git(["config", "user.name", "Test"], other);
+  git(["config", "user.email", "test@example.invalid"], other);
+  await writeFile(join(other, file), "remote");
+  git(["add", file], other);
+  git(["commit", "--quiet", "-m", "Remote work"], other);
+  git(["push", "--quiet", "origin", "main"], other);
+  return other;
+}
+
+/** A commit on the checkout's `main` the remote does not have. */
+async function committedLocally() {
+  await writeFile(join(files.checkout, "local.txt"), "local");
+  git(["add", "local.txt"], files.checkout);
+  git(["commit", "--quiet", "-m", "Local work"], files.checkout);
+}
+
+describe("preparing a checkout on request (host protocol §dispatch prepare)", () => {
+  test(
+    "plans then applies the placed checkouts and answers the checkout prepared at origin/BRANCH",
+    async () => {
+      const other = await pushedElsewhere();
+      expect(await prepare("product")).toEqual({
+        kind: "prepared",
+        repository: "product",
+        checkout: files.checkout,
+        base: "origin/main",
+      });
+      expect(await syncModes()).toEqual(["--plan", "--apply"]);
+      expect(git(["rev-parse", "HEAD"], files.checkout)).toBe(git(["rev-parse", "HEAD"], other));
+      // It asks neither GitHub nor any target anything.
+      expect(await lines(files.gh)).toEqual([]);
+      expect(world.calls).toEqual([]);
+    },
+    SLOW,
+  );
+
+  test(
+    "needs no dispatch projection, host or foreman configuration or dispatch directory, and takes no lock",
+    async () => {
+      // The foreman's tick holds the dispatch lock on its own host while it prepares there.
+      await rm(join(root, DISPATCH_PROJECTION_PATH));
+      await rm(join(root, WORKER_PATHS.configuration), { force: true });
+      await rm(join(root, FOREMAN_CONFIGURATION));
+      const path = join(root, DISPATCH_LOCK);
+      await mkdir(dirname(path), { recursive: true });
+      const held = await flockExclusive(path);
+      if (held === undefined) throw new Error("the lock was not taken");
+      try {
+        expect(await prepare()).toMatchObject({ kind: "prepared" });
+      } finally {
+        held.release();
+      }
+    },
+    SLOW,
+  );
+
+  test.each([
+    [
+      "a dirty checkout",
+      () => writeFile(join(files.checkout, "dirty.txt"), "local change"),
+      "DIRTY",
+      ["--plan"],
+    ],
+    [
+      "a wrong remote",
+      async () => {
+        git(["remote", "set-url", "origin", "https://github.com/acme/other.git"], files.checkout);
+      },
+      "origin is https://github.com/acme/other.git",
+      ["--plan"],
+    ],
+    [
+      "a wrong branch",
+      async () => {
+        git(["checkout", "--quiet", "-b", "elsewhere"], files.checkout);
+      },
+      "BRANCH",
+      ["--plan"],
+    ],
+    [
+      "a diverged checkout",
+      async () => {
+        await pushedElsewhere();
+        await committedLocally();
+      },
+      "DIVERGED",
+      ["--plan"],
+    ],
+    ["a checkout ahead of its remote", committedLocally, "AHEAD", ["--plan"]],
+    [
+      "a link in place of the checkout",
+      async () => {
+        const elsewhere = join(root, "elsewhere");
+        git(["clone", "--quiet", files.remote, elsewhere]);
+        git(["remote", "set-url", "origin", REMOTE], elsewhere);
+        await rm(files.checkout, { recursive: true, force: true });
+        await symlink(elsewhere, files.checkout);
+      },
+      "destination contains a symbolic link",
+      ["--plan"],
+    ],
+    [
+      "a remote that moved on after the sync",
+      async () => {
+        // The sync leaves the checkout at the remote's main; a push lands before the fetch.
+        const other = join(root, "other");
+        git(["clone", "--quiet", files.remote, other]);
+        git(["config", "user.name", "Test"], other);
+        git(["config", "user.email", "test@example.invalid"], other);
+        const real = join(REPOSITORY_STEPS, "sync-repositories.sh");
+        const late = [
+          `printf 'late\\n' > '${other}/late.txt'`,
+          `git -C '${other}' add late.txt`,
+          `git -C '${other}' commit --quiet -m Late`,
+          `git -C '${other}' push --quiet origin main`,
+        ].join(" && ");
+        await writeFile(
+          join(root, SYNC_SCRIPT),
+          `#!/bin/sh\nprintf '%s\\n' "$1" >> '${files.sync}'\n'${real}' "$@" || exit\nif [ "$1" = --apply ]; then ${late} >/dev/null; fi\n`,
+          { mode: 0o755 },
+        );
+      },
+      "checkout is not at origin/main",
+      ["--plan", "--apply"],
+    ],
+  ])(
+    "refuses %s with today's reason, exit 0's document",
+    async (_name, arrange, reason, modes) => {
+      await arrange();
+      const preparation = await prepare();
+      expect(preparation).toMatchObject({ kind: "refused", repository: "product" });
+      expect(preparation.kind === "refused" && preparation.reason).toContain(reason);
+      expect(await syncModes()).toEqual(modes);
+    },
+    SLOW,
+  );
+
+  test(
+    "refuses an alias the manifest does not place on its host, running nothing",
+    async () => {
+      expect(await prepare("other")).toEqual({
+        kind: "refused",
+        repository: "other",
+        reason: NOT_PLACED,
+      });
+      expect(await syncModes()).toEqual([]);
+    },
+    SLOW,
+  );
+
+  test(
+    "is what the tick's target answers: the same checkout refused for the same reason",
+    async () => {
+      await pushedElsewhere();
+      await committedLocally();
+      const preparation = await prepare();
+      if (preparation.kind !== "refused") throw new Error("the checkout was prepared");
+      const summary = await invoke();
+      expect(summary.started).toEqual([]);
+      expect(summary.skipped).toEqual([
+        {
+          repository: "product",
+          epic: 101,
+          reason: `no target prepared the checkout: host refused: ${preparation.reason}`,
+        },
+      ]);
+    },
+    SLOW,
+  );
+
+  test.each([
+    ["no manifest", () => rm(join(root, REPOSITORY_MANIFEST_PATH)), undefined],
+    [
+      "a manifest that does not name the host",
+      () =>
+        writeFile(
+          join(root, REPOSITORY_MANIFEST_PATH),
+          JSON.stringify({ version: 2, repositories: {}, repository_sets: {}, hosts: {} }),
+        ),
+      "host test-host is absent from the deployed manifest",
+    ],
+    [
+      "a manifest that is not JSON",
+      () => writeFile(join(root, REPOSITORY_MANIFEST_PATH), "{"),
+      "the repository manifest is not JSON",
+    ],
+  ])(
+    "fails for %s, running nothing",
+    async (_name, arrange, reason) => {
+      await arrange();
+      const preparation = await prepare();
+      expect(preparation.kind).toBe("failed");
+      if (reason !== undefined) expect(preparation).toEqual({ kind: "failed", reason });
+      expect(await syncModes()).toEqual([]);
+    },
+    SLOW,
+  );
+
+  test("fails as root, before anything is read", async () => {
+    expect(await prepare("product", { isRoot: true })).toEqual({
+      kind: "failed",
+      reason: "run as root",
+    });
+    expect(world.calls).toEqual([]);
+    expect(await syncModes()).toEqual([]);
+  });
+});
+
 describe("adoption only (dispatch §The `WorkflowQueue` connector)", () => {
   test(
-    "never launches work",
+    "never launches work, nor asks any target",
     async () => {
       const tick = await dispatcher({ adoptionOnly: true });
       expect(tick).toEqual({
@@ -1849,24 +2207,18 @@ describe("adoption only (dispatch §The `WorkflowQueue` connector)", () => {
       });
       expect(await launched()).toBe(false);
       expect(await lines(files.gh)).toEqual([]);
+      expect(world.calls).toEqual([]);
     },
     SLOW,
   );
 
   test(
-    "names the repositories that fail it",
+    "names the foreman's repositories that fail it",
     async () => {
-      await writeFile(
-        join(root, REPOSITORY_MANIFEST_PATH),
-        JSON.stringify({
-          version: 2,
-          repositories: {
-            product: { remote: REMOTE, path: "product", branch: "missing" },
-          },
-          repository_sets: { core: ["product"] },
-          hosts: { [HOST]: { repository_sets: ["core"] } },
-        }),
-      );
+      await writeForeman({
+        repositories: [{ ...PRODUCT, branch: "missing" }, TOOLS],
+        targets: [{ key: OWN, repositories: ["product", "tools"] }],
+      });
       expect(await dispatcher({ adoptionOnly: true })).toEqual({
         kind: "adoption",
         report: { adoption: "failed", failed_repositories: ["product"] },
@@ -1879,25 +2231,23 @@ describe("adoption only (dispatch §The `WorkflowQueue` connector)", () => {
 describe("what fails the tick (exit 1, nothing on standard output)", () => {
   test.each([
     [
-      "a manifest that does not name the host",
-      async () => {
-        await writeFile(
-          join(root, REPOSITORY_MANIFEST_PATH),
-          JSON.stringify({ version: 2, repositories: {}, repository_sets: {}, hosts: {} }),
-        );
-      },
-      "host test-host is absent from the deployed manifest",
-    ],
-    ["no manifest", () => rm(join(root, REPOSITORY_MANIFEST_PATH)), undefined],
-    [
-      "no host configuration",
-      () => rm(join(root, WORKER_PATHS.configuration)),
-      "the host configuration could not be read",
+      "no foreman configuration",
+      () => rm(join(root, FOREMAN_CONFIGURATION)),
+      "/etc/fffactory/foreman.json is missing",
     ],
     [
-      "a host configuration for another worker",
-      () => writeConfiguration("other"),
-      "the host configuration is for another worker",
+      "a foreman configuration that is not JSON",
+      () => writeFile(join(root, FOREMAN_CONFIGURATION), "{"),
+      undefined,
+    ],
+    [
+      "a foreman configuration placed on another host",
+      () =>
+        writeForeman({
+          hostKey: OTHER,
+          targets: [{ key: OWN, repositories: ["product"] }, { key: OTHER }],
+        }),
+      "the foreman's configuration is for another host",
     ],
     ["a pending projection", () => writeProjection(false), "dispatch is not active for this host"],
     [
@@ -1931,6 +2281,8 @@ describe("what fails the tick (exit 1, nothing on standard output)", () => {
       const tick = await dispatcher();
       expect(tick.kind).toBe("failed");
       if (reason !== undefined) expect(tick).toEqual({ kind: "failed", reason });
+      if (tick.kind === "failed")
+        expect(tick.reason).toStartWith(reason ?? "/etc/fffactory/foreman.json is invalid: ");
       await nothingRan();
     },
     SLOW,
@@ -1969,30 +2321,13 @@ describe("what fails the tick (exit 1, nothing on standard output)", () => {
     SLOW,
   );
 
-  test(
-    "a checkout it cannot look at, as Python's Path.exists raises",
-    async () => {
-      const repositories = join(root, "workspace/repos");
-      await chmod(repositories, 0o000);
-      try {
-        const tick = await dispatcher();
-        expect(tick.kind === "failed" && tick.reason).toContain("EACCES");
-      } finally {
-        await chmod(repositories, 0o755);
-      }
-      expect(await launched()).toBe(false);
-    },
-    SLOW,
-  );
-
   test("as root, before anything is read", async () => {
-    const chosen = backend();
     const caller = { environment, cwd: () => files.cwd };
-    expect(await workerDispatcher(worker(true), caller, chosen.select).runDispatch(false)).toEqual({
+    world = targets();
+    expect(await workerDispatcher(worker(true), caller, world.seams).runDispatch(false)).toEqual({
       kind: "failed",
       reason: "run as root",
     });
-    expect(chosen.calls).toEqual([]);
     await nothingRan();
   });
 });

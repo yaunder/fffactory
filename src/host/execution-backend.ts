@@ -39,8 +39,11 @@ export interface ExecutionBackend {
   registerRepositories(checkouts: readonly string[]): Promise<RepositoryRegistration>;
   /**
    * Starts a run for `request`'s launch identity, in a fresh workspace made from its checkout, on
-   * a new branch from its base: its handle, or why not in fffactory's words.
+   * a new branch from its base: its handle, or why not in fffactory's words. The dispatcher
+   * launches through `DispatchTarget` since #210; this stays the reference the remote launch is
+   * proved against (`tests/host/paseo-remote.test.ts`).
    */
+  // TODO(re-evaluate when phase 6 removes host dispatch run): drop startRun and runs by work or lane, or keep them as the remote launch proof's reference alone
   startRun(request: RunRequest): Promise<RunStart>;
   /**
    * The runs the backend holds, in fffactory's states, each with whether dispatch launched it;

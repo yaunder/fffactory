@@ -20,6 +20,7 @@ import {
 import {
   type Lane,
   type LaunchedWork,
+  type LaunchIdentity,
   laneOf,
   type Run,
   type RunRequest,
@@ -169,8 +170,8 @@ export function paseoAgentState(status: string, pending: number): AgentState | u
 const LIST = ["ls", "--global", "--background"] as const;
 /**
  * The labels' names, the one source for both adapters: this one launches and lists runs with them,
- * and the remote adapter (`paseo-remote.ts`) reads them from an agent's labels. `factory-dispatch`
- * is `true` on every run dispatch launched.
+ * and the remote adapter (`paseo-remote.ts`) launches with them (`launchLabels`) and reads them
+ * from an agent's labels. `factory-dispatch` is `true` on every run dispatch launched.
  */
 export const LAUNCH_LABEL = {
   dispatched: "factory-dispatch",
@@ -192,12 +193,25 @@ const label = (name: string, value: string | number) => ["--label", `${name}=${v
  * number is labelled by its kind, so an issue's run is never an epic's.
  */
 const DISPATCHED = label(LAUNCH_LABEL.dispatched, "true");
-const workLabels = (work: LaunchedWork) => [
-  ...DISPATCHED,
-  ...label(LAUNCH_LABEL.repository, work.repository),
-  ...label(WORK_ITEM_LABEL[work.kind], work.workItem),
-];
+const workLabelRecord = (work: LaunchedWork): Readonly<Record<string, string>> => ({
+  [LAUNCH_LABEL.dispatched]: "true",
+  [LAUNCH_LABEL.repository]: work.repository,
+  [WORK_ITEM_LABEL[work.kind]]: String(work.workItem),
+});
+const workLabels = (work: LaunchedWork) =>
+  Object.entries(workLabelRecord(work)).flatMap(([name, value]) => label(name, value));
 const laneLabels = (lane: Lane) => [...DISPATCHED, ...label(LAUNCH_LABEL.lane, lane)];
+/**
+ * A launch's labels, the one definition both adapters launch with: its work's, its lane's and its
+ * attempt's, in the order `paseo run` is given them.
+ */
+export function launchLabels(launch: LaunchIdentity): Readonly<Record<string, string>> {
+  return {
+    ...workLabelRecord(launch),
+    [LAUNCH_LABEL.lane]: laneOf(launch),
+    [LAUNCH_LABEL.dispatchedAt]: launch.attempt,
+  };
+}
 /** The scheduled agent's own identity, which would make a launch its child, in its workspace. */
 const AGENT_IDENTITY = new Set(["PASEO_AGENT_ID", "PASEO_WORKSPACE_ID"]);
 
@@ -313,9 +327,7 @@ function launchArguments(request: RunRequest): readonly string[] {
     ...["run", "--no-wait", "--json", "--provider", `${agent.provider}/${agent.model}`],
     ...["--mode", agent.mode, "--new-workspace", "worktree", "--worktree-mode", "branch-off"],
     ...["--new-branch", request.branch, "--base", request.base, "--cwd", request.checkout],
-    ...workLabels(launch),
-    ...label(LAUNCH_LABEL.lane, laneOf(launch)),
-    ...label(LAUNCH_LABEL.dispatchedAt, launch.attempt),
+    ...Object.entries(launchLabels(launch)).flatMap(([name, value]) => label(name, value)),
     request.invocation,
   ];
 }

@@ -1,28 +1,27 @@
 /**
- * The worker's dispatcher (`docs/specs/dispatch.md` §The dispatcher): `fffactory host dispatch
- * run`, which the dispatch skill runs as `factory` on the trigger's cadence. It pulls ready FFFlow
- * epics and standalone issues into runs the execution backend hosts, up to each lane's slots (the
- * dispatch projection's `lanes`), judged by `domain/dispatch-policy.ts` over what it reads here:
- * GitHub through `gh`, the checkouts through `git` and the release's repository programs, and the
- * runs through `ExecutionBackend.runs`. It starts a run only through `ExecutionBackend.startRun`,
- * naming no backend's command, flag or label. Its one GitHub write is the pickup comment it posts
- * on a launched work's issue; it never merges, force-pushes, deletes branches, closes, labels or
- * edits issues, deploys infrastructure or converges hosts.
+ * The foreman's dispatcher (`docs/specs/dispatch.md` §The dispatcher): `fffactory host dispatch
+ * run`, which the dispatch skill runs as `factory` on the foreman's host on the trigger's cadence,
+ * and a worker's preparation of a placed checkout, which `fffactory host dispatch prepare` runs on
+ * request (`docs/specs/host-protocol.md` §dispatch prepare). The tick pulls ready FFFlow epics and
+ * standalone issues of every repository the foreman's configuration carries into runs on any
+ * dispatch target, up to each target's lanes, judged by `domain/dispatch-policy.ts` over what it
+ * reads here: GitHub and the remotes through `gh` and `git`, and every target's runs through the
+ * `DispatchTarget` port, its own host's included. It has the chosen target prepare the checkout and
+ * start the run, only through that port, naming no backend's command, flag or label. Its one GitHub
+ * write is the pickup comment it posts on a launched work's issue; it never merges, force-pushes,
+ * deletes branches, closes, labels or edits issues, deploys infrastructure or converges hosts.
  *
  * It is the Python `factory-dispatch` it replaces, ported faithfully (#107) and since extended by
- * #164 to #166 with lanes, standalone issues, the pickup comment and the host configuration's
- * read, and by #190 with the configured slots: the same commands in the environment and directory
- * it was started with and the same exit codes, its rules and summary as the spec now gives them;
- * the backend acts for it in that environment.
+ * #164 to #166 with lanes, standalone issues and the pickup comment, by #190 with the configured
+ * slots, and by #210 across targets: the same GitHub and Git commands in the environment and
+ * directory it was started with and the same exit codes, its rules and summary as the spec now
+ * gives them.
  */
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
   type AdoptionReport,
-  busyDispatched,
-  capacityReached,
   type DispatchRepository,
-  type DispatchSummary,
   dispatchBranch,
   dispatchRepositories,
   dispatchStamp,
@@ -33,53 +32,67 @@ import {
   isClosed,
   isOpen,
   isPickupMarker,
-  type PerLane,
+  type PreparationFailure,
   type PullRequest,
   pickupComment,
   pickupCommentFailed,
   pullRequestFor,
   SKIPS,
   type Skipped,
-  type Started,
   type SummaryWork,
   standaloneIssue,
   summaryWork,
+  type TargetStarted,
+  type TargetsDispatchSummary,
   type TaskIssue,
+  type TickTargets,
+  takeSlot,
+  targetChoice,
+  targetsDispatchSummary,
+  tickTargets,
   toolText,
 } from "../domain/dispatch-policy";
+import {
+  NOT_PLACED,
+  type Preparation,
+  type TargetPreparation,
+} from "../domain/dispatch-preparation";
 import { DISPATCH_PROJECTION_PATH, parseDispatchProjection } from "../domain/dispatch-projection";
-import { parseHostProjection } from "../domain/host-projection";
-import { WORKER_PATHS } from "../domain/host-protocol";
+import type { ConfiguredTarget, ForemanConfiguration } from "../domain/foreman";
+import type { HostKey, Repository } from "../domain/instance";
 import {
   ADOPTION_CHECK,
   REPOSITORY_MANIFEST_PATH,
   SYNC_SCRIPT,
 } from "../domain/repository-placement";
-import { type Lane, type LaunchedWork, laneOf, launchedFor, type WorkKind } from "../domain/run";
+import { type LaunchedWork, laneOf, type RunStart, type WorkKind } from "../domain/run";
 import { WORK_ROOTS } from "../domain/work-inspection";
 import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
 import type { ApplySystem } from "./apply";
-import {
-  type BackendSelection,
-  type ExecutionBackend,
-  executionBackend,
-} from "./execution-backend";
+import { type Clock, systemClock } from "./clock";
+import { type DispatchTarget, hostTargets } from "./dispatch-target";
 import { ended } from "./failures";
+import { readForemanConfiguration, readTargets } from "./foreman-read";
 import type { HeldLock } from "./install-lock";
 import { RETIRED_DISPATCH_LOCK } from "./paseo-backend";
 import { FACTORY_HOME } from "./runtime-account";
 
 /**
- * Each command's timeout, and the backend's for the work's runs and for its launch, each. The
- * Python dispatcher waited on its commands without one.
+ * Each command's timeout, and a target's for a launch. The Python dispatcher waited on its
+ * commands without one.
  */
 const COMMAND_TIMEOUT_MS = 15 * 60_000;
-/** The backend's runs for capacity, every lane's together, as `host agents` bounded them. */
-const AGENTS_BUDGET_MS = 90_000;
+/**
+ * A target's read of its runs, as `host agents` bounded the worker's own, and a preparation's
+ * connection; the whole preparation is the adapter's own 15 minutes.
+ */
+const TARGET_BUDGET_MS = 90_000;
+/** The tick's read of each target ends just after its port's own. */
+const READ_BUDGET_MS = TARGET_BUDGET_MS + 2_000;
 /** The whole adoption from root, as the activator's adoption ran the Python program. */
 const ADOPTION_TIMEOUT_MS = 15 * 60_000;
 /**
- * The lock a tick holds from before it reads the agents to its end, so overlapping ticks never
+ * The lock a tick holds from before it reads the targets to its end, so overlapping ticks never
  * both run: in the `factory` account's own state directory, whatever the backend.
  */
 export const DISPATCH_LOCK = `${FACTORY_HOME}/.local/state/fffactory/dispatch.lock`;
@@ -99,13 +112,28 @@ export interface DispatchCaller {
 
 /** How one run of the dispatcher ended. */
 export type DispatchTick =
-  | { readonly kind: "dispatched"; readonly summary: DispatchSummary }
+  | { readonly kind: "dispatched"; readonly summary: TargetsDispatchSummary }
   | { readonly kind: "adoption"; readonly report: AdoptionReport }
   | { readonly kind: "failed"; readonly reason: string };
 
+/** How preparing a checkout on request ended: its document, or a failure. */
+export type DispatchPreparation =
+  | Preparation
+  | { readonly kind: "failed"; readonly reason: string };
+
+/** How the tick reaches every target: the port to one, each call within a budget, and its clock. */
+export interface DispatchTargets {
+  /** The port to `target`, each call within `budgetMs`; a preparation within the adapter's own. */
+  readonly targetOf: (target: ConfiguredTarget, budgetMs: number) => DispatchTarget;
+  /** The deadlines the tick's reads keep. */
+  readonly clock: Clock;
+}
+
 export interface HostDispatcher {
-  /** One tick as `factory`, or with `adoptionOnly` the placed repositories' adoption alone. */
+  /** One tick as `factory`, or with `adoptionOnly` the foreman's repositories' adoption alone. */
   runDispatch(adoptionOnly: boolean): Promise<DispatchTick>;
+  /** The checkout of the repository the host's manifest places by `alias`, prepared as `factory`. */
+  prepareDispatch(alias: string): Promise<DispatchPreparation>;
 }
 
 /**
@@ -210,18 +238,6 @@ async function resolved(path: string): Promise<string> {
   }
 }
 
-/** Whether `path` exists, following links, as Python's `Path.exists` answers. */
-async function exists(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code ?? "";
-    if (["ENOENT", "ENOTDIR", "ELOOP", "EBADF"].includes(code)) return false;
-    throw error;
-  }
-}
-
 /** Whether `path` is a symbolic link; false when it cannot be read. */
 async function isLink(path: string): Promise<boolean> {
   try {
@@ -297,75 +313,126 @@ async function placedOn(system: ApplySystem, host: string): Promise<readonly Dis
 }
 
 /**
- * Every placed repository's FFFlow adoption, for the activator's `dispatch adoption`, as root:
- * each check run as `factory` in its clean environment, all within the adoption's timeout.
- * Whether all passed; anything that fails the check itself is not passed.
+ * The FFFlow adoption of every repository the foreman's configuration carries, placed on any
+ * target, for the activator's `dispatch adoption` on the foreman's host, as root: each check run
+ * as `factory` in its clean environment, in the configuration's order, all within the adoption's
+ * timeout. A repository whose check fails in any way, refused, unstarted or out of time, is not
+ * passed, named. The configuration missing, invalid or another host's throws: never a default.
  */
-export async function rootAdoption(system: ApplySystem): Promise<boolean> {
-  try {
-    const run = asFactoryFromRoot(system, system.now().getTime() + ADOPTION_TIMEOUT_MS);
-    const repositories = await placedOn(system, system.hostname());
-    return (await adoptionReport(system, run, repositories)).adoption === "passed";
-  } catch {
-    return false;
+export async function rootAdoption(system: ApplySystem): Promise<AdoptionReport> {
+  const configuration = await foremanConfiguration(system, hostOf(system));
+  const run = asFactoryFromRoot(system, system.now().getTime() + ADOPTION_TIMEOUT_MS);
+  const failed: string[] = [];
+  for (const repository of configuration.repositories.map(asDispatched)) {
+    const passed = await adoptionRefusal(system, run, repository).then(
+      (refused) => refused === undefined,
+      () => false,
+    );
+    if (!passed) failed.push(repository.alias);
   }
+  return { adoption: failed.length === 0 ? "passed" : "failed", failed_repositories: failed };
 }
 
 /** What one tick reads and records as it goes. */
 interface Tick {
   readonly system: ApplySystem;
-  readonly caller: DispatchCaller;
   readonly run: Run;
-  /** The backend for one call, acting for the caller, within a command's timeout. */
-  readonly backend: () => ExecutionBackend;
-  readonly host: string;
-  /** The factory's ID and the worker's host key, from its host configuration. */
-  readonly worker: WorkerIdentity;
+  /** The factory's ID, from the foreman's configuration, which a pickup comment names. */
+  readonly factory: string;
   readonly schedule: { readonly provider: string; readonly model: string; readonly mode: string };
-  /** Each lane's slots, the dispatch projection's `lanes`: the summary's `cap`. */
-  readonly lanes: PerLane;
+  /** Each configured target by its key. */
+  readonly configured: ReadonlyMap<HostKey, ConfiguredTarget>;
+  readonly ports: DispatchTargets;
   readonly considered: SummaryWork[];
   readonly skipped: Skipped[];
-  readonly started: Started[];
-  /** The slots taken in each lane, a launch taking its own. */
-  running: Record<Lane, number>;
+  readonly started: TargetStarted[];
+  /** Every target as read, each launch taking its slot. */
+  targets: TickTargets;
   /** Dispatch's own GitHub login, read at most once a tick, when a work item first needs it. */
   login?: Promise<string>;
 }
 
-/** Who dispatches here, as a pickup comment names it. */
-interface WorkerIdentity {
-  readonly factory: string;
-  readonly worker: string;
+/** The port to the configured target `key`, each call within `budgetMs`. */
+function portOf(tick: Tick, key: HostKey, budgetMs: number): DispatchTarget {
+  const target = tick.configured.get(key);
+  if (target === undefined) throw new Error(`no configured target ${key}`);
+  return tick.ports.targetOf(target, budgetMs);
 }
 
-/** Whether the backend holds any run dispatch launched for `work`, finished or not. */
-async function previouslyDispatched(tick: Tick, work: LaunchedWork): Promise<boolean> {
-  const runs = await tick.backend().runs(work);
-  if (runs.kind !== "listed")
-    throw new Error(`the ${work.kind}'s runs could not be read: ${runs.reason}`);
-  return launchedFor(runs.runs, work).length > 0;
+/** A port's preparation; one that throws or rejects is unknown in fffactory's words. */
+async function preparedOn(
+  tick: Tick,
+  key: HostKey,
+  repository: Repository,
+): Promise<TargetPreparation> {
+  try {
+    return await portOf(tick, key, TARGET_BUDGET_MS).prepare(repository);
+  } catch {
+    return { kind: "unknown", reason: "preparing the checkout failed" };
+  }
 }
+
+/** A port's launch; one that throws or rejects failed, in fffactory's words. */
+async function startedOn(
+  tick: Tick,
+  key: HostKey,
+  request: Parameters<DispatchTarget["startRun"]>[0],
+): Promise<RunStart> {
+  try {
+    return await portOf(tick, key, COMMAND_TIMEOUT_MS).startRun(request);
+  } catch {
+    return { kind: "failed", reason: "starting the run failed" };
+  }
+}
+
+/** A placed repository's checkout, under the repository root. */
+const checkoutOf = (system: ApplySystem, repository: DispatchRepository) =>
+  join(system.root, WORK_ROOTS.repositories, repository.path);
+
+/** The foreman's configuration's repository as the dispatcher reads it: its key, its alias. */
+const asDispatched = ({ key, remote, path, branch }: Repository): DispatchRepository => ({
+  alias: key,
+  remote,
+  path,
+  branch,
+});
 
 /**
- * Starts the work's run in its lane, in a fresh workspace from the checkout, its branch off
- * `base`: its ID and when it was launched.
+ * Prepares the placed repository's checkout for a launch, as `host dispatch prepare` does on a
+ * target the foreman's tick asks: the release's repository program plans then applies `host`'s
+ * placed checkouts, refusing dirty, diverged, wrong-branch and wrong-remote ones; the checkout
+ * must then be the clean primary clone, fetched, at `origin/BRANCH`. Prepared with that base, or
+ * refused with why.
  */
-async function launch(tick: Tick, reads: RepositoryReads, work: LaunchedWork, base: string) {
-  const launchedAt = tick.system.now();
-  const attempt = dispatchStamp(launchedAt);
-  const { provider, model, mode } = tick.schedule;
-  const start = await tick.backend().startRun({
-    launch: { ...work, attempt },
-    checkout: reads.checkout,
-    base,
-    branch: dispatchBranch(work.kind, work.workItem, attempt),
-    invocation: invocationFor(work, base),
-    agent: { provider, model, mode },
+async function prepareCheckout(
+  system: ApplySystem,
+  caller: DispatchCaller,
+  run: Run,
+  host: string,
+  repository: DispatchRepository,
+): Promise<Preparation> {
+  const checkout = checkoutOf(system, repository);
+  const base = `origin/${repository.branch}`;
+  const sync = join(system.root, SYNC_SCRIPT);
+  const manifest = join(system.root, REPOSITORY_MANIFEST_PATH);
+  const env = {
+    ...caller.environment,
+    FACTORY_REPOSITORY_ROOT: join(system.root, WORK_ROOTS.repositories),
+  };
+  const reason = await refusal(async () => {
+    await run([sync, "--plan", "--host", host, "--manifest", manifest], { env });
+    // The program reports every placed checkout: an unrelated error must not change this one.
+    await run([sync, "--apply", "--host", host, "--manifest", manifest], { env });
+    await primaryCheckout(run, checkout, repository);
+    await run(["git", "fetch", "--no-tags", "origin", repository.branch], { cwd: checkout });
+    const head = await run(["git", "rev-parse", "HEAD"], { cwd: checkout });
+    if (head !== (await run(["git", "rev-parse", base], { cwd: checkout })))
+      throw new DispatchError(`checkout is not at ${base}`);
   });
-  if (start.kind !== "started")
-    throw new Error(`the ${work.kind}'s run could not be started: ${start.reason}`);
-  return { agentId: start.handle.id, launchedAt };
+  const { alias } = repository;
+  return reason === undefined
+    ? { kind: "prepared", repository: alias, checkout, base }
+    : { kind: "refused", repository: alias, reason };
 }
 
 /** Dispatch's own GitHub login, read once a tick. */
@@ -405,9 +472,9 @@ async function postPickup(
   tick: Tick,
   repo: string,
   work: LaunchedWork,
-  started: { readonly agentId: string; readonly launchedAt: Date },
+  started: { readonly worker: HostKey; readonly agentId: string; readonly launchedAt: Date },
 ): Promise<string | undefined> {
-  const body = pickupComment({ work, ...tick.worker, ...started });
+  const body = pickupComment({ work, factory: tick.factory, ...started });
   const post = [
     "gh",
     "issue",
@@ -430,7 +497,6 @@ async function postPickup(
 interface RepositoryReads {
   readonly repository: DispatchRepository;
   readonly repo: string;
-  readonly checkout: string;
   readonly prs: readonly PullRequest[];
   /** Each external dependency's state, read once a tick per repository. */
   readonly dependencies: Map<number, string>;
@@ -495,31 +561,6 @@ async function epicReadiness(tick: Tick, reads: RepositoryReads, work: LaunchedW
 }
 
 /**
- * Brings the checkout to its declared remote branch with the release's repository program,
- * which refuses dirty, diverged, wrong-branch and wrong-remote checkouts; why not, or undefined.
- */
-function prepared(tick: Tick, reads: RepositoryReads, remoteRef: string) {
-  const { system, caller, run, host } = tick;
-  const { repository, checkout } = reads;
-  const sync = join(system.root, SYNC_SCRIPT);
-  const manifest = join(system.root, REPOSITORY_MANIFEST_PATH);
-  const env = {
-    ...caller.environment,
-    FACTORY_REPOSITORY_ROOT: join(system.root, WORK_ROOTS.repositories),
-  };
-  return refusal(async () => {
-    await run([sync, "--plan", "--host", host, "--manifest", manifest], { env });
-    // The program reports every placed checkout: an unrelated error must not change this one.
-    await run([sync, "--apply", "--host", host, "--manifest", manifest], { env });
-    await primaryCheckout(run, checkout, repository);
-    await run(["git", "fetch", "--no-tags", "origin", repository.branch], { cwd: checkout });
-    const head = await run(["git", "rev-parse", "HEAD"], { cwd: checkout });
-    if (head !== (await run(["git", "rev-parse", remoteRef], { cwd: checkout })))
-      throw new DispatchError(`checkout is not at ${remoteRef}`);
-  });
-}
-
-/**
  * Why the standalone issue is not ready, or undefined when it is: dispatch's own marker, then an
  * open issue it depends on or an open pull request naming it, as for an epic's task.
  */
@@ -528,23 +569,63 @@ async function issueReadiness(tick: Tick, reads: RepositoryReads, work: Launched
   return taskBlocker(tick, reads, work.workItem, new Set());
 }
 
-/** Why the ready work was not launched, or undefined once it is, in its own lane. */
-async function launched(tick: Tick, reads: RepositoryReads, work: LaunchedWork) {
-  const lane = laneOf(work);
-  if (capacityReached(lane, tick.running[lane], tick.lanes)) return SKIPS.laneFull[lane];
-  if (await previouslyDispatched(tick, work)) return SKIPS.dispatched;
-  const remoteRef = `origin/${reads.repository.branch}`;
-  const refused = await prepared(tick, reads, remoteRef);
-  if (refused !== undefined) return refused;
-  const started = await launch(tick, reads, work, remoteRef);
-  tick.running[lane] += 1;
-  const warning = await postPickup(tick, reads.repo, work, started);
+/**
+ * Starts the work's run on `key`, in its lane, in a fresh workspace from the checkout the target
+ * prepared, its branch off the base, then posts its pickup comment naming that target: why not,
+ * or undefined once started. Its slot is taken either way, and a run not started is never tried
+ * on another target: a launch that failed, timed out above all, may still start there, and the
+ * next tick's runs would show it.
+ */
+async function launchedOn(
+  tick: Tick,
+  reads: RepositoryReads,
+  work: LaunchedWork,
+  key: HostKey,
+  prepared: { readonly checkout: string; readonly base: string },
+) {
+  const launchedAt = tick.system.now();
+  const attempt = dispatchStamp(launchedAt);
+  const { provider, model, mode } = tick.schedule;
+  const { checkout, base } = prepared;
+  const start = await startedOn(tick, key, {
+    launch: { ...work, attempt },
+    checkout,
+    base,
+    branch: dispatchBranch(work.kind, work.workItem, attempt),
+    invocation: invocationFor(work, base),
+    agent: { provider, model, mode },
+  });
+  tick.targets = takeSlot(tick.targets, key, laneOf(work));
+  if (start.kind !== "started") return SKIPS.notStarted(work.kind, key, start.reason);
+  const agentId = start.handle.id;
+  const warning = await postPickup(tick, reads.repo, work, { worker: key, agentId, launchedAt });
   tick.started.push({
     ...summaryWork(work),
-    agent_id: started.agentId,
+    target: key,
+    agent_id: agentId,
     ...(warning === undefined ? {} : { warning }),
   });
   return undefined;
+}
+
+/**
+ * Why the ready work was not launched, or undefined once it is: its target chosen by the rules
+ * (`targetChoice`), each candidate in turn asked to prepare the checkout until one has, and the
+ * run started there; every candidate failing named with its reason.
+ */
+async function launched(tick: Tick, reads: RepositoryReads, work: LaunchedWork) {
+  const choice = targetChoice(tick.targets, work);
+  if (choice.kind === "skipped") return choice.reason;
+  // Never here: a repository no target places is passed over before its work is read.
+  if (choice.kind === "unplaced") return undefined;
+  const { alias: key, remote, path, branch } = reads.repository;
+  const failures: PreparationFailure[] = [];
+  for (const target of choice.targets) {
+    const preparation = await preparedOn(tick, target, { key, remote, path, branch });
+    if (preparation.kind === "prepared") return launchedOn(tick, reads, work, target, preparation);
+    failures.push({ key: target, kind: preparation.kind, reason: preparation.reason });
+  }
+  return SKIPS.unprepared(failures);
 }
 
 /** Why a work item is not ready, or undefined when it is. */
@@ -612,8 +693,6 @@ async function readyWork(run: Run, repo: string) {
   return { epics, issues };
 }
 
-type ReadyWork = Awaited<ReturnType<typeof readyWork>>;
-
 function pullRequests(value: unknown): readonly PullRequest[] {
   return listOf(value, "the pull request list").map((pr) => {
     const fields = fieldsOf(pr, "a pull request");
@@ -625,25 +704,14 @@ function pullRequests(value: unknown): readonly PullRequest[] {
   });
 }
 
-/** Why an existing checkout cannot be used, or undefined when it can or is not there yet. */
-async function checkoutRefusal(run: Run, checkout: string, repository: DispatchRepository) {
-  if (!(await exists(checkout))) return undefined;
-  return refusal(() => primaryCheckout(run, checkout, repository));
-}
-
-/** Every listed work item considered and skipped for a checkout it cannot use, as listed. */
-function refuseAll(tick: Tick, alias: string, work: ReadyWork, reason: string) {
-  const entries = [
-    ...work.epics.map((epic) => ({ repository: alias, epic })),
-    ...work.issues.map((issue) => ({ repository: alias, issue })),
-  ];
-  for (const entry of entries) tick.considered.push(entry);
-  for (const entry of entries) tick.skipped.push({ ...entry, reason });
-}
-
 const ascending = (numbers: readonly number[]) => [...numbers].sort((a, b) => a - b);
 
+/** Whether any target places `repository`: one no target places is not dispatched. */
+const placedAnywhere = (tick: Tick, repository: DispatchRepository) =>
+  tick.targets.some(({ repositories }) => repositories.includes(repository.alias));
+
 async function repositoryTick(tick: Tick, repository: DispatchRepository) {
+  if (!placedAnywhere(tick, repository)) return;
   const { system, run } = tick;
   const alias = repository.alias;
   const failedAdoption = await adoptionRefusal(system, run, repository);
@@ -651,88 +719,48 @@ async function repositoryTick(tick: Tick, repository: DispatchRepository) {
     tick.skipped.push({ repository: alias, reason: SKIPS.adoption(failedAdoption) });
     return;
   }
-  const checkout = join(system.root, WORK_ROOTS.repositories, repository.path);
   const repo = slug(repository.remote);
   const work = await readyWork(run, repo);
   if (work.epics.length === 0 && work.issues.length === 0) return;
-  const refused = await checkoutRefusal(run, checkout, repository);
-  if (refused !== undefined) return refuseAll(tick, alias, work, refused);
   const prList = ["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "1000"];
   const prs = pullRequests(await json(run, [...prList, "--json", "number,title,body,headRefName"]));
-  const reads = { repository, repo, checkout, prs, dependencies: new Map<number, string>() };
+  const reads = { repository, repo, prs, dependencies: new Map<number, string>() };
   for (const epic of ascending(work.epics)) await epicTick(tick, reads, epic);
   for (const issue of ascending(work.issues)) await issueTick(tick, reads, issue);
 }
 
-/** The slots taken in each of `lanes`, from the backend's runs asked for that lane. */
-async function lanesTaken(
-  system: ApplySystem,
-  select: BackendSelection,
-  lanes: PerLane,
-): Promise<PerLane> {
-  const backend = select(system, AGENTS_BUDGET_MS);
-  const taken: [Lane, number][] = [];
-  for (const lane of Object.keys(lanes) as Lane[]) {
-    const runs = await backend.runs(lane);
-    if (runs.kind !== "listed")
-      throw new Error(`the worker's agents could not be read: ${runs.reason}`);
-    taken.push([lane, busyDispatched(runs.runs, lane)]);
-  }
-  return Object.fromEntries(taken) as PerLane;
-}
-
-/**
- * The tick under its lock: each lane's runs first, then every placed repository's ready epics and
- * standalone issues.
- */
-async function locked(tick: Tick, select: BackendSelection, placed: readonly DispatchRepository[]) {
-  const running = await lanesTaken(tick.system, select, tick.lanes);
-  tick.running = { ...running };
-  for (const repository of placed) await repositoryTick(tick, repository);
-  return {
-    host: tick.host,
-    cap: { ...tick.lanes },
-    running,
-    considered: tick.considered,
-    skipped: tick.skipped,
-    started: tick.started,
-    running_after: { ...tick.running },
-  };
-}
-
-/**
- * The active projection's schedule and lanes for `host`, from the declared directory; or a
- * failure.
- */
+/** The active projection's schedule for `host`, from the declared directory; or a failure. */
 async function activeDispatch(system: ApplySystem, caller: DispatchCaller, host: string) {
   const parsed = parseDispatchProjection(
     await readFile(join(system.root, DISPATCH_PROJECTION_PATH), "utf8"),
   );
   if (!parsed.ok) throw new Error("invalid dispatch projection");
-  const { hostname, requested, active, schedule, lanes } = parsed.projection;
+  // Its lanes are left unread: each target's are the foreman's configuration's.
+  // TODO(re-evaluate when phase 6 removes the dispatch projection's trigger): drop lanes from the dispatch projection
+  const { hostname, requested, active, schedule } = parsed.projection;
   if (hostname !== host || !requested || !active)
     throw new Error("dispatch is not active for this host");
-  // The parser refuses a requested projection without either; these only narrow the types.
+  // The parser refuses a requested projection without it; this only narrows the type.
   if (schedule === null) throw new Error("dispatch schedule settings are missing");
-  if (lanes === null) throw new Error("dispatch lanes are missing");
   if ((await resolved(caller.cwd())) !== (await resolved(join(system.root, schedule.cwd))))
     throw new Error(`run from the declared dispatch directory: ${schedule.cwd}`);
-  return { schedule, lanes };
+  return { schedule };
 }
 
-/** The factory's ID and this worker's host key, from the host configuration `host apply` keeps. */
-async function workerIdentity(system: ApplySystem, host: string): Promise<WorkerIdentity> {
-  let text: string;
-  try {
-    text = await readFile(join(system.root, WORKER_PATHS.configuration), "utf8");
-  } catch {
-    throw new Error("the host configuration could not be read");
-  }
-  const parsed = parseHostProjection(text);
-  if (!parsed.ok) throw new Error("the host configuration could not be read");
-  const { hostname, factory_id, host_key } = parsed.document;
-  if (hostname !== host) throw new Error("the host configuration is for another worker");
-  return { factory: factory_id, worker: host_key };
+/**
+ * The foreman's configuration on `host`: missing or invalid a failure, never a default, and one
+ * placing the foreman on another host refused.
+ */
+async function foremanConfiguration(
+  system: ApplySystem,
+  host: string,
+): Promise<ForemanConfiguration> {
+  const read = await readForemanConfiguration(system);
+  if (!read.ok) throw new Error(read.reason);
+  const { configuration } = read;
+  const own = configuration.targets.find(({ key }) => key === configuration.host_key);
+  if (own?.hostname !== host) throw new Error("the foreman's configuration is for another host");
+  return configuration;
 }
 
 /**
@@ -757,42 +785,73 @@ async function dispatchLocks(system: ApplySystem): Promise<readonly HeldLock[]> 
   }
 }
 
+/** The worker's host, as its manifest and projection name it: its hostname up to the first dot. */
+const hostOf = (system: ApplySystem) => system.hostname().split(".")[0] ?? "";
+
 async function dispatchTick(
   system: ApplySystem,
   caller: DispatchCaller,
-  select: BackendSelection,
-): Promise<DispatchSummary> {
-  const host = system.hostname().split(".")[0] ?? "";
-  const placed = await placedOn(system, host);
-  const { schedule, lanes } = await activeDispatch(system, caller, host);
-  const worker = await workerIdentity(system, host);
+  ports: DispatchTargets,
+): Promise<TargetsDispatchSummary> {
+  const host = hostOf(system);
+  const configuration = await foremanConfiguration(system, host);
+  const { schedule } = await activeDispatch(system, caller, host);
   const held = await dispatchLocks(system);
   try {
-    const run = asCaller(system, caller);
-    const backend = () => select(system, COMMAND_TIMEOUT_MS, caller.environment);
+    const reads = await readTargets(configuration.targets, {
+      budgetMs: READ_BUDGET_MS,
+      clock: ports.clock,
+      targetOf: (target) => ports.targetOf(target, TARGET_BUDGET_MS),
+    });
     const tick: Tick = {
-      ...{ system, caller, run, backend, host, worker, schedule, lanes },
-      ...{ considered: [], skipped: [], started: [], running: { epic: 0, issue: 0 } },
+      ...{ system, run: asCaller(system, caller), factory: configuration.factory_id, schedule },
+      configured: new Map(configuration.targets.map((target) => [target.key, target])),
+      ...{ ports, considered: [], skipped: [], started: [], targets: tickTargets(reads) },
     };
-    return await locked(tick, select, placed);
+    for (const repository of configuration.repositories)
+      await repositoryTick(tick, asDispatched(repository));
+    return targetsDispatchSummary(host, tick.targets, tick);
   } finally {
     for (const lock of held) lock.release();
   }
 }
 
 async function adoptionOnly(system: ApplySystem, caller: DispatchCaller) {
-  const host = system.hostname().split(".")[0] ?? "";
-  return adoptionReport(system, asCaller(system, caller), await placedOn(system, host));
+  const configuration = await foremanConfiguration(system, hostOf(system));
+  const repositories = configuration.repositories.map(asDispatched);
+  return adoptionReport(system, asCaller(system, caller), repositories);
 }
 
 /**
- * The dispatcher on `system`, run by `caller` as `factory`. `select` is the worker's backend
- * selection point; tests give a fake's.
+ * The checkout of the repository the host's own manifest places by `alias`, prepared in the
+ * caller's environment; an alias it does not place is refused, running nothing. It needs no
+ * dispatch projection and takes no lock: the foreman's tick holds its own while it asks.
+ */
+async function preparedOnRequest(
+  system: ApplySystem,
+  caller: DispatchCaller,
+  alias: string,
+): Promise<Preparation> {
+  const host = hostOf(system);
+  const repository = (await placedOn(system, host)).find((placed) => placed.alias === alias);
+  if (repository === undefined) return { kind: "refused", repository: alias, reason: NOT_PLACED };
+  return prepareCheckout(system, caller, asCaller(system, caller), host, repository);
+}
+
+/** A failure in its own words, or the thrown value's text. */
+const failed = (error: unknown) => ({
+  kind: "failed" as const,
+  reason: error instanceof Error ? error.message : String(error),
+});
+
+/**
+ * The dispatcher on `system`, run by `caller` as `factory`. `ports` reach every target: the host's
+ * through the one selection point (`hostTargets`) on the system's clock; tests give fakes.
  */
 export function workerDispatcher(
   system: ApplySystem,
   caller: DispatchCaller,
-  select: BackendSelection = executionBackend,
+  ports: DispatchTargets = { targetOf: hostTargets(system.run), clock: systemClock },
 ): HostDispatcher {
   return {
     async runDispatch(adoption) {
@@ -801,9 +860,18 @@ export function workerDispatcher(
       if (system.isRoot()) return { kind: "failed", reason: "run as root" };
       try {
         if (adoption) return { kind: "adoption", report: await adoptionOnly(system, caller) };
-        return { kind: "dispatched", summary: await dispatchTick(system, caller, select) };
+        return { kind: "dispatched", summary: await dispatchTick(system, caller, ports) };
       } catch (error) {
-        return { kind: "failed", reason: error instanceof Error ? error.message : String(error) };
+        return failed(error);
+      }
+    },
+    async prepareDispatch(alias) {
+      // As a tick: the checkouts and Git's files are factory's, and would become root's.
+      if (system.isRoot()) return { kind: "failed", reason: "run as root" };
+      try {
+        return await preparedOnRequest(system, caller, alias);
+      } catch (error) {
+        return failed(error);
       }
     },
   };

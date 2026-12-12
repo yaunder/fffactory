@@ -676,6 +676,7 @@ describe("host apply's native foreman step (host protocol §The foreman step)", 
       undefined,
       {
         dispatch: { enabled: false },
+        repositories: [],
         targets: [
           {
             key: "builder-1" as HostKey,

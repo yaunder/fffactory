@@ -1,7 +1,7 @@
 # Phase 3: Lanes per worker
 
 **Kind:** design-slice
-**Status:** not-started
+**Status:** complete, merged in #193 (`epic/186`).
 **Roadmap:** docs/roadmap/factory-foreman/roadmap.md
 
 **Scope:** Per-host lane slots `{epic, issue}` in schema v2 (non-negative integers; exact bounds and whether 0 is allowed decided in this phase's plan-chat); the v1→v2 migration writes 1/1 explicitly; the host projection carries them; the dispatcher reads them instead of `LANES` and prints them as `cap`; the `TODO(re-evaluate ...)` on `LANES` is removed. Specs: instance-configuration, dispatch §Capacity.

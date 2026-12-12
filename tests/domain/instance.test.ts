@@ -9,6 +9,8 @@ import {
   parseFactoryInstance,
   parseHostKey,
   readDispatchSettings,
+  readPlacement,
+  readRepository,
 } from "../../src/domain/instance";
 
 const SECRET_ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:factory/tailscale-AbCdEf";
@@ -904,6 +906,34 @@ describe("assessCompleteness", () => {
     );
   });
 
+  test("a foreman's host placing no repositories is valid and complete, its GitHub credential the factory-wide one (instance-configuration §A host that runs only the foreman)", () => {
+    const github = "arn:aws:secretsmanager:us-east-1:123456789012:secret:f/github-token-AbCdEf";
+    const complete = completeDocument();
+    const [worker] = complete.hosts as Record<string, unknown>[];
+    const foremanOnly = {
+      key: "foreman-1",
+      instance_type: "t3.small",
+      root_volume_gib: 20,
+      lanes: { epic: 0, issue: 0 },
+      paseo_password_secret: SECRET_ARN,
+    };
+    const document = {
+      ...complete,
+      credentials: { github_token_secret: github },
+      hosts: [foremanOnly, worker],
+      foreman: { host: "foreman-1", dispatch: DISPATCH },
+    };
+    const instance = parsed(document);
+    expect(assessCompleteness(instance)).toEqual({ complete: true, missing: [], commands: {} });
+    const accounts = deliveredAccounts(instance, "foreman-1" as HostKey);
+    expect(accounts.map(({ id, secret }) => [id, String(secret)])).toEqual([["github", github]]);
+    const { lanes: _lanes, paseo_password_secret: _password, ...bare } = foremanOnly;
+    expect(assessCompleteness(parsed({ ...document, hosts: [bare, worker] })).missing).toEqual([
+      "hosts[0].lanes",
+      "hosts[0].paseo_password_secret",
+    ]);
+  });
+
   test("an enabled dispatch declaration requires every real schedule input", () => {
     const report = assessCompleteness(parsed(withForeman("builder-1", { enabled: true })));
     expect(report.missing).toEqual([
@@ -967,5 +997,43 @@ describe("readDispatchSettings (foreman §Reading the factory)", () => {
   test("settings factory.json's rule refuses are not read", () => {
     expect(readDispatchSettings({ ...DISPATCH, extra: true })).toBeUndefined();
     expect(readDispatchSettings({ enabled: "yes" })).toBeUndefined();
+  });
+});
+
+describe("readRepository and readPlacement (foreman §Its configuration)", () => {
+  const REPOSITORY = {
+    key: "product",
+    remote: "https://github.com/example/product",
+    path: "checkouts/product",
+    branch: "main",
+  };
+
+  test("a repository factory.json's rule accepts is kept, its fields in factory.json's order", () => {
+    const { branch, path, remote, key } = REPOSITORY;
+    const reordered = { branch, path, remote, key };
+    expect(readRepository(reordered)).toEqual(REPOSITORY);
+    expect(Object.keys(readRepository(reordered) ?? {})).toEqual(Object.keys(REPOSITORY));
+  });
+
+  test("a repository factory.json's rule refuses is not read", () => {
+    const { branch: _, ...withoutBranch } = REPOSITORY;
+    for (const value of [
+      withoutBranch,
+      { ...REPOSITORY, extra: true },
+      { ...REPOSITORY, key: "-product" },
+      { ...REPOSITORY, remote: "https://example.com/example/product" },
+      { ...REPOSITORY, path: "../product" },
+      { ...REPOSITORY, branch: "" },
+      "product",
+    ])
+      expect(readRepository(value)).toBeUndefined();
+  });
+
+  test("a placement is its repository keys in order, and a malformed one is not read", () => {
+    expect(readPlacement(["tools", "product"])).toEqual(["tools", "product"]);
+    expect(readPlacement([])).toEqual([]);
+    expect(readPlacement("product")).toBeUndefined();
+    expect(readPlacement(["-product"])).toBeUndefined();
+    expect(readPlacement([1])).toBeUndefined();
   });
 });
