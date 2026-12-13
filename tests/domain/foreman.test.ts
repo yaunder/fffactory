@@ -68,6 +68,7 @@ const CONFIGURATION: ForemanConfiguration = {
   host_key: "builder-1" as HostKey,
   dispatch: {
     enabled: true,
+    interval: "15min",
     cron: "*/15 * * * *",
     timezone: "UTC",
     provider: "claude",
@@ -130,6 +131,14 @@ describe("the foreman's configuration (foreman §Reading the factory)", () => {
     const text = foremanConfigurationText(CONFIGURATION);
     expect(text.endsWith("}\n")).toBe(true);
     expect(parseForemanConfiguration(text)).toEqual({ ok: true, document: CONFIGURATION });
+  });
+
+  test("it carries the tick's interval, as factory.json declares it, right after enabled", () => {
+    const document = JSON.parse(foremanConfigurationText(CONFIGURATION));
+    expect(document.dispatch.interval).toBe("15min");
+    expect(Object.keys(document.dispatch).slice(0, 2)).toEqual(["enabled", "interval"]);
+    const invalid = { ...CONFIGURATION, dispatch: { ...CONFIGURATION.dispatch, interval: "15m" } };
+    expect(parseForemanConfiguration(foremanConfigurationText(invalid)).ok).toBe(false);
   });
 
   test("dispatch settings are kept as declared, never defaulted", () => {

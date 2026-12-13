@@ -76,12 +76,13 @@ earlier document.
 | `hosts[].interactive_logins[]` | Accounts kept on a human's login on this host, each at most once: `github`, `openai`, `anthropic`. See [API credentials](#api-credentials). |
 | `foreman` | Optional; the factory's one foreman. Absent, dispatch is requested on no host. See [foreman §Placement](foreman.md#placement). |
 | `foreman.host` | Required inside `foreman`: the key of a host `hosts[]` declares, where the foreman is placed and dispatch is requested, placing repositories or none ([A host that runs only the foreman](#a-host-that-runs-only-the-foreman)). Removing that host with [`fffactory worker terminate KEY`](worker-lifecycle.md#the-foremans-host) removes `foreman` with it. |
-| `foreman.dispatch` | Desired dispatch settings: `enabled` (boolean), `cron`, `timezone`, `provider`, `model`, `mode` (non-blank strings), and `cwd` (absolute path). When enabled, every schedule field is required; no runtime default is applied. |
+| `foreman.dispatch` | Desired dispatch settings: `enabled` (boolean), `interval` (see below), `cron`, `timezone`, `provider`, `model`, `mode` (non-blank strings), and `cwd` (absolute path). When enabled, `interval` and every schedule field are required; no runtime default is applied. |
+| `foreman.dispatch.interval` | The foreman's tick cadence, a systemd time span written verbatim into its tick timer: one or more `<integer><unit>` components, one space apart, each integer without a leading zero, units `s`, `min` and `h` only (systemd's canonical spellings; `m`, `sec`, `minutes` and the rest are refused), totalling 1min to 24h. For example `15min`, `1h`, `1h 30min`. The JSON Schema's pattern holds the grammar; only validation holds the bounds. |
 
 ### Schema version 1
 
-Schema version 1 declared dispatch per host, `hosts[].dispatch`, with the same
-settings `foreman.dispatch` holds, and had no `hosts[].lanes`; version 2 is
+Schema version 1 declared dispatch per host, `hosts[].dispatch`, with the
+settings `foreman.dispatch` holds but `interval`, and had no `hosts[].lanes`; version 2 is
 otherwise version 1, save that a host may place a repository only once. This
 release reads only version 2.
 Every command but `fffactory upgrade` refuses a version-1 document before
@@ -97,7 +98,9 @@ Invalid factory.json:
 alone reads it, by version 1's rule, and migrates it to version 2 with the pin
 move, under one approval: the host whose `dispatch.enabled` is true, or the one
 host declaring `dispatch`, becomes the foreman, several hosts declaring it are
-refused, naming them, a repository a host placed more than once is placed once,
+refused, naming them, the foreman's `interval` is derived from its `cron`
+(`*/N * * * *` becomes `Nmin`, `* * * * *` becomes `1min`, any other cron
+refused, naming it), a repository a host placed more than once is placed once,
 every host is given `"lanes": { "epic": 1, "issue": 1 }`, the slots dispatch
 had, so a complete version-1 document migrates to a complete version-2 one,
 and the version-1 text is kept, create-only, as `<factory.json>.schema-1.bak`
@@ -272,6 +275,10 @@ Validation reports every issue, each with a field path such as `factory_id`,
 - placement of a repository that is not declared in `repositories`, or that a
   host already places;
 - `foreman` without `host`, or with a `host` that `hosts[]` does not declare;
+- a `foreman.dispatch.interval` that is not a span of `s`, `min` and `h`
+  components from 1min to 24h, reported as `must be a systemd time span of
+  space-separated <integer><unit> components, units s, min and h, from 1min to
+  24h, such as 15min or 1h 30min`;
 - `hosts[].lanes` that is not an object, lacks `epic` or `issue`, has any
   other key, or holds a value that is not an integer from 0 to 16;
 - an `interactive_logins` entry that is not an account ID, or that repeats one.
@@ -289,7 +296,7 @@ when it has `release`, `factory_id`, `name`, `aws.account_id`, `aws.region`,
 `network.availability_zone`, `tailscale.tag`, `tailscale.auth_key_secret`,
 `hosts`, and `instance_type`, `root_volume_gib`, `lanes` and
 `paseo_password_secret` for every host, and, while `foreman.dispatch.enabled`
-is true, every other `foreman.dispatch` field. The report lists missing fields
+is true, every other `foreman.dispatch` field, `interval` first. The report lists missing fields
 by path in that order. Every host needs its `lanes`, the foreman's or not, and
 nothing stands in for them: a host without them is reported as
 `hosts[i].lanes`, never given a default. `{ "epic": 0, "issue": 0 }` is
@@ -431,20 +438,22 @@ pass the same selection and the factory Region.
 
 | Layer | Module | Responsibility |
 | --- | --- | --- |
-| Domain | `src/domain/instance.ts`, `src/domain/validation.ts`, `src/domain/initialization.ts`, `src/domain/resource-naming.ts` | `FactoryInstance`, `FactoryId`, `HostKey`, `Release`, secret references, validation rules (`documentIssues` over a schema version's `SchemaRule`, a host's `Lanes` and their rule, version 2's alone, version 1's kept in `src/domain/instance-migration.ts` for `upgrade`'s migration alone), the schema-1 refusal, the delivered-account rule (`deliveredAccounts`), the foreman's placement rule (`dispatchSettingsOf`, [foreman](foreman.md)), completeness report, factory ID generation from injected random bytes, the gap-filling merge, and the log archive's derived bucket name (`archiveBucketName`). Pure. |
+| Domain | `src/domain/instance.ts`, `src/domain/validation.ts`, `src/domain/initialization.ts`, `src/domain/resource-naming.ts` | `FactoryInstance`, `FactoryId`, `HostKey`, `Release`, secret references, validation rules (`documentIssues` over a schema version's `SchemaRule`, a host's `Lanes` and their rule, version 2's alone, version 1's kept in `src/domain/instance-migration.ts` for `upgrade`'s migration alone), the schema-1 refusal, the delivered-account rule (`deliveredAccounts`), the foreman's placement rule (`dispatchSettingsOf`, [foreman](foreman.md)), the dispatch interval's span rule, completeness report, factory ID generation from injected random bytes, the gap-filling merge, and the log archive's derived bucket name (`archiveBucketName`). Pure. |
 | Application | `src/application/resolve-instance.ts`, `src/application/validate-instance.ts`, `src/application/init-instance.ts`, `src/application/instance-store.ts` | Discovery precedence, reading and validating a document, initialization, the `InstanceStore` port. `describeSource`, each discovery source's words, is published wording: doctor's JSON `summary` embeds it, so it stays here. |
 | CLI adapter | `src/cli/presentation/instance-source.ts` | `instanceLine`, the `Instance: PATH (SOURCE)` line commands print, and `instanceHeader`, the restyled commands' header (`fffactory COMMAND · release R`, then `Instance  PATH (SOURCE)`, a path under home shown from `~`; [plan and apply §Before anything reaches AWS](plan-apply.md#before-anything-reaches-aws)), both in `describeSource`'s words. |
 | Infrastructure | `src/infrastructure/filesystem-instance-store.ts` | Filesystem `InstanceStore`, including the atomic write and the create-only one (`create`, `upgrade`'s schema-1 backup). |
 | CLI adapter | `src/cli/` | Argument parsing, output and exit codes; `src/cli/release.ts` holds the release version. |
 
 Tests: `tests/domain/instance.test.ts` (the schema-1 refusal, the foreman,
-duplicate placement, `hosts[].lanes`' bounds, keys and completeness, a
+`foreman.dispatch.interval`'s grammar, units and bounds, and required with
+`enabled`, duplicate placement, `hosts[].lanes`' bounds, keys and completeness, a
 foreman's host placing no repositories complete and delivered the GitHub
 credential),
 `tests/domain/instance-schema.test.ts` (JSON Schema agrees with the domain),
 `tests/domain/instance-migration.test.ts` (schema version 1 refuses
-`hosts[].lanes`, and its migration gives every host one slot per lane, the
-migrated document complete), `tests/application/plan-factory.test.ts` and
+`hosts[].lanes` and `hosts[].dispatch.interval`, and its migration gives every
+host one slot per lane and the foreman its interval from its cron, refusing a
+cron of any other form, the migrated document complete), `tests/application/plan-factory.test.ts` and
 `tests/cli/plan-apply.test.ts` (plan and apply refuse a host without `lanes`,
 naming `hosts[i].lanes`), `tests/domain/host-removal.test.ts` (a removed
 host's lanes go with its entry), `tests/cli/schema-version.test.ts`

@@ -83,6 +83,8 @@ export const parseSecretReference = parseWith<SecretReference>(SECRET_ARN, SECRE
 
 export interface DispatchSettings {
   readonly enabled?: boolean;
+  /** The foreman's tick cadence, a systemd time span (`isDispatchInterval`). */
+  readonly interval?: string;
   readonly cron?: string;
   readonly timezone?: string;
   readonly provider?: string;
@@ -232,9 +234,36 @@ const HOST_FIELDS: Readonly<Record<string, Rule>> = {
   interactive_logins: arrayOf(text(isAccountId, `must be one of ${ACCOUNT_IDS.join(", ")}`)),
 };
 
+/** Seconds per unit of a dispatch interval: systemd's canonical spellings, and only these. */
+const INTERVAL_UNIT_SECONDS: Readonly<Record<string, number>> = { s: 1, min: 60, h: 3600 };
+
+/** One or more `<integer><unit>` components, one space apart, no leading zero. */
+const INTERVAL_SPAN = /^[1-9][0-9]*(s|min|h)( [1-9][0-9]*(s|min|h))*$/;
+
+/** The bounds of a dispatch interval, in seconds: 1min to 24h. */
+const INTERVAL_BOUNDS = { min: 60, max: 24 * 3600 } as const;
+
+/**
+ * Whether `value` is a dispatch interval (`docs/specs/instance-configuration.md` §Document): a
+ * systemd time span, written verbatim into the foreman's tick timer, of one or more
+ * space-separated `<integer><unit>` components with units `s`, `min` and `h`, totalling 1min to
+ * 24h, such as `15min`, `1h` or `1h 30min`. systemd's other spellings are refused.
+ */
+function isDispatchInterval(value: string): boolean {
+  if (!INTERVAL_SPAN.test(value)) return false;
+  let seconds = 0;
+  for (const [, count, unit] of value.matchAll(/(\d+)(s|min|h)/g))
+    seconds += Number(count) * (INTERVAL_UNIT_SECONDS[unit ?? ""] ?? Number.NaN);
+  return seconds >= INTERVAL_BOUNDS.min && seconds <= INTERVAL_BOUNDS.max;
+}
+
+const INTERVAL_MESSAGE =
+  "must be a systemd time span of space-separated <integer><unit> components, units s, min and h, from 1min to 24h, such as 15min or 1h 30min";
+
 /** The dispatch settings' fields and their rules, in factory.json's order. */
 const DISPATCH_FIELD_RULES: Readonly<Record<keyof DispatchSettings, Rule>> = {
   enabled: boolean,
+  interval: text(isDispatchInterval, INTERVAL_MESSAGE),
   cron: nonEmptyText,
   timezone: nonEmptyText,
   provider: nonEmptyText,
@@ -253,8 +282,18 @@ const DISPATCH_FIELD_RULES: Readonly<Record<keyof DispatchSettings, Rule>> = {
 /** The dispatch settings' fields, in factory.json's order: the rule's own. */
 const DISPATCH_FIELDS = Object.keys(DISPATCH_FIELD_RULES);
 
-/** The dispatch settings' rule: `foreman.dispatch`'s, and schema version 1's `hosts[].dispatch`. */
-export const dispatchRule = object(DISPATCH_FIELD_RULES);
+/** The dispatch settings' rule: `foreman.dispatch`'s. */
+const dispatchRule = object(DISPATCH_FIELD_RULES);
+
+/**
+ * Schema version 1's `hosts[].dispatch` rule: the dispatch settings' without `interval`, which
+ * version 1 never had; the migration derives it from `cron`.
+ */
+export const schemaVersion1DispatchRule = object(
+  Object.fromEntries(
+    Object.entries(DISPATCH_FIELD_RULES).filter(([field]) => field !== "interval"),
+  ),
+);
 
 /** `settings` with only the fields factory.json's rule declares, in their order: the canonical form. */
 export function canonicalDispatchSettings(settings: DispatchSettings): DispatchSettings {
@@ -731,11 +770,11 @@ function missingHostFields(hosts: readonly Host[] | undefined): MissingField[] {
   );
 }
 
-/** Enabled dispatch needs every schedule input: no runtime default is ever applied. */
+/** Enabled dispatch needs its interval and every schedule input: no runtime default is ever applied. */
 function missingDispatchFields(foreman: Foreman | undefined): MissingField[] {
   const dispatch = foreman?.dispatch;
   if (dispatch?.enabled !== true) return [];
-  const fields = ["cron", "timezone", "provider", "model", "mode", "cwd"] as const;
+  const fields = ["interval", "cron", "timezone", "provider", "model", "mode", "cwd"] as const;
   return fields
     .filter((field) => dispatch[field] === undefined)
     .map((field) => ({ path: fieldPath("foreman.dispatch", field) }));

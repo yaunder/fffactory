@@ -160,6 +160,11 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
+        "interval": {
+          "description": "The foreman's tick cadence: a systemd time span of space-separated <integer><unit> components, units s, min and h, from 1min to 24h, such as 15min or 1h 30min. The bounds are checked by fffactory, not this pattern.",
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(s|min|h)( [1-9][0-9]*(s|min|h))*$"
+        },
         "cron": { "$ref": "#/$defs/nonEmptyText" },
         "timezone": { "$ref": "#/$defs/nonEmptyText" },
         "provider": { "$ref": "#/$defs/nonEmptyText" },

@@ -3,10 +3,12 @@ import { assessCompleteness, type HostKey, parseFactoryInstance } from "../../sr
 import {
   ambiguousDispatch,
   type FactoryInstanceV1,
+  intervalFromCron,
   MIGRATED_LANES,
   migrateToV2,
   parseSchemaV1,
   schemaBackupPath,
+  unmappableCron,
 } from "../../src/domain/instance-migration";
 
 const SECRET_ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:factory/tailscale-AbCdEf";
@@ -20,7 +22,12 @@ const DISPATCH = {
   mode: "default",
   cwd: "/home/factory",
 };
-const DISABLED = { enabled: false, cron: "0 * * * *" };
+const DISABLED = { enabled: false, cron: "*/30 * * * *" };
+
+/** `DISPATCH` as the migration writes it: its interval, from its cron, right before the cron. */
+const { enabled: _enabled, ...SCHEDULE } = DISPATCH;
+const MIGRATED_DISPATCH = { enabled: true, interval: "15min", ...SCHEDULE };
+const MIGRATED_DISABLED = { enabled: false, interval: "30min", cron: "*/30 * * * *" };
 
 const host = (key: string, more: object = {}) => ({
   key,
@@ -134,6 +141,16 @@ describe("schema version 1, read only to migrate it (plan-apply §Upgrade)", () 
     expect(parseSchemaV1(document).valid).toBe(true);
   });
 
+  test("refuses hosts[].dispatch.interval, which schema version 1 never had", () => {
+    const document = v1Document(
+      host("builder-1", { dispatch: { ...DISPATCH, interval: "15min" } }),
+    );
+    expect(parseSchemaV1(document)).toEqual({
+      valid: false,
+      issues: [{ path: "hosts[0].dispatch.interval", message: "is not a recognized field" }],
+    });
+  });
+
   test("refuses any other schema version", () => {
     const parsed = parseSchemaV1({ ...v1Document(), schema_version: 2 });
     expect(parsed).toEqual({
@@ -232,7 +249,7 @@ describe("migrateToV2 (plan-apply §Upgrade, foreman §Placement)", () => {
         migratedHost("builder-3"),
         migratedHost("builder-4"),
       ],
-      foreman: { host: "builder-2", dispatch: DISPATCH },
+      foreman: { host: "builder-2", dispatch: MIGRATED_DISPATCH },
     } as never);
     expect(migration).toEqual({
       foreman: "builder-2" as HostKey,
@@ -245,7 +262,7 @@ describe("migrateToV2 (plan-apply §Upgrade, foreman §Placement)", () => {
   test("none enabled, exactly one declared: it becomes the foreman, disabled as declared", () => {
     const document = v1Document(host("builder-1"), host("builder-2", { dispatch: DISABLED }));
     const { instance, migration } = migrated(document);
-    expect(instance.foreman).toEqual({ host: "builder-2" as HostKey, dispatch: DISABLED });
+    expect(instance.foreman).toEqual({ host: "builder-2" as HostKey, dispatch: MIGRATED_DISABLED });
     expect(instance.hosts).toEqual([migratedHost("builder-1"), migratedHost("builder-2")] as never);
     expect(migration).toEqual({
       foreman: "builder-2" as HostKey,
@@ -343,6 +360,112 @@ describe("migrateToV2 (plan-apply §Upgrade, foreman §Placement)", () => {
       expect(parseFactoryInstance(instance).valid).toBe(true);
       expect(assessCompleteness(instance)).toEqual({ complete: true, missing: [], commands: {} });
     }
+  });
+});
+
+describe("the foreman's interval from schema 1's cron (plan-apply §From schema version 1)", () => {
+  test.each([
+    ["*/15 * * * *", "15min"],
+    ["*/1 * * * *", "1min"],
+    ["*/59 * * * *", "59min"],
+    ["* * * * *", "1min"],
+    ["*/30  *\t* * *", "30min"],
+    [" */5 * * * * ", "5min"],
+  ])("maps %j to %s", (cron, interval) => {
+    expect(intervalFromCron(cron)).toBe(interval);
+  });
+
+  test.each([
+    "0 9 * * 1-5",
+    "0 * * * *",
+    "*/60 * * * *",
+    "*/0 * * * *",
+    "*/05 * * * *",
+    "*/15 9-17 * * *",
+    "*/15 * * * 1-5",
+    "*/15 * * *",
+    "*/15 * * * * *",
+    "@hourly",
+    "15min",
+  ])("has no interval for %j", (cron) => {
+    expect(intervalFromCron(cron)).toBeUndefined();
+  });
+
+  test("the foreman's dispatch gains the interval right before its cron, kept for now", () => {
+    const declared = { provider: "claude", cron: "*/15 * * * *", enabled: true, timezone: "UTC" };
+    const { instance } = migrated(v1Document(host("builder-1", { dispatch: declared })));
+    expect(instance.foreman?.dispatch).toEqual({ ...declared, interval: "15min" });
+    expect(Object.keys(instance.foreman?.dispatch ?? {})).toEqual([
+      "provider",
+      "interval",
+      "cron",
+      "enabled",
+      "timezone",
+    ]);
+  });
+
+  test("a foreman's dispatch without a cron gains no interval", () => {
+    const { instance } = migrated(v1Document(host("builder-1", { dispatch: { enabled: false } })));
+    expect(instance.foreman?.dispatch).toEqual({ enabled: false });
+  });
+
+  test("a cron it cannot map refuses the migration, naming the foreman's host and the cron", () => {
+    const document = v1Document(
+      host("builder-1", { dispatch: { ...DISPATCH, cron: "0 9 * * 1-5" } }),
+    );
+    expect(migrateToV2(v1(document))).toEqual({
+      kind: "unmappable_cron",
+      host: "builder-1" as HostKey,
+      cron: "0 9 * * 1-5",
+    });
+  });
+
+  test("a disabled foreman's cron it cannot map is refused too: schema version 2 keeps only the interval", () => {
+    const document = v1Document(
+      host("builder-1", { dispatch: { enabled: false, cron: "@daily" } }),
+    );
+    expect(migrateToV2(v1(document))).toEqual({
+      kind: "unmappable_cron",
+      host: "builder-1" as HostKey,
+    });
+  });
+
+  test("a dropped host's cron is never mapped, so it never refuses", () => {
+    const document = v1Document(
+      host("builder-1", { dispatch: { enabled: false, cron: "0 9 * * 1-5" } }),
+      host("builder-2", { dispatch: DISPATCH }),
+    );
+    expect(migrated(document).instance.foreman?.dispatch).toEqual(MIGRATED_DISPATCH);
+  });
+
+  test("an ambiguous foreman is refused first", () => {
+    const document = v1Document(
+      host("builder-1", { dispatch: { ...DISPATCH, cron: "0 9 * * 1-5" } }),
+      host("builder-2", { dispatch: DISPATCH }),
+    );
+    expect(migrateToV2(v1(document)).kind).toBe("ambiguous_dispatch");
+  });
+
+  test("the refusal's words name the cron and the form it must take", () => {
+    expect(unmappableCron("builder-1" as HostKey, "0 9 * * 1-5")).toBe(
+      "builder-1's hosts[].dispatch.cron, 0 9 * * 1-5, has no interval: schema version 2's " +
+        "foreman ticks every foreman.dispatch.interval, which the migration takes only from a " +
+        "cron of the form */N * * * * (N from 1 to 59) or * * * * *: set builder-1's cron to " +
+        "that form, with the release factory.json pins, then upgrade",
+    );
+  });
+
+  test("the refusal never echoes a cron that is not made of cron's own characters", () => {
+    expect(unmappableCron("builder-1" as HostKey)).toBe(
+      "builder-1's hosts[].dispatch.cron has no interval: schema version 2's " +
+        "foreman ticks every foreman.dispatch.interval, which the migration takes only from a " +
+        "cron of the form */N * * * * (N from 1 to 59) or * * * * *: set builder-1's cron to " +
+        "that form, with the release factory.json pins, then upgrade",
+    );
+    const document = v1Document(
+      host("builder-1", { dispatch: { enabled: true, cron: "ghp_pasted token" } }),
+    );
+    expect(JSON.stringify(migrateToV2(v1(document)))).not.toContain("ghp_pasted");
   });
 });
 

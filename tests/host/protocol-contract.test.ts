@@ -754,6 +754,7 @@ describe("the foreman's host's projection with its targets, both sides (host pro
         cwd: "/home/factory",
         enabled: true,
         cron: "*/15 * * * *",
+        interval: "15min",
         timezone: "UTC",
         provider: "claude",
         model: "claude-sonnet-5",
@@ -793,6 +794,7 @@ describe("the foreman's host's projection with its targets, both sides (host pro
     ]);
     expect(Object.keys(parsed.document.foreman?.dispatch ?? {})).toEqual([
       "enabled",
+      "interval",
       "cron",
       "timezone",
       "provider",

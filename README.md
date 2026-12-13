@@ -256,6 +256,7 @@ which requests dispatch there:
   "host": "builder-1",
   "dispatch": {
     "enabled": true,
+    "interval": "15min",
     "cron": "*/15 * * * *",
     "timezone": "UTC",
     "provider": "claude",
@@ -269,7 +270,8 @@ which requests dispatch there:
 These are JSON fragments to merge into the document. Replace
 `YOUR_CLAUDE_MODEL_ID` with a model supported by the worker's Claude Code
 account. Every dispatch field is required. This schedule checks every 15
-minutes; `default` mode lets you answer agent permission requests in Paseo.
+minutes (`interval`, the foreman's tick, says the same, while the Paseo
+schedule still runs from `cron`); `default` mode lets you answer agent permission requests in Paseo.
 
 ```bash
 fffactory validate

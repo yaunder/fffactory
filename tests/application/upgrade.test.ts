@@ -646,7 +646,11 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
         textOf({
           ...instance,
           release: "0.3.0",
-          foreman: { host: "builder-1" as HostKey, dispatch: DISPATCH },
+          // Its interval, from its cron, right before the cron: `*/15 * * * *` is `15min`.
+          foreman: {
+            host: "builder-1" as HostKey,
+            dispatch: { enabled: true, interval: "15min", ...DISPATCH },
+          },
         }),
       );
       const written = JSON.parse(store.files[PATH] ?? "") as { hosts: { lanes: unknown }[] };
@@ -714,6 +718,23 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
         expect(shown).toEqual([]);
       },
     );
+
+    test("a foreman's cron with no interval is refused before anything reaches AWS, naming the host and the cron", async () => {
+      const { deps, request, store, lockStore, terraform, shown, text } = fromSchemaOne(
+        ["builder-1"],
+        { "builder-1": { ...DISPATCH, cron: "0 9 * * 1-5" } },
+      );
+      expect(await upgradeFactory(deps, request)).toEqual({
+        kind: "unmappable_cron",
+        host: "builder-1" as HostKey,
+        cron: "0 9 * * 1-5",
+      });
+      expect(store.writes).toEqual([]);
+      expect(store.files[PATH]).toBe(text);
+      expect(lockStore.calls).toEqual([]);
+      expect(terraform.calls).toEqual([]);
+      expect(shown).toEqual([]);
+    });
 
     test("an invalid schema-1 document is refused by its schema-1 field paths, before anything reaches AWS", async () => {
       const { deps, request, store, lockStore, shown } = fromSchemaOne(["builder-1"], {

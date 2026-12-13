@@ -77,6 +77,8 @@ export type UpgradeSource =
   | { readonly kind: "invalid"; readonly issues: readonly Issue[] }
   /** A schema-1 document in which several hosts declare dispatch (`ambiguousDispatch`). */
   | { readonly kind: "ambiguous_dispatch"; readonly hosts: readonly HostKey[] }
+  /** A schema-1 document whose foreman's cron has no interval (`unmappableCron`). */
+  | { readonly kind: "unmappable_cron"; readonly host: HostKey; readonly cron?: string }
   | {
       readonly kind: "readable";
       readonly instance: FactoryInstance;

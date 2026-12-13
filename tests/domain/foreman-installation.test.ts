@@ -78,7 +78,12 @@ const PLACED: FactoryInstance = {
   ],
   foreman: {
     host: "builder-2" as HostKey,
-    dispatch: { model: "claude-sonnet-5", enabled: true, cron: "*/15 * * * *" },
+    dispatch: {
+      model: "claude-sonnet-5",
+      interval: "15min",
+      enabled: true,
+      cron: "*/15 * * * *",
+    },
   },
 };
 
@@ -164,7 +169,12 @@ describe("the foreman's configuration from the host projection (host protocol §
         protocol_version: 1,
         factory_id: FACTORY_ID,
         host_key: "builder-2" as HostKey,
-        dispatch: { enabled: true, cron: "*/15 * * * *", model: "claude-sonnet-5" },
+        dispatch: {
+          enabled: true,
+          interval: "15min",
+          cron: "*/15 * * * *",
+          model: "claude-sonnet-5",
+        },
         repositories: [PRODUCT],
         targets: [
           {
@@ -184,6 +194,13 @@ describe("the foreman's configuration from the host projection (host protocol §
       },
     });
     if (configured.kind !== "configured") throw new Error("expected a configuration");
+    // Declared out of factory.json's order, carried in it: the interval right after enabled.
+    expect(Object.keys(configured.configuration.dispatch)).toEqual([
+      "enabled",
+      "interval",
+      "cron",
+      "model",
+    ]);
     // What the step writes, the foreman reads back exactly.
     const text = foremanConfigurationText(configured.configuration);
     expect(parseForemanConfiguration(text)).toEqual({

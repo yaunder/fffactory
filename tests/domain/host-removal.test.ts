@@ -161,6 +161,7 @@ describe("removing one host from factory.json (worker-lifecycle §Terminate (rem
 describe("removing the foreman's host (worker-lifecycle §Terminate (remove), foreman §Placement)", () => {
   const DISPATCH = {
     enabled: true,
+    interval: "15min",
     cron: "*/15 * * * *",
     timezone: "UTC",
     provider: "claude",

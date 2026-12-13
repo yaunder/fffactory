@@ -644,6 +644,7 @@ fails.
   "host": "builder-1",
   "dispatch": {
     "enabled": true,
+    "interval": "15min",
     "cron": "*/15 * * * *",
     "timezone": "UTC",
     "provider": "claude",
@@ -655,7 +656,9 @@ fails.
 ```
 
 Every dispatch field is required when `enabled` is true; nothing is
-defaulted. `provider`, `model` and `mode` apply to the schedule's dispatch
+defaulted. `interval`, the foreman's tick cadence, is a systemd time span of
+`s`, `min` and `h` components from 1min to 24h, such as `15min` or
+`1h 30min`; the Paseo schedule still runs from `cron` for now. `provider`, `model` and `mode` apply to the schedule's dispatch
 agent and to every epic or issue agent it starts; with `mode` `default`, those agents
 ask for permissions through Paseo, to be answered from an enrolled client.
 Then `fffactory validate`, `fffactory plan`, and, once the plan is approved,

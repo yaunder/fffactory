@@ -563,6 +563,24 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       expect(store.writes).toEqual([]);
     });
 
+    test("a foreman's cron with no interval is refused before anything reaches AWS, naming it and the form it must take", async () => {
+      const document = schemaOne(["builder-1"], {
+        "builder-1": { ...DISPATCH, cron: "0 9 * * 1-5" },
+      });
+      const { context, out, err, store, identity } = cli({ document });
+      expect(await run(["upgrade"], context)).toBe(1);
+      expect(out).toEqual(HEADER);
+      expect(err).toEqual([
+        "Refusing to upgrade: builder-1's hosts[].dispatch.cron, 0 9 * * 1-5, has no interval: " +
+          "schema version 2's foreman ticks every foreman.dispatch.interval, which the migration " +
+          "takes only from a cron of the form */N * * * * (N from 1 to 59) or * * * * *: set " +
+          "builder-1's cron to that form, with the release factory.json pins, then upgrade",
+      ]);
+      expect(identity.requests).toEqual([]);
+      expect(store.files[PATH]).toBe(document);
+      expect(store.writes).toEqual([]);
+    });
+
     test("an invalid one is refused by its schema-1 field paths, before anything reaches AWS", async () => {
       const document = schemaOne(["builder-1"], { "builder-1": { ...DISPATCH, cwd: "relative" } });
       const { context, err, store, identity } = cli({ document });

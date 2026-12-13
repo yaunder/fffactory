@@ -59,6 +59,7 @@ function withLanes(lanes: unknown): Record<string, unknown> {
 
 const DISPATCH = {
   enabled: true,
+  interval: "15min",
   cron: "*/15 * * * *",
   timezone: "UTC",
   provider: "claude",
@@ -937,6 +938,7 @@ describe("assessCompleteness", () => {
   test("an enabled dispatch declaration requires every real schedule input", () => {
     const report = assessCompleteness(parsed(withForeman("builder-1", { enabled: true })));
     expect(report.missing).toEqual([
+      "foreman.dispatch.interval",
       "foreman.dispatch.cron",
       "foreman.dispatch.timezone",
       "foreman.dispatch.provider",
@@ -944,6 +946,75 @@ describe("assessCompleteness", () => {
       "foreman.dispatch.mode",
       "foreman.dispatch.cwd",
     ]);
+  });
+});
+
+describe("foreman.dispatch.interval (instance-configuration §Document, schema version 2)", () => {
+  const INTERVAL_MESSAGE =
+    "must be a systemd time span of space-separated <integer><unit> components, units s, min and h, from 1min to 24h, such as 15min or 1h 30min";
+
+  test.each([
+    "15min",
+    "1min",
+    "60s",
+    "90s",
+    "1h",
+    "1h 30min",
+    "24h",
+    "1440min",
+    "86400s",
+    "23h 59min 60s",
+    "30min 1h",
+  ])("accepts %s", (interval) => {
+    expect(parseFactoryInstance(withForeman("builder-1", { ...DISPATCH, interval })).valid).toBe(
+      true,
+    );
+  });
+
+  test.each([
+    ["below 1min", "59s"],
+    ["below 1min", "0min"],
+    ["above 24h", "25h"],
+    ["above 24h", "24h 1s"],
+    ["above 24h", "1441min"],
+    ["a unit systemd spells otherwise", "15m"],
+    ["a unit systemd spells otherwise", "15minutes"],
+    ["a unit systemd spells otherwise", "1sec"],
+    ["a unit systemd spells otherwise", "1d"],
+    ["no unit", "15"],
+    ["a space inside a component", "15 min"],
+    ["components not separated by one space", "1h30min"],
+    ["components not separated by one space", "1h  30min"],
+    ["surrounding space", " 15min"],
+    ["surrounding space", "15min "],
+    ["a leading zero", "015min"],
+    ["a fraction", "1.5h"],
+    ["a sign", "-1h"],
+    ["empty text", ""],
+  ])("refuses %s (%s), naming the accepted units and bounds", (_why, interval) => {
+    expect(issuesFor(withForeman("builder-1", { ...DISPATCH, interval }))).toEqual([
+      { path: "foreman.dispatch.interval", message: INTERVAL_MESSAGE },
+    ]);
+  });
+
+  test("refuses a value that is not text, and never echoes the value", () => {
+    expect(issuesFor(withForeman("builder-1", { ...DISPATCH, interval: 15 }))).toEqual([
+      { path: "foreman.dispatch.interval", message: "must be a string" },
+    ]);
+    const issues = issuesFor(withForeman("builder-1", { ...DISPATCH, interval: "hunter2" }));
+    expect(JSON.stringify(issues)).not.toContain("hunter2");
+  });
+
+  test("a v2 factory.json with dispatch enabled and no interval is incomplete", () => {
+    const { interval: _interval, ...withoutInterval } = DISPATCH;
+    const report = assessCompleteness(parsed(withForeman("builder-1", withoutInterval)));
+    expect(report.complete).toBe(false);
+    expect(report.missing).toEqual(["foreman.dispatch.interval"]);
+  });
+
+  test("dispatch not enabled needs no interval", () => {
+    const report = assessCompleteness(parsed(withForeman("builder-1", { enabled: false })));
+    expect(report.missing).toEqual([]);
   });
 });
 

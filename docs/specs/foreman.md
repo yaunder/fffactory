@@ -37,6 +37,7 @@ places the foreman with a top-level `foreman`:
   "host": "builder-1",
   "dispatch": {
     "enabled": true,
+    "interval": "15min",
     "cron": "*/15 * * * *",
     "timezone": "UTC",
     "provider": "claude",
@@ -54,11 +55,17 @@ places the foreman with a top-level `foreman`:
   `foreman.host: references undeclared host "KEY"`, quoting the key once it
   passed its format check; the JSON Schema cannot express this rule.
 - `foreman.dispatch` holds the dispatch settings schema version 1 kept in
-  `hosts[].dispatch`, unchanged: `enabled`, `cron`, `timezone`, `provider`,
-  `model`, `mode` and `cwd`. With `enabled: true`, completeness requires every
-  other field, reported as `foreman.dispatch.cron` and so on; no runtime
+  `hosts[].dispatch` (`enabled`, `cron`, `timezone`, `provider`, `model`,
+  `mode` and `cwd`) and `interval`, the foreman's tick cadence, which version 1
+  did not have: a systemd time span of space-separated `<integer><unit>`
+  components, units `s`, `min` and `h`, from 1min to 24h, such as `15min` or
+  `1h 30min`
+  ([instance configuration](instance-configuration.md#document-schema-version-2)).
+  With `enabled: true`, completeness requires every other field, reported as
+  `foreman.dispatch.interval`, `foreman.dispatch.cron` and so on; no runtime
   default is ever applied
   ([instance configuration §Completeness](instance-configuration.md#completeness)).
+  `cron`, `timezone` and `cwd` stay while the Paseo schedule still reads them.
 - `hosts[].dispatch` is gone: schema version 2 rejects it as an unknown field.
 
 Dispatch is requested on the foreman's host alone, with `foreman.dispatch`, and
@@ -85,10 +92,12 @@ foreman's does not match factory.json until apply removes it
 A factory.json of schema version 1 gets its foreman from `fffactory upgrade`,
 which migrates it: the foreman is placed on the host whose `hosts[].dispatch`
 is enabled, or, none enabled, on the one host declaring it, with that host's
-settings as they were, and no foreman when no host declares any; every other
-host's settings, none enabled, are dropped. Several hosts declaring dispatch are
-refused, naming them, before anything reaches AWS, since which is the foreman
-is not fffactory's to guess. The upgrade's review shows where the foreman is
+settings as they were and `interval` derived from its `cron` (`*/N * * * *`
+becomes `Nmin`, `* * * * *` becomes `1min`), and no foreman when no host
+declares any; every other host's settings, none enabled, are dropped. Several
+hosts declaring dispatch are refused, naming them, before anything reaches AWS,
+since which is the foreman is not fffactory's to guess, and so is a foreman's
+`cron` of any other form, naming it. The upgrade's review shows where the foreman is
 placed and whose settings are dropped
 ([plan and apply §From schema version 1](plan-apply.md#from-schema-version-1)).
 
@@ -118,6 +127,7 @@ them:
 "foreman": {
   "dispatch": {
     "enabled": true,
+    "interval": "15min",
     "cron": "*/15 * * * *",
     "timezone": "UTC",
     "provider": "claude",
@@ -207,6 +217,7 @@ holding no secret value.
   "host_key": "builder-1",
   "dispatch": {
     "enabled": true,
+    "interval": "15min",
     "cron": "*/15 * * * *",
     "timezone": "UTC",
     "provider": "claude",
@@ -239,7 +250,9 @@ holding no secret value.
 - `dispatch` is `foreman.dispatch` as factory.json declares it, read by
   factory.json's own rule, its fields kept as declared and none defaulted
   (`{}` when factory.json declares none), and written in factory.json's field
-  order whatever order it was given, so the file's text is canonical.
+  order whatever order it was given, so the file's text is canonical:
+  `interval` right after `enabled`. `interval` is an added field, so the
+  protocol version stays 1.
 - `repositories` are the host projection's, each read by factory.json's own
   rule (`readRepository`), in its field order, and no key twice
   (`repositories name a repository twice`).
@@ -493,7 +506,8 @@ the first to exercise whois as `factory`
 | The `foreman` install step: configuration, unit, restart and health, or removal (`workerForemanStep`) | host | `src/host/foreman-step.ts` |
 
 Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
-`hosts[].dispatch` unknown, completeness, `dispatchSettingsOf`, and
+`hosts[].dispatch` unknown, `foreman.dispatch.interval`'s grammar and bounds,
+completeness requiring it with `enabled`, `dispatchSettingsOf`, and
 `readDispatchSettings` keeping every field the rule accepts, in its order),
 `tests/domain/instance-schema.test.ts` (the JSON Schema agrees, and
 `examples/factory.json` places its foreman), `tests/domain/plan.test.ts`
@@ -503,7 +517,8 @@ activated with its lanes, another host's schedule removed with none; a lane
 change planning no Paseo change), `tests/application/status.test.ts`
 (a schedule left on another host does not match factory.json),
 `tests/domain/instance-migration.test.ts` (each row of the migration's rule and
-its refusal), `tests/application/upgrade.test.ts` (the plan made from the
+its refusal, the foreman's interval from its cron and an unmappable cron's
+refusal), `tests/application/upgrade.test.ts` (the plan made from the
 migrated document requesting dispatch on the foreman's host alone),
 `tests/domain/host-removal.test.ts` (the foreman's host removed leaving a valid
 v2 document without `foreman`, the last host too; another host's removal keeping
@@ -522,14 +537,14 @@ projection alone and never its control-plane part; malformed targets, dispatch
 settings, repositories and placements refused without quoting a value),
 `tests/host/protocol-contract.test.ts` and
 `tests/host/fixtures/projection-foreman.json` (the CLI and the worker agree on
-it), `tests/application/plan-control-plane.test.ts` (a host added or removed,
+it, `interval` among the dispatch settings), `tests/application/plan-control-plane.test.ts` (a host added or removed,
 the foreman's dispatch settings changed, or a placement changed, planning no
 Paseo change), `tests/application/status.test.ts` (status digesting
 the foreman's host's projection with its targets) and
 `tests/application/apply-factory-pipeline.test.ts` (a lane change reaching the
 foreman's host's projection in its targets alone), `tests/domain/foreman.test.ts`
 (the configuration read back exactly, its text canonical whatever the dispatch
-settings' order, dispatch settings never defaulted, each placed repository
+settings' order, `interval` carried right after `enabled`, dispatch settings never defaulted, each placed repository
 and each target's keys carried in order, each missing or malformed field, a
 repository twice, and a target naming one twice or one not carried invalid
 without quoting a value; each read's shape,

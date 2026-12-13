@@ -289,6 +289,7 @@ describe("factory status", () => {
   test("reports requested dispatch active only from the worker's checked schedule state", async () => {
     const dispatch = {
       enabled: true,
+      interval: "15min",
       cron: "*/15 * * * *",
       timezone: "UTC",
       provider: "codex",
@@ -319,6 +320,7 @@ describe("factory status", () => {
   test("dispatch is requested on the foreman's host alone: a schedule left elsewhere does not match (foreman §Placement)", async () => {
     const dispatch = {
       enabled: true,
+      interval: "15min",
       cron: "*/15 * * * *",
       timezone: "UTC",
       provider: "codex",
@@ -367,6 +369,7 @@ describe("factory status", () => {
         host: "builder-1",
         dispatch: {
           enabled: true,
+          interval: "15min",
           cron: "*/15 * * * *",
           timezone: "UTC",
           provider: "codex",

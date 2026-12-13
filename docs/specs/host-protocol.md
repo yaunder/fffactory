@@ -442,6 +442,7 @@ on standard input and kept as `/var/lib/fffactory/host.json`:
   "foreman": {
     "dispatch": {
       "enabled": true,
+      "interval": "15min",
       "cron": "*/15 * * * *",
       "timezone": "UTC",
       "provider": "claude",

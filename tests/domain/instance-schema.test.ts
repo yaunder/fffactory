@@ -54,6 +54,7 @@ const valid: Record<string, unknown>[] = [
       host: "b",
       dispatch: {
         enabled: true,
+        interval: "1h 30min",
         cron: "* * * * *",
         timezone: "UTC",
         provider: "codex",
@@ -126,6 +127,15 @@ const invalid: Record<string, unknown>[] = [
   { schema_version: 2, hosts: [{ key: "a" }], foreman: { host: "a", dispatch: true } },
   { schema_version: 2, hosts: [{ key: "a" }], foreman: { host: "a", dispatch: { enabled: 1 } } },
   { schema_version: 2, hosts: [{ key: "a" }], foreman: { host: "a", dispatch: { cron: " " } } },
+  // The span's grammar; its bounds, 1min to 24h, are the domain's alone.
+  ...["15m", "15 min", "1h30min", "1h  30min", " 15min", "015min", "1.5h", "15", ""].map(
+    (interval) => ({
+      schema_version: 2,
+      hosts: [{ key: "a" }],
+      foreman: { host: "a", dispatch: { interval } },
+    }),
+  ),
+  { schema_version: 2, hosts: [{ key: "a" }], foreman: { host: "a", dispatch: { interval: 15 } } },
   { schema_version: 2, hosts: [{ key: "a" }], foreman: { host: "a", dispatch: { extra: "x" } } },
   { schema_version: 2, credentials: { github_token_secret: "ghp_pasted" } },
   { schema_version: 2, credentials: { anthropic_api_key_secret: "sk-ant-pasted" } },
@@ -165,6 +175,10 @@ describe("examples/factory.json (instance-configuration §Document, schema versi
     expect(example.hosts.every((host) => host.lanes.epic === 1 && host.lanes.issue === 1)).toBe(
       true,
     );
+  });
+
+  test("its foreman ticks every 15 minutes", () => {
+    expect(example.foreman.dispatch.interval).toBe("15min");
   });
 
   test("places its foreman, and no host declares dispatch", () => {

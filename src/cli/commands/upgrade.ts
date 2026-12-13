@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import { type Upgrade, upgradeFactory, upgradeSource } from "../../application/upgrade";
-import { ambiguousDispatch } from "../../domain/instance-migration";
+import { ambiguousDispatch, unmappableCron } from "../../domain/instance-migration";
 import { assessUpgrade } from "../../domain/release-compatibility";
 import type { CliContext, Command } from "../context";
 import { sha256Text } from "../../infrastructure/release-tarball";
@@ -62,6 +62,9 @@ function reportNoUpgrade(
       return 1;
     case "ambiguous_dispatch":
       context.err(`Refusing to upgrade: ${ambiguousDispatch(assessment.hosts)}`);
+      return 1;
+    case "unmappable_cron":
+      context.err(`Refusing to upgrade: ${unmappableCron(assessment.host, assessment.cron)}`);
       return 1;
     case "backup_differs":
       context.err(
