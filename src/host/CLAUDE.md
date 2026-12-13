@@ -1,10 +1,9 @@
 # src/host: the worker side of the host protocol
 
 What `fffactory host <subcommand>` does on a worker, where the operator's fffactory runs it
-over SSH as `fffactory-admin`, all but those run as `factory`: `host dispatch run`, which the
-dispatch skill ran on the foreman's host before the cutover, `host foreman tick`, which the foreman's tick timer
-runs there, `host dispatch prepare`, which the foreman runs, `host agents`, which a release's Python dispatcher before #142 runs, and
-`host collect --once`, which the log archive's timer runs (`docs/specs/host-protocol.md`).
+over SSH as `fffactory-admin`, all but those run as `factory`: `host foreman tick`, which the
+foreman's tick timer runs on the foreman's host, `host dispatch prepare`, which the foreman runs,
+`host agents`, which a release's Python dispatcher before #142 runs, and `host collect --once`, which the log archive's timer runs (`docs/specs/host-protocol.md`).
 Rules:
 
 - Read the worker through a `WorkerSystem`, never fixed paths or `process`: its `root`
@@ -58,12 +57,11 @@ Rules:
   backend's `runs` within the activity's budget, read as agents (`workerAgents`, so no run's
   launched work reaches the document), prints the activity document, and exits 1
   when the agents are unknown, so that dispatcher fails safe.
-- `dispatcher.ts` is the dispatcher (`docs/specs/dispatch.md` §The dispatcher), `host dispatch
-  run [--adoption-only]`, run as `factory` by the dispatch skill on the foreman's host, never
-  through the activator, so a tick never waits on the install lock; it refuses root, as `host
-  agents` does, in both the command and here (so nothing it creates in `factory`'s files becomes
-  root's). It is the Python `factory-dispatch`, ported faithfully and extended across targets:
-  keep its GitHub and Git commands, their arguments, environment and order, its skip reasons,
+- `dispatcher.ts` is the dispatcher (`docs/specs/dispatch.md` §The dispatcher), whose tick `host
+  foreman tick` runs (below), as `factory` from the foreman's tick service, never through the
+  activator, so a tick never waits on the install lock; it refuses root, as `host agents` does, in
+  both the command and here (so nothing it creates in `factory`'s files becomes root's). It is
+  the Python `factory-dispatch`, ported faithfully and extended across targets: keep its GitHub and Git commands, their arguments, environment and order, its skip reasons,
   summary and exit codes as they are unless the spec changes them. Its rules are
   `domain/dispatch-policy.ts`'s; it reads commands' output as the shared `ProcessRunner` decodes
   it, stripped (`toolText`), and tells a skippable refusal (`DispatchError`) from what fails the
@@ -95,16 +93,14 @@ Rules:
   `TARGET_BUDGET_MS`, a launch `COMMAND_TIMEOUT_MS`, and the clock), on a host `hostTargets` and
   `systemClock`, which it takes as a parameter only so its tests can give fakes. Its summary is
   `targetsDispatchSummary`'s, per target per lane. It names no backend's command, flag, label or
-  environment. `--adoption-only` runs the adoption check alone over the configuration's
-  repositories; `rootAdoption` is the same check, in process for the activator's `dispatch
+  environment. `rootAdoption` is its adoption check, in process for the activator's `dispatch
   adoption`, as root, each check dropped to `factory`, over the same configuration's
   repositories, placed on any target (the configuration missing, invalid or another host's
   thrown, never a default), naming each that failed, one whose check could not start or ran out
   of time among them; never the host's manifest.
-- `host foreman tick` (`runForemanTick`, `docs/specs/foreman.md` §The tick) runs the same tick
-  (`tickAcross`, never a copy) as `factory` from the tick's service, never through the activator,
-  refusing root in the command and here, where it records nothing. It differs from `dispatch run`
-  only where the spec says: its gates legitimately unmet (the
+- `host foreman tick` (`runForemanTick`, `docs/specs/foreman.md` §The tick) runs the tick
+  (`tickAcross`) as `factory` from the tick's service, never through the activator, refusing root
+  in the command and here, where it records nothing. Its gates legitimately unmet (the
   configuration missing or another host's; the projection missing or not active for this host)
   and a held dispatch lock `skipped` (`NotToTick`), never failed; either document there but
   unreadable or invalid is a defect, `failed`, never skipped. Every tick, dispatched, skipped or
@@ -134,8 +130,8 @@ Rules:
   edits or deletes a comment.
 - The worker reaches its execution backend only through `ExecutionBackend` and its trigger only
   through `DispatchTrigger`, each chosen in one place, and the foreman another host's only through
-  `DispatchTarget`; `paseo-backend.ts`, `paseo-remote.ts` and `paseo-trigger.ts` are the only code
-  here naming Paseo's behavior (the systemd trigger removes the legacy schedule through the
+  `DispatchTarget`; `paseo-backend.ts` and `paseo-remote.ts` are the only code here naming Paseo's
+  behavior (the systemd trigger removes the legacy schedule through the
   `LegacySchedule` `paseo-backend.ts` gives it, never naming Paseo's CLI) (`tests/execution-backend-boundary.test.ts`;
   #93's quarantined names aside). A second backend or trigger is another adapter, never a branch
   in an endpoint.
@@ -144,21 +140,21 @@ Rules:
   its workspace roots, each with its depth, and its private files, as data, running nothing;
   `host work inspect` searches the roots after the repository root, the `collector` step hides
   the files, and `domain/` takes both as input, naming no backend's path),
-  `registerRepositories`, the runs group `startRun(request)` and `runs(work or lane?)`
+  `registerRepositories`, `runs()`, every run with whether dispatch launched it
   (`domain/run.ts`'s types; the endpoint reads runs as agents), and the maintenance group
   `install(projection, password)`, `reload`, `restart` (`done` for a backend with no daemon). Stop and connect stay
-  off it until a caller needs them (the spec's TODO). `executionBackend(system, budgetMs,
-  environment?)` is the one place a backend is chosen, hardwired to Paseo until a second adapter
-  exists (its TODO); every command the backend runs falls within that budget, and `environment`,
-  given only by the dispatcher, is the process it acts for. Registration only adds: it never
+  off it until a caller needs them (the spec's TODO). It starts no run: every launch goes to a
+  dispatch target through `DispatchTarget`. `executionBackend(system, budgetMs)` is the one place
+  a backend is chosen, hardwired to Paseo until a second adapter exists (its TODO); every command
+  the backend runs falls within that budget. Registration only adds: it never
   deletes, renames or archives what the backend holds, and never reloads or restarts it. Results
   are in fffactory's states and words.
 - `paseo-backend.ts`, the Paseo adapter, is the only worker code naming Paseo's CLI, setup
   program, unit, bcrypt cost or paths (`tests/execution-backend-boundary.test.ts`); its layout is
   `~factory/.paseo/worktrees`, 3 levels down, and `~factory/.paseo/config.json`. It runs the
   Paseo CLI only as `factory` through the active release's `paseo-auth.sh` (`paseoCli`): from
-  root by `runuser` and `env -i` with `FACTORY_ENV`, otherwise the wrapper itself in the caller's
-  environment its selection was given, or `FACTORY_ENV`; `RETIRED_DISPATCH_LOCK` names the Python
+  root by `runuser` and `env -i` with `FACTORY_ENV`, otherwise the wrapper itself with
+  `FACTORY_ENV`; `RETIRED_DISPATCH_LOCK` names the Python
   dispatcher's lock in Paseo's home, which the dispatcher also takes until no worker runs a
   release from before #142. `paseoAgentState` is the one place Paseo's agent statuses are
   known: it translates a status and its count of pending permissions into
@@ -167,13 +163,10 @@ Rules:
   anything it cannot read; no Paseo status, field or label reaches a
   result. A launch identity is Paseo labels (`factory-dispatch`, `factory-repository`, its
   number by its kind, `factory-epic` or `factory-issue`, `factory-lane`, `factory-dispatched-at`),
-  named once (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`, a launch's together `launchLabels`), never seen by a caller: a work's runs are the
-  list labelled for it,
-  its lane left out so a run launched before lanes still counts, and never an epic's for an
-  issue, whatever its number, and a lane's the list labelled `factory-lane=<lane>`, never a
-  row's labels (Paseo's list prints them only from 0.20). `startRun` is `run --no-wait --json` in
-  a new branch-off worktree workspace, from the checkout, in the caller's environment without
-  `PASEO_AGENT_ID` and `PASEO_WORKSPACE_ID`, its handle the printed `agentId`. Registration is
+  named once (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`, a launch's together `launchLabels`), which the
+  remote adapter launches with; its runs mark as dispatched the list labelled
+  `factory-dispatch=true`, never a row's labels (Paseo's list prints them only from 0.20).
+  Registration is
   `project ls --json`, then `project create PATH --json` for each checkout not listed; a failed
   list fails every checkout, a failed create only its own. Install hashes the password (bcryptjs
   at Paseo's cost) and invokes only the active release's setup program, the reference and the
@@ -183,7 +176,7 @@ Rules:
   `DispatchTarget` (`docs/specs/execution-backend.md` §A remote target), a host-side seam
   beside `ExecutionBackend`, not on it: `runs()`, the target's runs with what each `needs_input`
   run waits on, or `unknown` with fffactory's reason, never an empty list; `startRun(request)`,
-  the worker backend's own `RunRequest` started on the target, `started` with its handle or
+  a `RunRequest` (`domain/run.ts`) started on the target, `started` with its handle or
   `failed` with fffactory's reason; and `prepare(repository)`, the foreman configuration's
   repository record prepared by the target's own `host dispatch prepare`, its `prepared` or
   `refused`, or `unknown` with fffactory's reason (`TargetPreparation`).
@@ -290,14 +283,6 @@ Rules:
   systemd trigger asks it: `schedule ls --json` for every schedule named `factory-dispatch` or a
   name beginning with it, each deleted by an ID Paseo accepts (`schedule delete ID --json`), as
   `factory` through the auth wrapper within one budget, its failures in fffactory's words.
-- `paseo-trigger.ts`, the Paseo trigger, no longer chosen since the cutover and removed with its
-  reconciler (#221), runs the active release's `dispatch-schedule.sh` as
-  `factory` (`runuser`, `env -i`) over the persisted projection, `--apply` or `--check`, and is
-  the only worker code setting `PASEO_HOME` and `FACTORY_PASEO_BIN` (the auth wrapper's path). It
-  believes the reconciler's `{host, status, schedule_id}`, read from the last non-empty line of
-  its stdout, only when its exit agrees with its status, and a reconcile's only when it names the
-  projection's host and declared state; anything else is `unknown`. No other reconciler output
-  reaches an inspection.
 - `secret-value.ts` reads a delivered secret by its ARN with `/usr/bin/aws` as root, for the
   `credentials` step and the control-plane install (`AWS_ENV`), and as `factory` for the
   foreman's targets (`INSTANCE_ROLE_AWS_ENV`: `factory`'s home, no AWS configuration or
@@ -327,7 +312,7 @@ Rules:
   result as
   `repository_registration`; it never changes the state, blockers or `changed`. No manifest is
   no checkouts; an unreadable or invalid one, or a registration that throws, records no
-  registration, and the schedule's result is still persisted.
+  registration, and the trigger's result is still persisted.
 - `host work inspect` runs only through the activator's fixed `work inspect` operation and
   shares that lock. It lists directories as root but runs every Git command as `factory`
   (`runuser`, `env -i`) with `GIT_OPTIONAL_LOCKS=0`, no fsmonitor and no LFS filter, so it

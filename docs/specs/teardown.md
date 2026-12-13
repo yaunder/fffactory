@@ -16,7 +16,7 @@ codes](#output-and-exit-codes) and the [permissions](#permissions) it needs.
 | Every worker's EC2 instance and root volume, the network, IAM and everything else the `factory` root's Terraform state holds | The guarded destroy plan ([provisioning §Destroy plan](provisioning.md#destroy-plan)) |
 | The factory's tailnet devices | The Tailscale API, as the factory's admin client ([Devices](#devices)) |
 | The secrets the factory owns | Deleted without a recovery window, their absence confirmed ([secrets §Deleting a factory's secrets](secrets.md#deleting-a-factorys-secrets)) |
-| Dispatch's Paseo schedules | Stopped first ([dispatch §Stopping dispatch](dispatch.md#stopping-dispatch)), then gone with the machines |
+| The foreman's tick timer, and any legacy dispatch schedule or skill | Stopped first, by each running worker's reconcile of the not-requested projection ([dispatch §Stopping dispatch](dispatch.md#stopping-dispatch)), then gone with the machines |
 | The operator's local saved plans for the factory | `<cache>/plans/<factory ID>/` removed (`PlanStore.removeAll`) |
 | The state bucket: the Terraform state, the lock, the operation records and the break log | Deleted last ([provisioning §Deleting the state bucket](provisioning.md#deleting-the-state-bucket)) |
 

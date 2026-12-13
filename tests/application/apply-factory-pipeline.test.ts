@@ -216,7 +216,7 @@ describe("apply's full pipeline (dispatch §Requested versus active, §End-to-en
 
   test("a failed dispatch reconciliation fails the recorded dispatch and verification stages", async () => {
     const { controlPlane } = fakeControlPlane("healthy", agentsIn());
-    const { queue } = fakeQueue({ failure: "schedule apply exited 1" });
+    const { queue } = fakeQueue({ failure: "enabling the tick timer exited 1" });
     const {
       deps,
       request,
@@ -273,7 +273,7 @@ describe("apply's full pipeline (dispatch §Requested versus active, §End-to-en
       ),
     ).toBe(false);
     // Deferred, not unreachable (#134): dispatch sends the worker nothing, so its existing
-    // schedule stays as it is, and the deferral's next action is the one named.
+    // trigger stays as it is, and the deferral's next action is the one named.
     expect(result.dispatch).toEqual([
       {
         key: "builder-1" as HostKey,
@@ -567,7 +567,7 @@ describe("apply's full pipeline (dispatch §Requested versus active, §End-to-en
     expect(lockStore.operationWrites.at(-1)).toMatchObject({ status: "partial", failure: null });
   });
 
-  test("dispatch is requested on the foreman's host alone; every other host's schedule is removed (foreman §Placement)", async () => {
+  test("dispatch is requested on the foreman's host alone; every other host's trigger is stopped (foreman §Placement)", async () => {
     const { controlPlane } = fakeControlPlane("healthy", agentsIn());
     const { queue } = fakeQueue({ changed: true });
     const projections: DispatchProjection[] = [];

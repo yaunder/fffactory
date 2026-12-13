@@ -424,7 +424,7 @@ host's dispatch settings with its entry
 factory.json is valid schema version 2 with no `foreman`: the factory has no
 foreman, and dispatch is requested on no host, until the operator places one on
 a declared host and runs `fffactory apply`. Nothing moves the foreman to another
-host. The foreman's dispatch schedule goes with the host's machine.
+host. The foreman's tick timer goes with the host's machine.
 
 The removal plan says so, on the line after the host's, and the operator
 approves it with the typed key like the rest of the plan:

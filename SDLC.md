@@ -16,7 +16,7 @@ another's state.
 | Concern | Owner | What it owns | What it never does |
 | --- | --- | --- | --- |
 | Machines | this repository (`fffactory` and its releases) | hosts, runtimes, pinned plugins, repository inventory, verification, and dispatch policy: what may run | define task workflow or hold task state |
-| Execution | the execution backend and the dispatch trigger (both Paseo today) | agents, sessions, worktrees, permissions, timelines; the schedule that starts dispatch | decide what a task must do to be done, or what may run |
+| Execution | the execution backend (Paseo today) and the dispatch trigger (the foreman's systemd tick timer) | agents, sessions, worktrees, permissions, timelines; the cadence that starts dispatch | decide what a task must do to be done, or what may run |
 | Workflow | FFFlow | planning, capture, the work loop, review discipline, audit | provision hosts or start agents |
 
 Dispatch policy, the trigger and the execution backend are the three peer
@@ -24,8 +24,8 @@ parts of the Orchestration layer
 ([CONTEXT.md §Layers](CONTEXT.md#layers)): the
 [dispatch](docs/specs/dispatch.md), [dispatch trigger](docs/specs/dispatch-trigger.md)
 and [execution backend](docs/specs/execution-backend.md) specs. fffactory reaches
-the backend and the trigger only through its seams, so Paseo is replaceable by
-another adapter without changing the workflow below.
+the backend and the trigger only through their seams, so either is replaceable
+by another adapter without changing the workflow below.
 
 The factory previously closed its own repository-contract, task-loop, and
 task-state issues as owned by "Paseo and the workflow skills."
@@ -109,7 +109,7 @@ request awaits merge, are not dispatched. FFFlow 0.5.0's `work-epic` supports
 them with `--base <branch>`, and otherwise starts from `branches.trunk` and
 targets `branches.pr_base`; the dispatcher passes no `--base` and starts each
 epic from the repository's declared branch
-([dispatch §The dispatcher and skill](docs/specs/dispatch.md#the-dispatcher-and-skill)).
+([dispatch §The dispatcher](docs/specs/dispatch.md#the-dispatcher)).
 
 ## Worktree ownership
 
@@ -138,10 +138,12 @@ that worktree and never create nested worktrees. Consequences:
 The dispatcher is the piece that makes the factory pull work rather than wait
 for a human to type a command. It is deliberately small:
 
-- The dispatch trigger on the foreman's host, a Paseo schedule today, starts a
-  fresh agent on a fixed cadence
-  ([dispatch trigger](docs/specs/dispatch-trigger.md)).
-- That agent runs a factory-owned dispatch skill. The skill lists `ready`
+- The dispatch trigger on the foreman's host, a systemd timer, runs one tick
+  of the release's own `fffactory host foreman tick` on a fixed interval, with
+  no agent or model session per tick
+  ([dispatch trigger](docs/specs/dispatch-trigger.md),
+  [foreman §The tick](docs/specs/foreman.md#the-tick)).
+- The tick lists `ready`
   issues across every repository some worker places, applies the readiness
   checks, counts the agents it started that are still working or waiting on
   a person in each dispatch lane of every worker (read through the foreman's
@@ -184,13 +186,13 @@ one happens it surfaces as a permission request or question in the execution
 backend that any enrolled client can answer.
 
 The factory repository is outside the managed work inventory. The
-dispatch skill therefore ships in the release (`assets/steps/dispatch/`), and
-its dispatcher is the release's own `fffactory host dispatch run`; apply's
-dispatch stage installs the skill into the `factory` user's environment once
-every readiness gate passes
-([docs/specs/dispatch.md](docs/specs/dispatch.md)). The schedule is declared
-once in factory.json's `foreman.dispatch`, with its working directory, runs on
-the foreman's host (`foreman.host`) alone, and is off unless `enabled` is true.
+dispatcher is therefore the release's own `fffactory host foreman tick`, and no
+skill ships; apply's dispatch stage enables the foreman's tick timer once every
+readiness gate passes
+([docs/specs/dispatch.md](docs/specs/dispatch.md)). The tick is declared once
+in factory.json's `foreman.dispatch`, with its interval and launch settings,
+runs on the foreman's host (`foreman.host`) alone, and is off unless `enabled`
+is true.
 The dispatcher rechecks FFFlow adoption with the release's checker before
 considering each repository.
 
@@ -221,10 +223,11 @@ Each operator's factory.json owns its inventory; this repository holds none.
 - **Dispatch moves to the factory foreman.**
   [Decision 0003](docs/decisions/0003-factory-foreman.md) adopts one foreman
   per factory as the sole dispatch authority, with workers as its dispatch
-  targets ([design](docs/designs/factory-foreman.md)). Its tick, still the
-  dispatch skill on the foreman's host's schedule, dispatches across every
-  worker ([#210](https://github.com/yaunder/fffactory/issues/210)); moving it
-  into the foreman's service is phase 6's.
+  targets ([design](docs/designs/factory-foreman.md)). Its tick dispatches
+  across every worker ([#210](https://github.com/yaunder/fffactory/issues/210)),
+  run by a systemd timer on the foreman's host since phase 6, which removed the
+  dispatch skill and its Paseo schedule
+  ([#221](https://github.com/yaunder/fffactory/issues/221)).
 - **`ready` label on epics and standalone issues as the human gate**, with
   computed branch, open-PR, and dependency checks at dispatch time. Epics are
   dispatched with `work-epic`, standalone issues with `work-issue`.
@@ -242,8 +245,8 @@ Each operator's factory.json owns its inventory; this repository holds none.
   four-file instance.
 - **The factory repository adopts FFFlow at L1** (`.ffflow/config.yaml`) for
   its v2 development. It stays outside the managed repository inventory; the
-  dispatch skill ships in the release rather than coming from a managed
-  primary checkout.
+  dispatcher ships in the release rather than coming from a managed primary
+  checkout.
 - **Consume upstream, contribute upstream.** The plugin is pinned to an
   upstream commit. Factory needs are proposed to the upstream maintainer as
   pull requests. There is no Yaunder fork.

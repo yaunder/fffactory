@@ -148,7 +148,7 @@ keeps Terraform's state lock as well.
    ([below](#the-workers-stage)), Paseo control-plane changes derived from each
    worker's inspection, repository reconciliation for every declared worker,
    the complete requested dispatch projection, the foreman's host's lanes with
-   it (or schedule removal), and
+   it (or dispatch stopped), and
    end-to-end verification.
 5. The plan is printed, as the `Plan` section, then the plan saved, and a
    closing Next block applying exactly it:

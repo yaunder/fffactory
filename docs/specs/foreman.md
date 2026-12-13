@@ -324,12 +324,9 @@ the tailnet grant
 ## Dispatching across targets
 
 The dispatcher's tick runs on the foreman's host, from its tick timer, as
-`host foreman tick` ([§The tick](#the-tick)), and dispatches across every
-target ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). `host
-dispatch run`, the same tick, which the Paseo schedule's dispatch skill ran,
-remains until it is removed
-([#221](https://github.com/yaunder/fffactory/issues/221)), but nothing starts
-it since the cutover. Either way, the tick:
+`host foreman tick` ([§The tick](#the-tick)), the one path that dispatches,
+and dispatches across every target
+([dispatch §The dispatcher](dispatch.md#the-dispatcher)). The tick:
 
 - it reads its repositories, its targets and every target's lanes from the
   foreman's configuration ([§Its configuration](#its-configuration)), never
@@ -371,18 +368,18 @@ target.
 
 `fffactory host foreman tick`
 ([host protocol §foreman tick](host-protocol.md#foreman-tick)) runs one
-dispatch tick on the foreman's host as `factory`: the same tick across targets
-as `host dispatch run` ([§Dispatching across targets](#dispatching-across-targets),
-one shared code path in `src/host/dispatcher.ts`). Both run from any
-directory, its service starting it in `factory`'s home, and launch each run
+dispatch tick on the foreman's host as `factory`, across targets
+([§Dispatching across targets](#dispatching-across-targets),
+`src/host/dispatcher.ts`). It runs from any directory, its service starting
+it in `factory`'s home, and launches each run
 with `provider`, `model` and `mode` from `/etc/fffactory/foreman.json`'s
 `dispatch` ([§Its configuration](#its-configuration)): the dispatch projection
 carries none since host protocol version 2
 ([#220](https://github.com/yaunder/fffactory/issues/220)). One lacking any of
 them fails the tick (`the foreman's dispatch settings lack model and mode`),
-never a default. It differs from `host dispatch run` in these:
+never a default. Besides:
 
-- **Gates that skip.** It still requires the foreman's configuration naming
+- **Gates that skip.** It requires the foreman's configuration naming
   its host and the active persisted dispatch projection
   ([dispatch §The dispatcher](dispatch.md#the-dispatcher), steps 1 and 2).
   One rule says which unmet gate skips and which fails: `skipped` (exit 0) is
@@ -400,16 +397,16 @@ never a default. It differs from `host dispatch run` in these:
     release before host protocol version 2 persisted among them, until apply's
     dispatch stage persists the new one.
 - **The lock, without waiting.** It takes `dispatch.lock`, and the Python
-  dispatcher's lock while `/home/factory/.paseo` is there (TODO #142), as
-  `host dispatch run` does; either held, it is `skipped` with `another dispatch
+  dispatcher's lock while `/home/factory/.paseo` is there (TODO #142); either
+  held, it is `skipped` with `another dispatch
   tick holds its lock`, holding neither, so a tick still running at a cutover
   never overlaps it.
 - **Its record.** Every tick, dispatched, skipped or failed, writes
   `last-tick.json` (below); run as root it records nothing.
 
-Anything that fails the tick after its gates, as it fails `host dispatch run`'s
-(a `gh` answer that is not JSON, a login or comments it cannot read), is
-`failed` with its reason.
+Anything that fails the tick after its gates
+([dispatch §The dispatcher](dispatch.md#the-dispatcher): a `gh` answer that is
+not JSON, a login or comments it cannot read) is `failed` with its reason.
 
 ### The last tick
 
@@ -641,7 +638,7 @@ the first to exercise whois as `factory`
 | The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host | domain (pure) | `src/domain/host-projection.ts` |
 | The foreman's configuration and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
 | Reading the configuration and every target within its budget (`readForemanConfiguration`, `readTargets`, `foremanReads`) | host | `src/host/foreman-read.ts` |
-| The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`), shared by `host dispatch run` and `host foreman tick` (`runForemanTick`: its gates skipping, the lock without waiting, its record) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher), [§The tick](#the-tick)) |
+| The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`), run by `host foreman tick` (`runForemanTick`: its gates skipping, the lock without waiting, its record) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher), [§The tick](#the-tick)) |
 | The last tick's record, its path, text and reader (`LAST_TICK`, `lastTickJson`, `parseLastTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
 | The tick as read: the record as a reader finds it, the timer from systemctl's answers, and the tick as the inspection carries it (`lastTickOf`, `NO_TICK`, `tickTimer`, `ForemanTick`, `inspectedTick`, `inspectedTickFields`, `readInspectedTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
 | Reading the tick on the foreman's host: the record under the worker's root, the timer asked of systemd (`readTick`) | host | `src/host/foreman-read.ts` |
@@ -671,7 +668,7 @@ completeness requiring it and the launch settings with `enabled`, `cron`,
 `tests/application/apply-factory-pipeline.test.ts` (the foreman's host
 activated, another host's tick stopped; a lane change planning no Paseo change
 and leaving the dispatch projection as it was), `tests/application/status.test.ts`
-(a schedule left on another host does not match factory.json),
+(a trigger left on another host does not match factory.json),
 `tests/domain/instance-migration.test.ts` (each row of the migration's rule and
 its refusal, the foreman's interval in its cron's place, its timezone and
 directory dropped, and an unmappable cron's refusal), `tests/application/upgrade.test.ts` (the plan made from the
@@ -755,5 +752,6 @@ in the projection and its install step by
 repository is placed by [#205](https://github.com/yaunder/fffactory/issues/205)
 ([phase 5](../roadmap/factory-foreman/phases/phase-5.md)); the last tick read by
 `dispatch_status`, `host foreman inspect` and status by
-[#218](https://github.com/yaunder/fffactory/issues/218)
+[#218](https://github.com/yaunder/fffactory/issues/218); the tick the one
+dispatch path by [#221](https://github.com/yaunder/fffactory/issues/221)
 ([phase 6](../roadmap/factory-foreman/phases/phase-6.md)).

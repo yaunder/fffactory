@@ -8,7 +8,6 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENT_STATES, parseActivityDocument } from "../../src/domain/control-plane";
 import {
-  adoptionReportJson,
   busyDispatched,
   capacityReached,
   dispatchBranch,
@@ -726,11 +725,5 @@ describe("the printed summaries, as JSON indented by two", () => {
       started: [{ repository: "product", issue: 7, target: "host", agent_id: "agent-1" }],
     });
     expect(json).not.toContain('"epic": 7');
-  });
-
-  test("the adoption report", () => {
-    expect(adoptionReportJson({ adoption: "failed", failed_repositories: ["b"] })).toBe(
-      '{\n  "adoption": "failed",\n  "failed_repositories": [\n    "b"\n  ]\n}',
-    );
   });
 });

@@ -1,11 +1,10 @@
 /**
  * The Paseo execution backend (`docs/specs/execution-backend.md` §The `ExecutionBackend`
  * contract): the only worker code that names Paseo's CLI, its auth wrapper, its setup program,
- * its unit, its password's bcrypt cost, the labels that carry a run's launch identity, the
- * environment a launch must not inherit, and its layout: where it keeps its worktrees and its
- * configuration. It runs the Paseo CLI only as `factory`, authenticated by the active release's
- * `paseo-auth.sh`: from root through `runuser` in `factory`'s clean environment, otherwise the
- * wrapper itself in the environment of the process it acts for, or that clean one. Every command
+ * its unit, its password's bcrypt cost, the labels that carry a run's launch identity, and its
+ * layout: where it keeps its worktrees and its configuration. It runs the Paseo CLI only as
+ * `factory`, authenticated by the active release's `paseo-auth.sh`: from root through `runuser`
+ * in `factory`'s clean environment, otherwise the wrapper itself in that environment. Every command
  * it runs is within the one budget it was made with. No Paseo output reaches its results: a
  * failure is said in fffactory's words.
  */
@@ -18,13 +17,10 @@ import {
   repositoryRegistration,
 } from "../domain/repository-registration";
 import {
-  type Lane,
   type LaunchedWork,
   type LaunchIdentity,
   laneOf,
   type Run,
-  type RunRequest,
-  type RunStart,
   type WorkerRuns,
   type WorkKind,
 } from "../domain/run";
@@ -59,7 +55,6 @@ type Command = (argv: readonly string[], stdin?: string) => Promise<ProcessOutco
 interface Within {
   readonly env: Environment;
   readonly stdin?: string;
-  readonly cwd?: string;
 }
 
 /** A command run, every run of it within one budget from now. */
@@ -68,13 +63,12 @@ function budgeted(
   budgetMs: number,
 ): (argv: readonly string[], options: Within) => Promise<ProcessOutcome> {
   const deadline = system.now().getTime() + budgetMs;
-  return async (argv, { env, stdin, cwd }) => {
+  return async (argv, { env, stdin }) => {
     const left = deadline - system.now().getTime();
     if (left <= 0) return { kind: "timed_out" };
     return system.run(argv, left, {
       env,
       ...(stdin === undefined ? {} : { stdin: new TextEncoder().encode(stdin) }),
-      ...(cwd === undefined ? {} : { cwd }),
     });
   };
 }
@@ -86,15 +80,11 @@ function authWrapper(system: ApplySystem): string {
 
 /**
  * The Paseo CLI as `factory`: from root, dropped to it with `runuser` into its clean
- * environment; run as anyone else (as `factory`: `host agents`, the dispatcher), the wrapper
- * itself, since Paseo's state is `factory`'s, in the environment of the process it acts for
- * (`caller`, the dispatcher's), or else that clean one.
+ * environment; run as anyone else (as `factory`: `host agents`), the wrapper itself, since
+ * Paseo's state is `factory`'s, in that clean environment.
  */
-function paseoCli(
-  system: ApplySystem,
-  caller: Environment | undefined,
-): { argv: readonly string[]; env: Environment } {
-  if (!system.isRoot()) return { argv: [authWrapper(system)], env: caller ?? FACTORY_ENV };
+function paseoCli(system: ApplySystem): { argv: readonly string[]; env: Environment } {
+  if (!system.isRoot()) return { argv: [authWrapper(system)], env: FACTORY_ENV };
   const clean = Object.entries(FACTORY_ENV).map(([name, value]) => `${name}=${value}`);
   return {
     argv: [
@@ -171,9 +161,9 @@ export function paseoAgentState(status: string, pending: number): AgentState | u
 /** Every agent, background workspaces' too; `--label` keeps the ones dispatch launched. */
 const LIST = ["ls", "--global", "--background"] as const;
 /**
- * The labels' names, the one source for both adapters: this one launches and lists runs with them,
- * and the remote adapter (`paseo-remote.ts`) launches with them (`launchLabels`) and reads them
- * from an agent's labels. `factory-dispatch` is `true` on every run dispatch launched.
+ * The labels' names, the one source for both adapters: this one lists runs by the dispatched
+ * one, and the remote adapter (`paseo-remote.ts`) launches with them (`launchLabels`) and reads
+ * them from an agent's labels. `factory-dispatch` is `true` on every run dispatch launched.
  */
 export const LAUNCH_LABEL = {
   dispatched: "factory-dispatch",
@@ -185,37 +175,27 @@ export const WORK_ITEM_LABEL: Readonly<Record<WorkKind, string>> = {
   epic: "factory-epic",
   issue: "factory-issue",
 };
-/** `--label` for `name` with `value`. */
-const label = (name: string, value: string | number) => ["--label", `${name}=${value}`] as const;
 /**
- * A launch identity as Paseo's labels: every run dispatch launches carries them, and `ls
- * --label` keeps only the agents carrying every label given. Runs are asked for by label, never
- * read from a row's labels, which Paseo's list printed only from 0.20. A work's labels leave out
- * its lane, which runs launched before lanes lack, so they still count as launched for it. Its
- * number is labelled by its kind, so an issue's run is never an epic's.
+ * `ls --label`'s filter for the runs dispatch launched: it keeps only the agents carrying the
+ * label. Runs are asked for by label, never read from a row's labels, which Paseo's list printed
+ * only from 0.20.
  */
-const DISPATCHED = label(LAUNCH_LABEL.dispatched, "true");
-const workLabelRecord = (work: LaunchedWork): Readonly<Record<string, string>> => ({
-  [LAUNCH_LABEL.dispatched]: "true",
-  [LAUNCH_LABEL.repository]: work.repository,
-  [WORK_ITEM_LABEL[work.kind]]: String(work.workItem),
-});
-const workLabels = (work: LaunchedWork) =>
-  Object.entries(workLabelRecord(work)).flatMap(([name, value]) => label(name, value));
-const laneLabels = (lane: Lane) => [...DISPATCHED, ...label(LAUNCH_LABEL.lane, lane)];
+const DISPATCHED = ["--label", `${LAUNCH_LABEL.dispatched}=true`] as const;
 /**
- * A launch's labels, the one definition both adapters launch with: its work's, its lane's and its
+ * A launch identity as Paseo's labels, the one definition the remote adapter launches with: its
+ * work's, its number labelled by its kind so an issue's run is never an epic's, its lane's and its
  * attempt's, in the order `paseo run` is given them.
  */
 export function launchLabels(launch: LaunchIdentity): Readonly<Record<string, string>> {
+  const work: LaunchedWork = launch;
   return {
-    ...workLabelRecord(launch),
+    [LAUNCH_LABEL.dispatched]: "true",
+    [LAUNCH_LABEL.repository]: work.repository,
+    [WORK_ITEM_LABEL[work.kind]]: String(work.workItem),
     [LAUNCH_LABEL.lane]: laneOf(launch),
     [LAUNCH_LABEL.dispatchedAt]: launch.attempt,
   };
 }
-/** The scheduled agent's own identity, which would make a launch its child, in its workspace. */
-const AGENT_IDENTITY = new Set(["PASEO_AGENT_ID", "PASEO_WORKSPACE_ID"]);
 
 /** Why runs are unknown when Paseo reports a status `paseoAgentState` does not translate. */
 export const UNKNOWN_STATUS = "Paseo reported an agent status fffactory does not know";
@@ -275,7 +255,7 @@ async function stateOf(paseo: PaseoCommand, agent: Row): Promise<AgentState | Un
 async function translated(
   paseo: PaseoCommand,
   rows: readonly Row[],
-  mark: (row: Row) => Pick<Run, "dispatched" | "work" | "lane">,
+  mark: (row: Row) => Pick<Run, "dispatched">,
 ): Promise<WorkerRuns> {
   if (rows.some((agent) => paseoAgentState(agent.status, 0) === undefined))
     return unread(UNKNOWN_STATUS);
@@ -289,64 +269,17 @@ async function translated(
 }
 
 /**
- * The worker's runs in fffactory's states (`docs/specs/control-plane.md` §Agent states). The
- * only code that knows Paseo's statuses: it lists every agent, marks the ones dispatch
- * labelled, and inspects only the running ones for a pending permission; given a work or a lane,
- * it lists only the agents labelled for it. Anything it cannot read makes the whole answer
- * unknown, never a guess.
+ * The worker's runs in fffactory's states (`docs/specs/control-plane.md` §Agent states): it
+ * lists every agent, marks the ones dispatch labelled, and inspects only the running ones for a
+ * pending permission. Anything it cannot read makes the whole answer unknown, never a guess.
  */
-async function paseoRuns(paseo: PaseoCommand, asked?: LaunchedWork | Lane): Promise<WorkerRuns> {
-  if (typeof asked === "string") {
-    const labelled = listed(await paseo([...LIST, ...laneLabels(asked), "--json"]));
-    if ("kind" in labelled) return labelled;
-    return translated(paseo, labelled, () => ({ dispatched: true, lane: asked }));
-  }
-  if (asked !== undefined) {
-    const launched = listed(await paseo([...LIST, ...workLabels(asked), "--json"]));
-    if ("kind" in launched) return launched;
-    const { kind, repository, workItem } = asked;
-    return translated(paseo, launched, () => ({
-      dispatched: true,
-      work: { kind, repository, workItem },
-    }));
-  }
+async function paseoRuns(paseo: PaseoCommand): Promise<WorkerRuns> {
   const all = listed(await paseo([...LIST, "--json"]));
   if ("kind" in all) return all;
   const dispatched = listed(await paseo([...LIST, ...DISPATCHED, "--json"]));
   if ("kind" in dispatched) return dispatched;
   const launched = new Set(dispatched.map((agent) => agent.id));
   return translated(paseo, all, (agent) => ({ dispatched: launched.has(agent.id) }));
-}
-
-/**
- * `paseo run`'s arguments for `request`: top-level, without waiting (never `--background`, its
- * deprecated alias), in a new branch-off worktree workspace made from the checkout, labelled
- * with its launch identity and its lane, the prompt last.
- */
-function launchArguments(request: RunRequest): readonly string[] {
-  const { launch, agent } = request;
-  return [
-    ...["run", "--no-wait", "--json", "--provider", `${agent.provider}/${agent.model}`],
-    ...["--mode", agent.mode, "--new-workspace", "worktree", "--worktree-mode", "branch-off"],
-    ...["--new-branch", request.branch, "--base", request.base, "--cwd", request.checkout],
-    ...Object.entries(launchLabels(launch)).flatMap(([name, value]) => label(name, value)),
-    request.invocation,
-  ];
-}
-
-/** The launch's environment: `env` without the scheduled agent's identity. */
-const withoutAgentIdentity = (env: Environment): Environment =>
-  Object.fromEntries(Object.entries(env).filter(([name]) => !AGENT_IDENTITY.has(name)));
-
-/** A launch's handle, from the `agentId` it printed; or why not. */
-function started(outcome: ProcessOutcome): RunStart {
-  const failed = ended("starting a Paseo run", outcome);
-  if (failed !== undefined || outcome.kind !== "exited")
-    return { kind: "failed", reason: failed ?? "starting a Paseo run failed" };
-  const id = fields(json(outcome.stdout))?.agentId;
-  return typeof id === "string" && AGENT_ID.test(id)
-    ? { kind: "started", handle: { id } }
-    : { kind: "failed", reason: "Paseo's answer to the run was invalid" };
 }
 
 /** The paths of the projects `project ls --json` printed, or why they could not be read. */
@@ -388,17 +321,10 @@ function setupInput(
   return { ok: true, input: `${reference}\n${hashSync(value, PASEO_BCRYPT_COST)}\n` };
 }
 
-/**
- * The Paseo backend on `system`, every command it runs within `budgetMs` from now; as `factory`,
- * in `caller`'s environment when given.
- */
-export function paseoBackend(
-  system: ApplySystem,
-  budgetMs: number,
-  caller?: Environment,
-): ExecutionBackend {
+/** The Paseo backend on `system`, every command it runs within `budgetMs` from now. */
+export function paseoBackend(system: ApplySystem, budgetMs: number): ExecutionBackend {
   const runWithin = budgeted(system, budgetMs);
-  const cli = paseoCli(system, caller);
+  const cli = paseoCli(system);
   const paseo: PaseoCommand = (args) => runWithin([...cli.argv, ...args], { env: cli.env });
   const run: Command = (argv, stdin) =>
     runWithin(argv, stdin === undefined ? { env: ENV } : { env: ENV, stdin });
@@ -418,12 +344,7 @@ export function paseoBackend(
         results.push(known.has(path) ? { path, state: "present" } : await registered(paseo, path));
       return repositoryRegistration("paseo", results);
     },
-    async startRun(request) {
-      const argv = [...cli.argv, ...launchArguments(request)];
-      const env = withoutAgentIdentity(cli.env);
-      return started(await runWithin(argv, { env, cwd: request.checkout }));
-    },
-    runs: (asked) => paseoRuns(paseo, asked),
+    runs: () => paseoRuns(paseo),
     async install(projection, password) {
       const input = setupInput(projection.paseo_password_secret, password);
       if (!input.ok) return { kind: "failed", reason: input.reason };
@@ -437,8 +358,8 @@ export function paseoBackend(
 
 // TODO(re-evaluate when the release after 0.1.0 ships): drop the legacy schedule and skill cleanup
 /**
- * The schedule the Paseo trigger kept, by the name its reconciler gave it, and every one whose
- * name begins with it, as that reconciler found them.
+ * The schedule a release before the cutover kept, by the name its Paseo trigger gave it, and every
+ * one whose name begins with it, as that trigger found them.
  */
 const LEGACY_SCHEDULE_NAME = "factory-dispatch";
 /** A schedule ID as Paseo 0.20 accepts one, so a listed ID is only ever passed as one. */
@@ -471,7 +392,7 @@ function legacyScheduleIds(outcome: ProcessOutcome): readonly string[] | string 
  */
 export function paseoLegacySchedule(system: ApplySystem, budgetMs: number): LegacySchedule {
   const runWithin = budgeted(system, budgetMs);
-  const cli = paseoCli(system, undefined);
+  const cli = paseoCli(system);
   const paseo: PaseoCommand = (args) => runWithin([...cli.argv, ...args], { env: cli.env });
   const list = async () => legacyScheduleIds(await paseo(["schedule", "ls", "--json"]));
   return {

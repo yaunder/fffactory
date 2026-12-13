@@ -1,10 +1,9 @@
 /**
- * The foreman's dispatcher (`docs/specs/dispatch.md` §The dispatcher): one tick, which two entry
- * points run as `factory` on the foreman's host, `fffactory host dispatch run`, which the dispatch
- * skill runs on the trigger's cadence, and `fffactory host foreman tick`, which the foreman's tick
- * timer runs and which records each tick in `last-tick.json` (`docs/specs/foreman.md` §The tick),
- * and a worker's preparation of a placed checkout, which `fffactory host dispatch prepare` runs on
- * request (`docs/specs/host-protocol.md` §dispatch prepare). The tick pulls ready FFFlow epics and
+ * The foreman's dispatcher (`docs/specs/dispatch.md` §The dispatcher): one tick, which `fffactory
+ * host foreman tick` runs as `factory` on the foreman's host from the foreman's tick timer,
+ * recording each in `last-tick.json` (`docs/specs/foreman.md` §The tick), and a worker's
+ * preparation of a placed checkout, which `fffactory host dispatch prepare` runs on request
+ * (`docs/specs/host-protocol.md` §dispatch prepare). The tick pulls ready FFFlow epics and
  * standalone issues of every repository the foreman's configuration carries into runs on any
  * dispatch target, up to each target's lanes, judged by `domain/dispatch-policy.ts` over what it
  * reads here: GitHub and the remotes through `gh` and `git`, and every target's runs through the
@@ -110,12 +109,6 @@ export interface DispatchCaller {
   readonly environment: Readonly<Record<string, string>>;
 }
 
-/** How one run of the dispatcher ended. */
-export type DispatchTick =
-  | { readonly kind: "dispatched"; readonly summary: TargetsDispatchSummary }
-  | { readonly kind: "adoption"; readonly report: AdoptionReport }
-  | { readonly kind: "failed"; readonly reason: string };
-
 /** How one foreman tick ended, as `last-tick.json` records it, and why it was not recorded. */
 export interface ForemanTickRun {
   readonly tick: LastTick;
@@ -137,8 +130,6 @@ export interface DispatchTargets {
 }
 
 export interface HostDispatcher {
-  /** One tick as `factory`, or with `adoptionOnly` the foreman's repositories' adoption alone. */
-  runDispatch(adoptionOnly: boolean): Promise<DispatchTick>;
   /** One foreman tick as `factory`, recorded in `last-tick.json`. */
   runForemanTick(): Promise<ForemanTickRun>;
   /** The checkout of the repository the host's manifest places by `alias`, prepared as `factory`. */
@@ -308,18 +299,6 @@ function adoptionRefusal(system: ApplySystem, run: Run, repository: DispatchRepo
   return refusal(() =>
     run([join(system.root, ADOPTION_CHECK), repository.remote, repository.branch]),
   );
-}
-
-async function adoptionReport(
-  system: ApplySystem,
-  run: Run,
-  repositories: readonly DispatchRepository[],
-): Promise<AdoptionReport> {
-  const failed: string[] = [];
-  for (const repository of repositories)
-    if ((await adoptionRefusal(system, run, repository)) !== undefined)
-      failed.push(repository.alias);
-  return { adoption: failed.length === 0 ? "passed" : "failed", failed_repositories: failed };
 }
 
 /** The repositories the worker's manifest places on `host`, or a failure. */
@@ -750,16 +729,6 @@ async function repositoryTick(tick: Tick, repository: DispatchRepository) {
   for (const issue of ascending(work.issues)) await issueTick(tick, reads, issue);
 }
 
-/** Whether the persisted projection is this host's, requested and active; a failure otherwise. */
-async function activeDispatch(system: ApplySystem, host: string): Promise<void> {
-  const parsed = parseDispatchProjection(
-    await readFile(join(system.root, DISPATCH_PROJECTION_PATH), "utf8"),
-  );
-  if (!parsed.ok) throw new Error("invalid dispatch projection");
-  const { hostname, requested, active } = parsed.projection;
-  if (hostname !== host || !requested || !active) throw new Error(NOT_ACTIVE);
-}
-
 /**
  * The foreman's configuration on `host`: missing or invalid a failure, never a default, and one
  * placing the foreman on another host refused.
@@ -825,7 +794,7 @@ interface TickInput {
 }
 
 /**
- * The tick both entry points share, holding the dispatch locks it is given to its end: every
+ * The tick, once its gates passed, holding the dispatch locks it is given to its end: every
  * target read once, then each repository's work, and the summary across targets.
  */
 async function tickAcross(
@@ -853,24 +822,6 @@ async function tickAcross(
   } finally {
     for (const lock of held) lock.release();
   }
-}
-
-/**
- * `host dispatch run`'s tick: the foreman's configuration, with its launch settings, and the
- * active projection, from any directory; a held lock fails it.
- */
-async function dispatchTick(
-  system: ApplySystem,
-  caller: DispatchCaller,
-  ports: DispatchTargets,
-): Promise<TargetsDispatchSummary> {
-  const host = hostOf(system);
-  const configuration = await foremanConfiguration(system, host);
-  await activeDispatch(system, host);
-  const launch = launchSettings(configuration);
-  const held = await dispatchLocks(system);
-  if (held === undefined) throw new Error(LOCK_HELD);
-  return tickAcross(system, caller, ports, { host, configuration, launch }, held);
 }
 
 /**
@@ -959,12 +910,6 @@ async function recordTick(system: ApplySystem, tick: LastTick): Promise<string |
   }
 }
 
-async function adoptionOnly(system: ApplySystem, caller: DispatchCaller) {
-  const configuration = await foremanConfiguration(system, hostOf(system));
-  const repositories = configuration.repositories.map(asDispatched);
-  return adoptionReport(system, asCaller(system, caller), repositories);
-}
-
 /**
  * The checkout of the repository the host's own manifest places by `alias`, prepared in the
  * caller's environment; an alias it does not place is refused, running nothing. It needs no
@@ -997,20 +942,10 @@ export function workerDispatcher(
   ports: DispatchTargets = { targetOf: hostTargets(system.run), clock: systemClock },
 ): HostDispatcher {
   return {
-    async runDispatch(adoption) {
-      // As `host agents`: the CLI refuses root for its words, this for the files a tick creates
-      // in factory's state and checkouts, which as root would become root's.
-      if (system.isRoot()) return { kind: "failed", reason: "run as root" };
-      try {
-        if (adoption) return { kind: "adoption", report: await adoptionOnly(system, caller) };
-        return { kind: "dispatched", summary: await dispatchTick(system, caller, ports) };
-      } catch (error) {
-        return failed(error);
-      }
-    },
     async runForemanTick() {
       const started = system.now().toISOString();
-      // As a tick run as root would make factory's files root's, so would its record.
+      // As `host agents`: the CLI refuses root for its words, this for the files a tick creates
+      // in factory's state and checkouts, which as root would become root's, its record too.
       if (system.isRoot())
         return {
           tick: { started, finished: started, outcome: "failed", reason: "run as root" },

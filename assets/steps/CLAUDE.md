@@ -36,9 +36,9 @@ changed for another reason.
   config merge, the auth wrapper, the service unit and the Paseo pin), run by its adapter
   (`src/host/paseo-backend.ts`) for the control-plane stage, not an install step; its own
   CLAUDE.md has the rules.
-- `dispatch/` holds the dispatch skill and the Paseo trigger's schedule reconciler, run by its
-  adapter (`src/host/paseo-trigger.ts`) for the dispatch stage, not an install step; its own
-  CLAUDE.md has the rules.
-- Only `control-plane/` and `dispatch/dispatch-schedule.sh`, with its test, name Paseo's
-  behavior (`docs/specs/execution-backend.md` §The allow-list); everything else here stays
-  backend-neutral.
+- No dispatch asset ships: the dispatcher is the release's `fffactory host foreman tick`
+  (`src/host/dispatcher.ts`), its trigger the foreman's tick timer the `foreman` step writes
+  (`docs/specs/dispatch.md` §The foreman's tick); no skill and no Paseo schedule reconciler
+  (`tests/infrastructure/asset-bundle.test.ts`).
+- Only `control-plane/` names Paseo's behavior (`docs/specs/execution-backend.md` §The
+  allow-list); everything else here stays backend-neutral.

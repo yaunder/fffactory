@@ -665,15 +665,16 @@ Then `fffactory validate`, `fffactory plan`, and, once the plan is approved,
 places no repositories, while the hosts placing them take the work
 ([instance configuration §A host that runs only the foreman](docs/specs/instance-configuration.md#a-host-that-runs-only-the-foreman)).
 Declare it as any other host, with no `repositories`, and bring it up through
-steps 6 to 9 as a worker: it runs Paseo, whose schedule runs the dispatcher,
-and the foreman reaches it as a target. Completeness still asks its
+steps 6 to 9 as a worker: it runs Paseo and the foreman's tick timer, which
+runs the dispatcher, and the foreman reaches it as a target. Completeness still asks its
 `instance_type`, `root_volume_gib`, `lanes` and `paseo_password_secret`;
 placing nothing, it never takes work, so `{ "epic": 0, "issue": 0 }` lanes say
 so. The dispatcher reads GitHub there with the factory-wide GitHub credential:
 `credentials.github_token_secret`, delivered when set and its
 `interactive_logins` does not list `github`, or else a human's `gh` login. The
-dispatch schedule's agent runs there with `foreman.dispatch`'s provider, so
-enroll its accounts as step 8 does. The second grant of [step 5](#5-prepare-the-tailnet)
+tick runs no agent there: the runs it launches use `foreman.dispatch`'s
+provider on the workers that take them, so enroll that provider's accounts on
+those workers as step 8 does. The second grant of [step 5](#5-prepare-the-tailnet)
 already lets it reach every worker on `tcp:6767`. Its `repository_sync` gate
 passes, placing nothing; `ffflow_adoption` checks every repository placed on
 any worker, on the foreman's node
@@ -729,7 +730,7 @@ host.
 
 Apply the `ready` label to an open FFFlow epic issue (labelled `ffflow-epic`
 by `plan-capture`) in a placed repository. On its
-next scheduled run the dispatcher starts one Paseo agent in its own worktree
+next tick the dispatcher starts one Paseo agent in its own worktree
 running `/fff:work-epic <id>`, which ends by opening a pull request. Watch it
 from any enrolled Paseo client. Nothing in the factory merges: review and
 merge the pull request yourself.
@@ -808,7 +809,7 @@ summary lists the worker under `unknown` with why, and the work of
 repositories it does not place proceeds
 ([dispatch §Choosing a target](docs/specs/dispatch.md#choosing-a-target)).
 
-Resolve the cause; the next scheduled run considers the work again. Never
+Resolve the cause; the next tick considers the work again. Never
 start an agent by hand to work around a skip.
 
 ## 13. Connect an MCP client to the foreman
@@ -883,7 +884,7 @@ apply`. Finished agents never defer it. A worker on a release from before
 fffactory's agent states is deferred for good: apply names how to replace it
 (check its work by hand, `fffactory worker terminate KEY --keep --force`, then
 `fffactory apply`). Live
-changes such as the dispatch schedule or repositories never restart Paseo
+changes such as the dispatch timer or repositories never restart Paseo
 ([control plane §Pre-activation deferral](docs/specs/control-plane.md#pre-activation-deferral)).
 
 ### Renew or remove an API credential

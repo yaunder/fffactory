@@ -50,8 +50,9 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   every request (`preparations`) and terminal (`terminals`, each `answered` and `killed`), and
   misbehaviors: projects, workspace, terminal or capture refused, a creation, capture or kill
   never answered. Preparation tests run on a fake clock the test expires and a poll that returns
-  at once. Its proof that a launch is `paseo run`'s replays the local adapter's own `paseo run`
-  arguments as 0.20.3's `run` command makes its requests, through the pinned client's
+  at once. Its proof that a launch is `paseo run`'s replays fixed `paseo run` arguments for the
+  same launch (`PASEO_RUN`, the Python dispatcher's launch) as 0.20.3's `run` command makes its
+  requests, through the pinned client's
   `DaemonClient` (`@getpaseo/client/internal/daemon-client`), against the same fake, and compares
   what the daemon received. It also compiles `support/paseo-remote-main.ts` with `Bun.build`, as
   `scripts/build.ts` compiles, and reads the fake daemon from that executable, the password on its
@@ -103,9 +104,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   argument, environment value and log line for the material it used.
 - `control-plane.test.ts` runs the control-plane endpoint and `host agents` over a fake
   `ExecutionBackend` (`support/fake-execution-backend.ts`, which records every call and every
-  budget and environment its selection was given, keeps to the run contract: asked for a
-  work's runs, only those `launchedFor` it, and for a lane's, only those `inLane`, and answers
-  Paseo's layout, `PASEO_LAYOUT`, unless given another) and, for install, Secrets Manager
+  budget its selection was given, and answers Paseo's layout, `PASEO_LAYOUT`, unless given
+  another) and, for install, Secrets Manager
   answering the Paseo password: privilege, the projection, the password read and handed on, the budgets, and
   the backend's answers passed on, its runs read as agents. It runs no backend command.
 - `dispatch.test.ts` runs the dispatch endpoint over a fake `DispatchTrigger`
@@ -114,8 +114,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   scripted runner answering Paseo's registration commands (after the auth wrapper), with a
   repository manifest and checkouts laid out under the temporary root (`placeRepositories`). It
   runs no trigger command.
-- `dispatcher.test.ts` runs the dispatcher (`host dispatch run`) in process, as the Python
-  dispatcher's tests ran it, one case for each of theirs and those the targets add: the
+- `dispatcher.test.ts` runs the dispatcher (`host foreman tick`, `runForemanTick`) in process, as
+  the Python dispatcher's tests ran it, one case for each of theirs and those the targets add: the
   foreman's host laid out in the temporary root, factory `test`'s host `host` (`test-host`), with
   the foreman's configuration (`writeForeman`: its repositories, `product` unless given, and its
   targets, `host` placing `product` with one slot each unless given, another `other`), a real bare
@@ -152,17 +152,13 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   wrapper. `dispatch.test.ts` also runs the endpoint over the production selection
   (`cutoverWorker`: Paseo's schedules and projects and systemd's timer, every command recorded),
   so a reconcile, teardown's stop and an inspection's drift go end to end through the trigger.
-- `paseo-trigger.test.ts` runs the Paseo trigger over a scripted runner: the reconciler's exact
-  command, timeout and environment (`PASEO_HOME` and `FACTORY_PASEO_BIN` set there, and nowhere
-  else: the adoption probe's command in `dispatch.test.ts` carries neither), and its answer, as
-  `dispatch-schedule.sh` prints it, read into the trigger's inspection.
 - `paseo-backend.test.ts` runs the Paseo adapter over a scripted runner: Paseo's own arguments
   after the auth wrapper, however it was run (from root by `runuser`, or as `factory`), answered
-  as Paseo 0.20.3 prints them (`project ls` and `project create`, the agent lists, a work's
-  labelled list and each agent's inspection, `run`'s `agentId`, and the legacy schedule's
-  `schedule ls` and `schedule delete`), and setup and `systemctl`.
-  It asserts each command, environment (the caller's as given, the launch's without
-  `PASEO_AGENT_ID` and `PASEO_WORKSPACE_ID`), directory, budget and setup input; checks the hash
+  as Paseo 0.20.3 prints them (`project ls` and `project create`, the agent lists, the
+  dispatched one labelled, and each agent's inspection, and the legacy schedule's `schedule ls`
+  and `schedule delete`), and setup and `systemctl`.
+  It asserts each command, environment (`factory`'s clean one, or root's), budget and setup
+  input; checks the hash
   setup is sent with `bcryptjs`'s `compareSync`; and searches every argument, environment value,
   setup input and result for the password.
 - `verify.test.ts` answers every command with a scripted runner; `inspect.test.ts` covers the

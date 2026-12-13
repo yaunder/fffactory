@@ -634,9 +634,6 @@ export function fakeWorker(
       changed: false,
     }),
     inspectDispatch: async () => ({ protocol_version: 2, state: "none" }),
-    runDispatch: async () => {
-      throw new Error("host dispatch run was not expected");
-    },
     runForemanTick: async () => {
       throw new Error("host foreman tick was not expected");
     },

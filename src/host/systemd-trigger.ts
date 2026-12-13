@@ -2,9 +2,9 @@
  * The systemd dispatch trigger (`docs/specs/dispatch-trigger.md` §The foreman's tick timer): the
  * foreman's tick timer, `fffactory-foreman-tick.timer`, which the `foreman` install step writes and
  * never enables, enabled and started for an active projection and disabled and stopped for any
- * other. Every reconcile first removes what the Paseo trigger left, the legacy schedule (through
- * the `LegacySchedule` it is given, naming no Paseo command here) and the installed skill, so the
- * timer starts only once no schedule can start a tick beside it. Runs as root, through the
+ * other. Every reconcile first removes what a release before the cutover left, the legacy
+ * schedule (through the `LegacySchedule` it is given, naming no Paseo command here) and the
+ * installed skill, so the timer starts only once no schedule can start a tick beside it. Runs as root, through the
  * activator's `dispatch reconcile` and `inspect`. Its answers are fffactory's words, never
  * systemctl's output.
  */
@@ -186,7 +186,8 @@ export function systemdTrigger(
 
   return {
     async reconcile(projection: DispatchProjection) {
-      // The cutover: nothing of the Paseo trigger remains before the timer may start.
+      // The cutover: nothing an earlier release's Paseo trigger left remains before the timer
+      // may start.
       const schedule = await legacy.remove();
       const left = leftover(schedule, await removeSkill(system.root));
       // Stopping always goes ahead, whatever was left; a tick in flight finishes.

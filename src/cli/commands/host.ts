@@ -4,7 +4,7 @@ import { hostApplyJson } from "../../domain/installation";
 import { verificationJson } from "../../domain/readiness";
 import { repositoryInspectionJson } from "../../domain/repository-placement";
 import { activityJson, controlPlaneActionJson } from "../../domain/control-plane";
-import { adoptionReportJson, dispatchSummaryJson } from "../../domain/dispatch-policy";
+import { dispatchSummaryJson } from "../../domain/dispatch-policy";
 import { PREPARATION_HOLD_MS, preparationJson } from "../../domain/dispatch-preparation";
 import { isRepositoryKey } from "../../domain/instance";
 import {
@@ -25,7 +25,6 @@ const USAGE = [
   "       fffactory host repositories (--json | --apply)",
   "       fffactory host control-plane (activity | install | reload | restart)",
   "       fffactory host dispatch (adoption | reconcile | inspect)",
-  "       fffactory host dispatch run [--adoption-only]",
   "       fffactory host dispatch prepare ALIAS --json [--hold]",
   "       fffactory host work inspect",
   "       fffactory host agents --json",
@@ -35,9 +34,8 @@ const USAGE = [
   "       fffactory host foreman inspect --json",
   "",
   "The worker side of the host protocol. The operator's fffactory runs these on a",
-  "worker over SSH as fffactory-admin, the dispatch skill runs dispatch run as",
-  "factory, and the foreman's timer runs foreman tick as factory; there is no need",
-  "to run them yourself.",
+  "worker over SSH as fffactory-admin, and the foreman's timer runs foreman tick",
+  "as factory; there is no need to run them yourself.",
   "",
   "  inspect --json  Print the worker's active release, configuration digest, last",
   "                  install, service states and readiness evidence as one",
@@ -53,12 +51,6 @@ const USAGE = [
   "  work inspect    As root, run by the activator: report, as the factory account,",
   "                  the uncommitted, unpushed and stashed work in every checkout",
   "                  and worktree. Reads only; changes nothing.",
-  "  dispatch run    As factory, run by the dispatch skill before the cutover: launch",
-  "                  each ready FFFlow epic and standalone issue with foreman.json's",
-  "                  launch settings on a worker placing its repository with a free",
-  "                  slot, and print the tick's JSON summary; with --adoption-only,",
-  "                  only check the FFFlow adoption of the foreman's configuration's",
-  "                  repositories.",
   "  dispatch prepare ALIAS --json [--hold]",
   "                  As factory, run by the foreman: bring the checkout this",
   "                  worker's repository manifest places by ALIAS to its declared",
@@ -77,9 +69,12 @@ const USAGE = [
   "                  address, port 6768, to a user's device on the tailnet. Reads",
   "                  /etc/fffactory/foreman.json; runs until it is stopped.",
   "  foreman tick    As factory, run by the foreman's tick timer on the foreman's",
-  "                  host: run one dispatch tick, as dispatch run does, and record",
-  "                  it in /var/lib/fffactory-foreman-tick/last-tick.json. Prints the",
-  "                  summary, or why it was skipped (exit 0) or failed (exit 1).",
+  "                  host: launch each ready FFFlow epic and standalone issue with",
+  "                  foreman.json's launch settings on a worker placing its",
+  "                  repository with a free slot, and record the tick in",
+  "                  /var/lib/fffactory-foreman-tick/last-tick.json. Prints the",
+  "                  tick's JSON summary, or why it was skipped (exit 0) or failed",
+  "                  (exit 1).",
   "  foreman inspect --json",
   "                  Unprivileged, run by fffactory apply over SSH on the foreman's",
   "                  host: print the foreman's service state and whether it reads",
@@ -191,37 +186,6 @@ async function dispatchStateAction(
 }
 
 /**
- * One dispatch tick as `factory`, which the dispatch skill runs: the summary on standard output,
- * exit 0; with `--adoption-only` the adoption report, exit 2 when any repository failed it; a
- * failed tick's reason on one line on standard error, nothing on standard output, exit 1.
- */
-async function dispatchRun(args: readonly string[], context: CliContext): Promise<number> {
-  const { values } = parseArgs({
-    args: [...args],
-    options: { "adoption-only": { type: "boolean", default: false } },
-    strict: true,
-    allowPositionals: false,
-  });
-  if (context.worker.isRoot()) {
-    context.err(
-      "fffactory host dispatch run: run it as factory, never root; the dispatch skill runs it",
-    );
-    return 1;
-  }
-  const tick = await context.worker.runDispatch(values["adoption-only"]);
-  if (tick.kind === "failed") {
-    context.err(`factory dispatch: ${tick.reason}`);
-    return 1;
-  }
-  if (tick.kind === "dispatched") {
-    context.out(dispatchSummaryJson(tick.summary));
-    return 0;
-  }
-  context.out(adoptionReportJson(tick.report));
-  return tick.report.adoption === "passed" ? 0 : 2;
-}
-
-/**
  * One placed checkout prepared on request as `factory`, which the foreman runs: its document,
  * prepared or refused, on one line of standard output, exit 0; a failure's reason on one line on
  * standard error, nothing on standard output, exit 1. An argument that is no repository alias is
@@ -267,7 +231,6 @@ async function dispatchPrepare(args: readonly string[], context: CliContext): Pr
 
 async function dispatch(args: readonly string[], context: CliContext): Promise<number> {
   const [action, ...rest] = args;
-  if (action === "run") return dispatchRun(rest, context);
   if (action === "prepare") return dispatchPrepare(rest, context);
   parseArgs({ args: rest, options: {}, strict: true, allowPositionals: false });
   if (!context.worker.isRoot()) throw new Error("host dispatch runs only through the activator");
@@ -287,8 +250,7 @@ async function work(args: readonly string[], context: CliContext): Promise<numbe
 /**
  * The worker's agents as `factory`: never through the activator, so it never waits on its lock.
  * The Python dispatcher of releases before #142 runs it for its capacity check, until the
- * upgraded release's dispatch reconcile replaces it; `host dispatch run` asks the backend
- * in-process. Unreadable agents exit 1, so that dispatcher fails safe rather than reading no
+ * upgraded release's dispatch reconcile replaces it. Unreadable agents exit 1, so that dispatcher fails safe rather than reading no
  * agents, with their reason on one line on standard error for the tick's error; standard
  * output keeps the document.
  */

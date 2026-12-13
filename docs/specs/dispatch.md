@@ -161,8 +161,8 @@ gates alone, the not-requested one when not requested),
 active projection and every other host the not-requested one; a lane-only
 change planning no Paseo change, the dispatch projection unchanged),
 `tests/host/protocol-contract.test.ts` (`dispatch-active.json`, both sides),
-`tests/host/dispatcher.test.ts` (a version-1 projection failing the tick with
-nothing launched) and `tests/cli/presentation/plan.test.ts` (the Dispatch
+`tests/host/dispatcher.test.ts` (a version-1 projection failing the foreman's
+tick with nothing launched) and `tests/cli/presentation/plan.test.ts` (the Dispatch
 row's lanes).
 
 Each worker's dispatch outcome is one of:
@@ -252,18 +252,21 @@ and names `fffactory apply`. Stopping is not a pause: no command but teardown
 uses it, and `worker stop` and `worker terminate` still leave the trigger as
 it is.
 
-## The dispatcher and skill
+## The foreman's tick
 
-The dispatcher is the release's own `fffactory`: `fffactory host dispatch run`
-([host protocol §dispatch run](host-protocol.md#dispatch-run)). The dispatch
-skill still ships in the release assets (`assets/steps/dispatch/skill/`), beside
-the Paseo trigger's schedule reconciler, until both are removed
-([#221](https://github.com/yaunder/fffactory/issues/221)), but since the cutover
-nothing installs it: every `dispatch reconcile` removes the skill an earlier
-release installed in the `factory` account's `.agents/skills/dispatch`, with
-Claude Code's `.claude/skills/dispatch` link to it, and the Paseo schedule that
-started it ([Activation](#activation)), so nothing runs `host dispatch run`; the
-foreman's tick timer runs `host foreman tick` instead. An active reconcile
+The dispatcher is the release's own `fffactory`, one path:
+`fffactory host foreman tick`
+([host protocol §foreman tick](host-protocol.md#foreman-tick)), which
+`fffactory-foreman-tick.service` runs as `factory` on the foreman's host each
+time `fffactory-foreman-tick.timer` fires, once `dispatch reconcile` enables it
+([Activation](#activation), [foreman §The tick](foreman.md#the-tick)). No skill
+or Paseo schedule runs it: the release ships no dispatch skill, and `host
+dispatch run`, which the skill ran from a Paseo schedule before the cutover, is
+no command ([#221](https://github.com/yaunder/fffactory/issues/221)). Every
+`dispatch reconcile` removes the skill an earlier release installed in the
+`factory` account's `.agents/skills/dispatch`, with Claude Code's
+`.claude/skills/dispatch` link to it, and the Paseo schedule that started it
+([Activation](#activation)). An active reconcile
 also removes `/usr/local/bin/factory-dispatch`, the Python dispatcher a release
 before [#142](https://github.com/yaunder/fffactory/issues/142) installed and
 its skill ran (`TODO(re-evaluate when no worker runs a release from before
@@ -315,17 +318,12 @@ skips it, so it never overlaps the old tick
 (`TODO(re-evaluate when no worker runs a release from before #142)`). The
 activator does not change.
 
-Moving the dispatch skill into the release is why it is no longer a canonical
-repository skill: `scripts/repository-skills.sh` no longer lists
-`dispatch` in `expected_skills` and instead asserts the shipped skill (naming
-`fffactory host dispatch run`), the reconciler at its `assets/steps/dispatch/`
-path and that no Python dispatch program is there, and AGENTS.md's routing
-table records the move.
-
-The schedule reconciler moved to
-[dispatch trigger §The Paseo schedule reconciler](dispatch-trigger.md#the-paseo-schedule-reconciler).
-The launch and the duplicate check's listing are in
-[execution backend §Start](execution-backend.md#start) and [§Inspect](execution-backend.md#inspect).
+The release's assets carry no skill, no schedule reconciler and nothing under
+`steps/dispatch/` (`tests/infrastructure/asset-bundle.test.ts`), and `host
+dispatch run` is refused as no command, its usage gone
+(`tests/cli/host.test.ts`). The launch and the reads of every target's runs are
+in [execution backend §Launching](execution-backend.md#launching) and
+[§Reading](execution-backend.md#reading).
 
 ### The dispatcher
 
@@ -338,46 +336,42 @@ dispatch target ([#210](https://github.com/yaunder/fffactory/issues/210)). It
 runs on the foreman's host, the only host whose dispatch projection is active
 ([foreman §Placement](foreman.md#placement)), and launches on any target, its
 own host among them. Its pure rules are `src/domain/dispatch-policy.ts`, its
-reads and launches `src/host/dispatcher.ts`. Two entry points run the one
-tick: `host foreman tick`
-([host protocol §foreman tick](host-protocol.md#foreman-tick)), which the
-foreman's tick timer runs once `dispatch reconcile` enables it ([foreman §The
-tick](foreman.md#the-tick): its gates and a held lock skipping it, each tick
-recorded), and `host dispatch run`
-([host protocol §dispatch run](host-protocol.md#dispatch-run)), which the
-dispatch skill ran from the Paseo schedule and which nothing starts since the
-cutover, until it is removed
-([#221](https://github.com/yaunder/fffactory/issues/221)). Below is `host
-dispatch run`'s. In order, it:
+reads and launches `src/host/dispatcher.ts` (`runForemanTick`). A gate
+legitimately unmet or a held lock skips the tick, a defect fails it, and every
+tick is recorded ([foreman §The tick](foreman.md#the-tick)). In order, it:
 
 1. Refuses root. Reads the foreman's configuration,
    `/etc/fffactory/foreman.json`
    ([foreman §Its configuration](foreman.md#its-configuration)), for its
    factory's ID, which the [pickup comment](#the-pickup-comment) names, its
    repositories, in factory.json's `repositories[]` order, and its targets,
-   each with its lanes and the repositories it places; one missing, unreadable
-   or invalid fails the tick in the configuration's own words
-   (`/etc/fffactory/foreman.json is missing`, `… is invalid: PROBLEM`), and so
-   does one placing the foreman on another host, its own target's hostname not
-   this host's (its hostname up to the first dot): `the foreman's
-   configuration is for another host`. It reads no repository manifest and no
-   host configuration. Its launch settings are the configuration's `provider`,
-   `model` and `mode`, one lacking failing the tick (`the foreman's dispatch
-   settings lack model and mode`), never a default.
+   each with its lanes and the repositories it places; none skips the tick
+   (`/etc/fffactory/foreman.json is missing`), and so does one placing the
+   foreman on another host, its own target's hostname not this host's (its
+   hostname up to the first dot): `the foreman's configuration is for another
+   host`. One unreadable or invalid fails the tick in the configuration's own
+   words (`… could not be read (CODE)`, `… is invalid: PROBLEM`). It reads no
+   repository manifest and no host configuration.
 2. Reads the persisted dispatch projection, which must be for its host,
-   requested and active (`dispatch is not active for this host`); one that is
-   not the protocol's, a version-1 projection an earlier release persisted
-   among them, fails the tick (`invalid dispatch projection`). It runs from any
-   directory: the projection carries no schedule or lanes since host protocol
-   version 2 ([#220](https://github.com/yaunder/fffactory/issues/220)), and
-   each target's slots are the configuration's ([Capacity](#capacity)).
+   requested and active: none, or one that is not, skips the tick (`dispatch
+   is not active for this host`); one that cannot be read or is not the
+   protocol's, a version-1 projection an earlier release persisted among them,
+   fails it (`/var/lib/fffactory/dispatch.json could not be read (CODE)`,
+   `invalid dispatch projection`). It runs from any directory: the projection
+   carries no schedule or lanes since host protocol version 2
+   ([#220](https://github.com/yaunder/fffactory/issues/220)), and each
+   target's slots are the configuration's ([Capacity](#capacity)). Its launch
+   settings are the configuration's `provider`, `model` and `mode`, one lacking
+   failing the tick (`the foreman's dispatch settings lack model and mode`),
+   never a default.
 3. Takes the dispatch lock ([dispatch trigger §The trigger's contract](dispatch-trigger.md#the-triggers-contract)),
    `/home/factory/.local/state/fffactory/dispatch.lock`, in the `factory`
    account's own state directory whatever the backend, created if missing,
    and, while `/home/factory/.paseo` is there, the Python dispatcher's
-   `/home/factory/.paseo/factory-dispatch.lock` too (the upgrade above); either
-   lock another tick holds fails the tick (`another dispatch tick holds its
-   lock`), holding neither. It holds both to the tick's end.
+   `/home/factory/.paseo/factory-dispatch.lock` too (the upgrade above), each
+   without waiting; either lock another tick holds skips the tick (`another
+   dispatch tick holds its lock`), holding neither. It holds both to the
+   tick's end.
 4. Reads every target's runs once, through the dispatch-target port
    ([execution backend §A remote target](execution-backend.md#a-remote-target)),
    its own host's too: concurrently, each within 92 seconds on the tick's
@@ -462,13 +456,15 @@ dispatch run`'s. In order, it:
    its launch identity kind `issue` (an epic's run is never an issue's,
    whatever its number), on the branch `dispatch/issue-N-STAMP`, with the
    `/fff:work-issue N` invocation (`workIssueInvocation`,
-   [above](#the-dispatcher-and-skill)), then gets its pickup comment; a run
+   [above](#the-foremans-tick)), then gets its pickup comment; a run
    not started is `the issue's run could not be started on KEY: REASON`.
-8. Prints its summary.
+8. Prints its summary, and records the tick in `last-tick.json`
+   ([foreman §The last tick](foreman.md#the-last-tick)), as it records a
+   skipped or failed one.
 
 Its GitHub and Git commands are the Python dispatcher's, with the same
 arguments, in the environment and working directory it was started with (the
-scheduled agent's), each within 15 minutes, where the Python waited without
+tick's service's: `factory`'s home and its PATH), each within 15 minutes, where the Python waited without
 limit. Their output is decoded as UTF-8, leniently (a byte that is not becomes
 U+FFFD), and stripped of the whitespace around it; output that should be JSON
 and is not, corrupt bytes included, fails the tick (`invalid JSON from gh:
@@ -481,7 +477,7 @@ preparation `unknown`, `preparing the checkout failed`, and a launch
 `failed`, `starting the run failed`. The configuration and the projection are
 read as UTF-8 the same way.
 
-What it prints is the agent's timeline's, not a protocol document, JSON
+What it prints is the journal's, not a protocol document, JSON
 indented by two spaces, the summary across targets
 ([Choosing a target](#choosing-a-target), `targetsDispatchSummary`): `host`,
 `cap`, `running`, `unknown`, `considered` (`repository`, then `epic` for an
@@ -494,15 +490,14 @@ every target read, by its key in `hosts[]` order, each naming every lane: its
 slots, those taken when the tick read it, and those taken once its launches
 took theirs, for example `"cap": {"builder-1": {"epic": 2, "issue": 1}}`;
 `unknown` lists every target it could not read, `key` and `reason`. A reason
-may carry a command's error, as the Python's did. Anything else fails the
-tick, exit 1: nothing on standard output, `factory dispatch: REASON` on one
-line on standard error, and what it launched before stays launched.
+may carry a command's error, as the Python's did. A skipped tick prints why on
+standard output, exit 0. Anything else fails the tick, exit 1: nothing on
+standard output, its reason on one line on standard error
+([host protocol §foreman tick](host-protocol.md#foreman-tick)), and what it
+launched before stays launched.
 
-`--adoption-only` reads only the foreman's configuration and runs only the
-adoption checks, over its repositories: it prints `{"adoption": "passed" |
-"failed", "failed_repositories": [...]}`, exit 0 when all passed and 2
-otherwise. The activator's `dispatch adoption` runs the same checks over the
-same configuration's repositories, in process as root, each dropped to
+The activator's `dispatch adoption` runs the tick's adoption checks over the
+foreman's configuration's repositories, in process as root, each dropped to
 `factory` in its clean environment, all within 15 minutes: `passed` only when
 every one passed, otherwise `failed` naming each that did not, a check that
 could not start or ran out of time among them; the configuration missing,
@@ -525,8 +520,9 @@ launched alone; an open dependency, an open pull request, an existing run,
 dispatch's own marker and a full issue lane each holding it, and a full epic
 lane not; issues by number after the epics; a dirty checkout skipping them
 with why), the caller's environment reaching `gh`, a run for another epic or
-another repository's run for the same epic being no duplicate, the lock and
-the Python dispatcher's, the preparation `host dispatch prepare` runs on
+another repository's run for the same epic being no duplicate, the lock
+created where none is and the Python dispatcher's taken only while Paseo's home
+is there, the preparation `host dispatch prepare` runs on
 request (each refusal, the same as the tick's target answers for the same
 checkout), and across targets: a ready epic placed only on another worker
 launched there by a foreman on its own worker, and by a foreman on a host
@@ -538,16 +534,16 @@ free slots, ties in `hosts[]` order; a refused or unknown preparation handing
 the work to the next candidate, and every candidate failing named; a run not
 started skipping its work with no other target tried, its slot still taken,
 so the next item never fills that lane past its slots; a rejecting port's
-error never reaching a reason; the marker naming the target; and the failures
-of a tick (the foreman's configuration missing, invalid or another host's, the
-projection pending, of protocol version 1 or another worker's) and output that
-is not UTF-8; launching with the configuration's settings.
+error never reaching a reason; the marker naming the target; output that is
+not UTF-8, failing the tick; and, as `host foreman tick` (`runForemanTick`),
+each gate skipping or failing it, either lock held skipping it, launching with
+the configuration's settings, and every tick recorded.
 `tests/domain/dispatch-policy.test.ts` covers the rules (a standalone issue's
 eligibility, its readiness's dependencies, its branch and invocation, the
 summary's `issue: N`, the preparation and launch skip words),
 `tests/host/dispatch.test.ts` the root adoption, `tests/cli/host.test.ts` the
 command's output and exit codes, the summary across targets and root refused
-among them.
+among them, and `host dispatch run` refused as no command.
 
 ### The pickup comment
 
@@ -635,7 +631,7 @@ the slot, and a `finished`, `failed` or `stopped` one never does, however long
 it stays listed. It launches in a target's lane while those runs, with each
 launch of the tick counted as it starts (`takeSlot`), are fewer than the
 lane's slots (`capacityReached`). An agent dispatch did not launch, such as
-the scheduled agent running the dispatcher, never counts, and neither does a
+one a person started on the target, never counts, and neither does a
 run dispatch launched before lanes, which carries none: it counts in no lane.
 A full lane skips only its own kind of work: an epic with `host cap reached`,
 whatever the `issue` lane holds, and a standalone issue with `issue lane
@@ -766,7 +762,7 @@ work on it from the backend's own client without adding it by hand.
 
 ### When it runs
 
-On every `dispatch reconcile`, once the schedule is reconciled, the worker's
+On every `dispatch reconcile`, once the trigger is reconciled, the worker's
 endpoint (`reconcileDispatch`, `src/host/dispatch.ts`) reads the host's
 repository manifest at `REPOSITORY_MANIFEST_PATH` and keeps every checkout it
 places that is present on disk as a directory, whatever its sync result: an
@@ -782,13 +778,13 @@ the inspection's `repository_registration`
 in the result the endpoint persists and in the one it returns.
 
 - It runs whatever the projection: requested and active, pending, or not
-  requested, and also when the schedule did not reconcile (`failed`). Only a
+  requested, and also when the trigger did not reconcile (`failed`). Only a
   projection refused before anything changes (invalid, or for another worker)
   registers nothing. Teardown's dispatch stop sends the same not-requested
   projection ([Stopping dispatch](#stopping-dispatch)), so it registers too,
   harmlessly, before the machine is destroyed.
-- Its outcome never changes the dispatch state, the blockers, the schedule or
-  the inspection's `changed`, which stay the schedule's. A registration failure
+- Its outcome never changes the dispatch state, the blockers, the trigger or
+  the inspection's `changed`, which stay the trigger's. A registration failure
   is reported in `repository_registration` alone.
 - It only adds. A project removed in Paseo is registered again on the next
   reconcile: placement means shown. To stop showing one, unplace it; its project
@@ -804,12 +800,12 @@ in the result the endpoint persists and in the one it returns.
   only where that delivery did not complete, which the stage reports `skipped`
   ([repositories](repositories.md)), leaving the apply partial (exit 2) with a
   rerun as its next action.
-- Anything unexpected the registration throws records none, and the schedule's
+- Anything unexpected the registration throws records none, and the trigger's
   result is persisted as it is. That gap is unreported: apply cannot tell it
   from a result written by an earlier release. Only a defect throws there,
   since the backend's commands return outcomes rather than throwing.
 - `dispatch inspect` returns the stored registration unchanged, also when it
-  reports the schedule drifted. A stored result without it, written by an
+  reports the trigger drifted. A stored result without it, written by an
   earlier release, still parses, with no registration.
 
 Apply reports it ([plan and apply §Apply](plan-apply.md#apply)). The plan's
@@ -833,10 +829,10 @@ auth wrapper as `factory`, and stored; one not cloned, not a directory, or
 reached through a symbolic link (the repository root's too) is left out; a
 registration failure leaves the state, the trigger's calls and `changed` as
 they are, on a first run and a rerun; one that throws records none and the
-schedule's result is still stored; the backend's calls share one budget;
+trigger's result is still stored; the backend's calls share one budget;
 without a manifest the backend is asked nothing; an invalid or unreadable one
 records no registration; inspection returns the stored one, also when the
-schedule drifted; an older stored result parses, with none.
+trigger drifted; an older stored result parses, with none.
 `tests/domain/dispatch-projection.test.ts` covers the field's place, its
 document and its reader, and `tests/host/protocol-contract.test.ts` the shared
 fixtures.
@@ -855,7 +851,7 @@ on the foreman's host, and the factory is not ready while the foreman is not
 ([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)). A
 worker is ready when its release is healthy, its repositories synchronized, its
 control plane fully applied (not deferred or failed) and its requested dispatch
-was observed active after schedule reconciliation; the factory is ready when every worker is. A pending dispatch, a
+was observed active after the trigger's reconciliation; the factory is ready when every worker is. A pending dispatch, a
 deferred maintenance or a skipped worker is not a failure, but the factory has
 not reached its requested end state until a later apply completes it, and
 `fffactory apply` exits 2. A failed dispatch reconciliation is a command failure
@@ -867,7 +863,7 @@ exits 2.
 
 Tested in `tests/application/apply-dispatch.test.ts` (every gate, skipped and
 stopped workers, and the registration each reconciled outcome carries, none
-from a document without it or a schedule that did not reconcile, the gap a failed
+from a document without it or a trigger that did not reconcile, the gap a failed
 checkout leaves, and a failed outcome's next actions) and `tests/application/verify-factory.test.ts` (each verdict,
 skips and stopped workers, and a registration gap leaving a worker not ready
 with its dispatch verdict unchanged).
@@ -918,15 +914,13 @@ configuration flag alone.
 | Dispatch policy: the placed repositories, which issues are standalone work (`standaloneIssue`), readiness, each lane's capacity by the busy rule against its configured slots (`capacityReached`), choosing a target among every target read (`tickTargets`, `targetChoice`, `takeSlot`) and the summary across targets (`targetsDispatchSummary`), the launch's names and invocation by kind (`workEpicInvocation`, `workIssueInvocation`, its TODO), the pickup comment and its marker's hold (`pickupComment`, `isPickupMarker`), and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
 | The dispatcher: the foreman's configuration (its factory, repositories and targets), epics and standalone issues (`epicTick`, `issueTick`), GitHub and Git reads as `factory`, dispatch's login and each epic's or issue's comments, the pickup comment posted after a launch, naming its target, its only GitHub write, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check on its own host (also in process from root for `dispatch adoption`), every target's runs read once through the dispatch-target port (`readTargets`, `DispatchTargets`, `hostTargets`), its candidates asked in turn to prepare and the run started on the prepared one, naming no backend's command; and a worker's preparation of a checkout on request (`prepareCheckout`, `host dispatch prepare`'s) | host | `src/host/dispatcher.ts` |
 | The preparation's document and its parser (`preparationJson`, `parsePreparation`) | domain (pure) | `src/domain/dispatch-preparation.ts` |
-| `host dispatch run [--adoption-only]` and `host dispatch prepare ALIAS --json [--hold]`, refused as root | host (driving) | `src/cli/commands/host.ts` |
-| The dispatch skill | release assets | `assets/steps/dispatch/skill/` |
+| `host foreman tick` and `host dispatch prepare ALIAS --json [--hold]`, refused as root | host (driving) | `src/cli/commands/host.ts` |
 
-The trigger's seam, its systemd and Paseo adapters, the legacy cleanup and the
-schedule reconciler's layers are in
+The trigger's seam, its systemd adapter and the legacy cleanup's layers are in
 [dispatch trigger §Layer mapping](dispatch-trigger.md#layer-mapping); the
 `ExecutionBackend` seam's, its adapter's and the registration result's in
 [execution backend §Layer mapping](execution-backend.md#layer-mapping). None of
-dispatch's own modules or its skill names Paseo's behavior (#93's
+dispatch's own modules names Paseo's behavior (#93's
 [quarantined](execution-backend.md#the-quarantine) names aside): they reach the
 backend and the trigger only through their seams
 ([execution backend §The boundary](execution-backend.md#the-boundary)).
@@ -940,9 +934,9 @@ The execution backend's repository registration: [#133](https://github.com/yaund
 registered on every dispatch reconcile: [#134](https://github.com/yaunder/fffactory/issues/134).
 Narrowed to policy and activation, the trigger and the backend split out:
 [#139](https://github.com/yaunder/fffactory/issues/139). The dispatcher in
-TypeScript, `host dispatch run`: [#142](https://github.com/yaunder/fffactory/issues/142)
-([#107](https://github.com/yaunder/fffactory/issues/107)). The skill and the
-workflow queue's words backend-neutral:
+TypeScript, then `host dispatch run`: [#142](https://github.com/yaunder/fffactory/issues/142)
+([#107](https://github.com/yaunder/fffactory/issues/107)). The workflow queue's
+words backend-neutral:
 [#145](https://github.com/yaunder/fffactory/issues/145). Dispatch lanes:
 [#164](https://github.com/yaunder/fffactory/issues/164); counted by the
 configured slots: [#190](https://github.com/yaunder/fffactory/issues/190).
@@ -952,3 +946,5 @@ The checkout's preparation on request, `host dispatch prepare`:
 [#207](https://github.com/yaunder/fffactory/issues/207); held for the foreman
 to read, `--hold`: [#208](https://github.com/yaunder/fffactory/issues/208).
 Choosing a target: [#209](https://github.com/yaunder/fffactory/issues/209).
+The foreman's tick its one path, `host dispatch run`, the dispatch skill and
+the Paseo schedule removed: [#221](https://github.com/yaunder/fffactory/issues/221).

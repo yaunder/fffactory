@@ -223,7 +223,7 @@ describe("fffactory apply, phase-3 report (plan-apply §Apply)", () => {
       key: "builder-1" as HostKey,
       hostname: host("builder-1"),
       kind: "failed",
-      summary: "Schedule reconciliation failed",
+      summary: "Trigger reconciliation failed",
       nextAction: "Repair Paseo",
     };
     const failedResult = applied({ workers: [installed("builder-1")], dispatch: [failed] });
@@ -277,7 +277,7 @@ describe("fffactory apply, phase-3 report (plan-apply §Apply)", () => {
       key: "builder-2" as HostKey,
       hostname: host("builder-2"),
       kind: "failed",
-      summary: "Schedule reconciliation failed",
+      summary: "Trigger reconciliation failed",
       nextAction: "Repair Paseo",
     };
     const both = applied({

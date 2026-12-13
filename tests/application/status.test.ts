@@ -292,7 +292,7 @@ describe("factory status", () => {
     expect(two?.summary).toBe("Its host configuration is not the one factory.json projects for it");
   });
 
-  test("reports requested dispatch active only from the worker's checked schedule state", async () => {
+  test("reports requested dispatch active only from the worker's checked trigger state", async () => {
     const dispatch = {
       enabled: true,
       interval: "15min",
@@ -320,7 +320,7 @@ describe("factory status", () => {
     });
   });
 
-  test("dispatch is requested on the foreman's host alone: a schedule left elsewhere does not match (foreman §Placement)", async () => {
+  test("dispatch is requested on the foreman's host alone: a trigger left elsewhere does not match (foreman §Placement)", async () => {
     const dispatch = {
       enabled: true,
       interval: "15min",
@@ -351,7 +351,7 @@ describe("factory status", () => {
     });
   });
 
-  test("a requested schedule observed pending shows its independent blocker", async () => {
+  test("a requested dispatch observed pending shows its independent blocker", async () => {
     const pending = {
       protocol_version: 2 as const,
       state: "pending" as const,

@@ -36,14 +36,6 @@ let trigger: ReturnType<typeof newTrigger>;
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "fffactory-dispatch-"));
   trigger = newTrigger();
-  const files: [string, string][] = [
-    ["steps/dispatch/skill/SKILL.md", "---\nname: dispatch\n---\n"],
-  ];
-  for (const [relative, contents] of files) {
-    const path = join(root, WORKER_PATHS.activeRelease, relative);
-    await mkdir(join(path, ".."), { recursive: true });
-    await writeFile(path, contents, { mode: 0o755 });
-  }
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
@@ -57,7 +49,7 @@ const SETTINGS = {
   mode: "default",
 } as const;
 const PROJECTION = dispatchProjectionJson(dispatchProjection(WORKER_HOSTNAME, true, true, []));
-/** Each command of the trigger's within the schedule's timeout. */
+/** Each command of the trigger's within the trigger's timeout. */
 const TIMEOUT_MS = 15 * 60_000;
 
 /** Whether the persisted projection is active; undefined when there is none. */
@@ -274,7 +266,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
     expect(paseo).toEqual([]);
   });
 
-  test("a registration that throws records none, and the schedule's result is still persisted", async () => {
+  test("a registration that throws records none, and the trigger's result is still persisted", async () => {
     await placeRepositories(["alpha"], ["alpha"]);
     const scripted = worker([]);
     const run: ProcessRunner = async (argv, timeout, options) => {
@@ -287,7 +279,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
     expect(await readFile(join(root, DISPATCH_PROJECTION_PATH), "utf8")).toBe(PROJECTION);
   });
 
-  test("a registration failure leaves the dispatch state, the schedule and its changed as they are", async () => {
+  test("a registration failure leaves the dispatch state, the trigger and its changed as they are", async () => {
     await placeRepositories(["alpha"], ["alpha"]);
     const listing = { kind: "exited", exitCode: 1, stdout: "", stderr: "daemon down" } as const;
     const failing = worker([], listing);
@@ -335,7 +327,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
         },
       ],
     });
-    // A rerun, the schedule matching, still reports the schedule unchanged.
+    // A rerun, the trigger matching, still reports the trigger unchanged.
     const rerun = await endpoint(
       failing.run,
       PROJECTION,
@@ -426,14 +418,14 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
     expect(await endpoint(run).inspectDispatch()).toEqual({ ...older, changed: false } as never);
   });
 
-  test("a drifted schedule's inspection keeps the stored registration, and an older result none", async () => {
+  test("a drifted trigger's inspection keeps the stored registration, and an older result none", async () => {
     await placeRepositories(["alpha"], ["alpha"]);
     const { run } = worker([]);
     const dispatch = endpoint(run);
     const reconciled = await dispatch.reconcileDispatch();
     trigger.answers.inspect = {
       state: "drift",
-      identity: "schedule-1",
+      identity: "tick-timer",
       reason: "the trigger differs",
     };
     const failing = endpoint(run);
@@ -514,8 +506,8 @@ describe("the worker dispatch endpoint", () => {
   });
 
   test.each([
-    ["drifted", { state: "drift", identity: "schedule-1", reason: "the trigger differs" }],
-    ["unreadable", { state: "unknown", reason: "the dispatch schedule's check timed out" }],
+    ["drifted", { state: "drift", identity: "tick-timer", reason: "the trigger differs" }],
+    ["unreadable", { state: "unknown", reason: "the tick timer's check timed out" }],
   ] as const)(
     "a persisted projection whose trigger is %s is reconciled again",
     async (_name, inspection) => {
@@ -550,11 +542,8 @@ describe("the worker dispatch endpoint", () => {
   });
 
   test.each([
-    ["drifts from", { state: "drift", identity: "schedule-1", reason: "the trigger differs" }],
-    [
-      "cannot be read against",
-      { state: "unknown", reason: "the dispatch schedule's check timed out" },
-    ],
+    ["drifts from", { state: "drift", identity: "tick-timer", reason: "the trigger differs" }],
+    ["cannot be read against", { state: "unknown", reason: "the tick timer's check timed out" }],
   ] as const)(
     "inspection reports failure, saying why, when the real trigger %s recorded active state",
     async (_name, inspection) => {
@@ -585,7 +574,11 @@ describe("the worker dispatch endpoint", () => {
     expect(trigger.calls).toEqual([]);
   });
 
-  test("pending dispatch deactivates its trigger without installing invocable assets", async () => {
+  test("pending dispatch deactivates an active trigger", async () => {
+    await endpoint(quiet).reconcileDispatch();
+    expect(trigger.world.present).toBe(true);
+    trigger.calls.length = 0;
+
     const result = await endpoint(quiet, PENDING).reconcileDispatch();
     expect(result).toEqual({
       protocol_version: 2,
@@ -596,9 +589,6 @@ describe("the worker dispatch endpoint", () => {
     });
     expect(trigger.calls).toEqual([{ method: "reconcile", projection: parsed(PENDING) }]);
     expect(trigger.world.present).toBe(false);
-    await expect(
-      readFile(join(root, "/home/factory/.agents/skills/dispatch/SKILL.md")),
-    ).rejects.toThrow();
   });
 
   test("the not-requested projection stops dispatch, a rerun changes nothing, and apply restarts it", async () => {
@@ -649,7 +639,7 @@ describe("the worker dispatch endpoint", () => {
     ["is left drifted", { state: "drift", identity: null, reason: "the trigger differs" }],
     [
       "cannot be read",
-      { state: "unknown", reason: "the dispatch schedule's reconcile exited with status 1" },
+      { state: "unknown", reason: "the tick timer's reconcile exited with status 1" },
     ],
   ] as const)(
     "a trigger that %s is a failed reconciliation, saying why, never pending or active",

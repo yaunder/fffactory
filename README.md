@@ -29,14 +29,14 @@ Three pieces work together:
 
 | Piece | What it does |
 | --- | --- |
-| **fffactory** | Creates AWS infrastructure, installs pinned tools on workers, synchronizes repositories and enables the dispatch schedule; removes it all again with `fffactory teardown`. |
+| **fffactory** | Creates AWS infrastructure, installs pinned tools on workers, synchronizes repositories and enables the foreman's dispatch timer; removes it all again with `fffactory teardown`. |
 | **Paseo** | The worker's execution backend: runs agent sessions in isolated Git worktrees and lets you supervise them from desktop or mobile. |
 | **FFFlow** | Provides the planning and development workflow: captured issues, implementation, tests and pull requests. |
 
 One local `.fffactory/factory.json` describes your factory: its AWS account,
-worker, repositories, schedule and pinned release. The CLI uses Terraform to
+worker, repositories, dispatch interval and pinned release. The CLI uses Terraform to
 provision infrastructure and Tailscale SSH to install and verify the worker.
-On each scheduled run, the dispatcher checks for ready FFFlow epics and
+On each tick of its timer, the dispatcher checks for ready FFFlow epics and
 standalone issues and starts eligible work. The current workflow runs Claude
 Code, with as many epics and standalone issues at a time as the worker's
 `hosts[].lanes` slots allow; Codex is also installed, but FFFlow dispatch uses
@@ -299,7 +299,7 @@ In GitHub, add the **`ready`** label to the captured epic (already labelled
 `ffflow-epic`). The epic needs captured tasks and no outstanding external
 dependencies; the [readiness rules](SDLC.md#readiness) describe the checks.
 
-On the next scheduled run, the dispatcher starts a Paseo agent running
+On its next tick, the dispatcher starts a Paseo agent running
 `/fff:work-epic <id>` in its own worktree. Watch it in Paseo and answer any
 permission requests. **Your first successful run ends with an open pull
 request.** Review and merge it yourself; the factory never merges. A `ready`

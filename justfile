@@ -36,10 +36,6 @@ test:
 coverage:
     bun test --coverage
 
-# Validate repository skill metadata and discovery links
-repository-skills:
-    ./scripts/repository-skills.sh
-
 # TODO(re-evaluate when .ffflow/audit.yaml registers a CLAUDE.md or .dependency-cruiser.cjs exists): run check-docs and check-architecture in check-all and CI
 
 # Fail if a registered CLAUDE.md's scope drifted past 5 commits or 30 days since its stamp
@@ -82,7 +78,7 @@ paseo-check:
     ./tests/paseo/hash-only-daemon.sh
 
 # Run all quality checks (format, lint, typecheck, coverage - fastest first)
-check-all: format-check lint-check typecheck coverage repository-skills
+check-all: format-check lint-check typecheck coverage
     @echo "All checks passed"
 
 # Remove generated files and artifacts

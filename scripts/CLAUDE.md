@@ -1,4 +1,4 @@
-# scripts: build, sign, smoke-test and release the fffactory executables; check its Terraform and shipped skills
+# scripts: build, sign, smoke-test and release the fffactory executables; check its Terraform
 
 - `build.ts` is the single build entry point; CI and the justfile (`just build`,
   `build-all`, `smoke`) call it and nothing else builds executables. It compiles the
@@ -44,10 +44,6 @@
   passed by `destroyPlanRefusal` with the state's instances listed and refused with none,
   another, or any one resource or output change tampered into a non-delete
   ([docs/specs/provisioning.md](../docs/specs/provisioning.md) §Destroy plan).
-- `repository-skills.sh` (`just repository-skills`, part of `check-all`, and CI's
-  "Factory code validation" job in `.github/workflows/repository-checks.yml`) checks the
-  absence of checkout-local repository skills, AGENTS.md's capability routing and the
-  shipped dispatch skill. It resolves the repository root one level up.
 - `bootstrap-test.sh` (`just bootstrap-test`, CI's bootstrap job) runs each case of
   `tests/bootstrap/*.test.sh` in its own pinned `amazonlinux:2023` container with no network
   and the hostname `fff-aaaa1111-builder-1`, which `host apply`'s cases need.

@@ -58,21 +58,18 @@ v2 through Paseo dispatch. v2 work may change or delete v1 code freely.
 
 ## Capability routing
 
-Repository-owned runtime skills ship in the release assets. There is no
-checkout-local repository skill yet; the operator-facing `fffactory` companion
-skill is milestone M3.
+No skill ships in the release assets, and there is no checkout-local
+repository skill yet; the operator-facing `fffactory` companion skill is
+milestone M3.
 
 | Skill | Capability | Excludes |
 | --- | --- | --- |
 | `deploy-factory-infrastructure` (removed) | Removed in v2 with v1's infrastructure ([decision 0002](docs/decisions/0002-fffactory-v2.md)). For a v2 factory ID use `fffactory plan`, `fffactory apply` and `fffactory upgrade`. | Everything: v1 infrastructure is never deployed or inspected. |
 | `operate-factory-host` (removed) | Removed in v2 with v1's host CLIs ([decision 0002](docs/decisions/0002-fffactory-v2.md)). For a v2 factory ID use `fffactory status`, and `fffactory apply` to install and verify workers. | Everything: v1 hosts are never converged, synchronized or verified. |
-| `dispatch` (ships in the release) | The dispatch skill ships in the release assets (`assets/steps/dispatch/skill/`, [docs/specs/dispatch.md](docs/specs/dispatch.md)), and the dispatcher it runs is the release's own `fffactory host dispatch run`; apply's dispatch stage installs the skill on a worker once every readiness gate passes. No longer a canonical repo skill, so it is not invoked from this checkout. | Infrastructure deployment, host convergence, and issue closure. |
+| `dispatch` (removed) | Removed with `host dispatch run` and its Paseo schedule ([#221](https://github.com/yaunder/fffactory/issues/221)). Dispatch is the foreman's tick, `fffactory host foreman tick`, run by the foreman's systemd timer on its host ([docs/specs/dispatch.md](docs/specs/dispatch.md)); `fffactory apply` activates it once every readiness gate passes, and `dispatch reconcile` removes the skill an earlier release installed on a worker. | Everything: no dispatch skill ships or is invoked. |
 
 No repository skill operates a factory yet. Operate one through `fffactory`
 under the v2 rules above.
-
-Run `./scripts/repository-skills.sh` after changing shipped skill metadata,
-placement, or referenced repository commands.
 
 ## v2 code
 

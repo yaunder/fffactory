@@ -18,10 +18,7 @@ const WORKER = { key: "builder-1" as HostKey, hostname: "fff-abcd1234-builder-1"
 
 /** Every change type the spec's classification table names, with its expected class. */
 const EXPECTED: Readonly<Record<ChangeType, ChangeClass>> = {
-  schedule: "live",
   repository: "live",
-  "dispatch-helper": "live",
-  skill: "live",
   configuration: "live",
   "paseo-configuration": "reload-safe",
   "paseo-package": "maintenance",
@@ -42,14 +39,8 @@ describe("change classification", () => {
     }
   });
 
-  test("live changes are live: schedules, repositories, the dispatch helper, skills, configuration", () => {
-    for (const type of [
-      "schedule",
-      "repository",
-      "dispatch-helper",
-      "skill",
-      "configuration",
-    ] as const)
+  test("live changes are live: repositories, configuration", () => {
+    for (const type of ["repository", "configuration"] as const)
       expect(classifyChange(type)).toBe("live");
   });
 
@@ -71,8 +62,8 @@ describe("change classification", () => {
 
 describe("the actions a plan's changes call for", () => {
   test("applies live changes and needs no reload or maintenance", () => {
-    const actions = controlPlaneActions(["schedule", "repository"], IDLE);
-    expect(actions.live).toEqual(["schedule", "repository"]);
+    const actions = controlPlaneActions(["repository", "configuration"], IDLE);
+    expect(actions.live).toEqual(["repository", "configuration"]);
     expect(actions.reload).toBe(false);
     expect(actions.maintenance).toEqual({ kind: "none" });
   });

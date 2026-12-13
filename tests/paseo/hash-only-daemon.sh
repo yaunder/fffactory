@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Proves, against the pinned Paseo, that the daemon a worker runs authenticates with only the
 # bcrypt hash fffactory writes, that nothing it launches sees PASEO_PASSWORD, that it downloads
-# no speech model with the merged config, that it accepts the launch and list flags of the Paseo
-# adapter's startRun and runs, that it answers the agent list and inspection they read, and that
+# no speech model with the merged config, that it accepts the `paseo run` flags whose requests the
+# foreman's launch makes and the list flags of the Paseo adapter's runs, that it answers the agent
+# list and inspection they read, and that
 # its project commands register a checkout once and refuse a missing directory, and that it
 # launches an agent on the Claude Code pinned in assets/steps/versions.env, which 0.20+ refuses
 # when it is too old for the agent tools it gives every agent (docs/specs/control-plane.md
@@ -173,8 +174,9 @@ ${projects}"
     fail "a refused project create changed the projects: $(list_projects)"
   pass 'project create refuses a missing directory (PROJECT_CREATE_FAILED) and registers nothing'
 
-  # Launched and listed with the flags the Paseo adapter's startRun and runs use; like them, read
-  # only standard output (0.12+ notes a created workspace on standard error).
+  # Launched with `paseo run`'s flags, as the foreman's launch reproduces them, and listed with
+  # those the Paseo adapter's runs use; like them, read only standard output (0.12+ notes a
+  # created workspace on standard error).
   out="$(as_factory aws-right run --provider claude --cwd "${home}" --no-wait --json \
     --label factory-dispatch=true 'Report your environment.' 2>"${work}/run.err")" ||
     fail "the agent could not be started: $(<"${work}/run.err")"

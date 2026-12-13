@@ -18,7 +18,11 @@ import {
   dispatchProjection,
   dispatchProjectionJson,
 } from "../../src/domain/dispatch-projection";
-import { type Pickup, pickupComment } from "../../src/domain/dispatch-policy";
+import {
+  type Pickup,
+  pickupComment,
+  type TargetsDispatchSummary,
+} from "../../src/domain/dispatch-policy";
 import { NOT_PLACED, type TargetPreparation } from "../../src/domain/dispatch-preparation";
 import {
   FOREMAN_CONFIGURATION,
@@ -48,7 +52,6 @@ import { type Clock, systemClock } from "../../src/host/clock";
 import {
   DISPATCH_LOCK,
   type DispatchCaller,
-  type DispatchTick,
   type ForemanTickRun,
   workerDispatcher,
 } from "../../src/host/dispatcher";
@@ -320,8 +323,6 @@ beforeEach(async () => {
     ),
     GIT_CONFIG_GLOBAL: files.gitconfig,
     PATH: `${files.bin}:${process.env.PATH}`,
-    PASEO_AGENT_ID: "scheduled-agent",
-    PASEO_WORKSPACE_ID: "scheduled-workspace",
     MOCK_MARKER: "the caller's",
   };
   await standIn(join(files.bin, "gh"), GH);
@@ -445,17 +446,24 @@ let world: World;
 
 interface Options {
   readonly mode?: string;
-  readonly adoptionOnly?: boolean;
   readonly targets?: World;
 }
 
-/** One run of the dispatcher, as the dispatch skill ran it. */
-async function dispatcher(options: Options = {}): Promise<DispatchTick> {
+/** How one tick ended: dispatched with its summary, or skipped or failed with why. */
+type Ended =
+  | { readonly kind: "dispatched"; readonly summary: TargetsDispatchSummary }
+  | { readonly kind: "skipped" | "failed"; readonly reason: string };
+
+/** One run of the dispatcher, as the foreman's tick service runs it, by how it ended. */
+async function dispatcher(options: Options = {}): Promise<Ended> {
   const caller: DispatchCaller = {
     environment: { ...environment, MOCK_READINESS: options.mode ?? "ready" },
   };
   world = options.targets ?? targets();
-  return workerDispatcher(worker(), caller, world.seams).runDispatch(options.adoptionOnly ?? false);
+  const { tick } = await workerDispatcher(worker(), caller, world.seams).runForemanTick();
+  return tick.outcome === "dispatched"
+    ? { kind: "dispatched", summary: tick.summary }
+    : { kind: tick.outcome, reason: tick.reason };
 }
 
 async function invoke(mode = "ready", options: Omit<Options, "mode"> = {}) {
@@ -1718,60 +1726,6 @@ describe("capacity (dispatch §Capacity)", () => {
 
 describe("the lock (dispatch trigger §The trigger's contract)", () => {
   test(
-    "a tick overlapping a running one fails before anything runs",
-    async () => {
-      // The running tick holds the dispatch lock in factory's own state directory for its whole
-      // run: an overlapping tick reads no target or epic, runs no sync and launches nothing. Once
-      // the lock is free, the next tick runs.
-      expect(DISPATCH_LOCK).toBe("/home/factory/.local/state/fffactory/dispatch.lock");
-      const path = join(root, DISPATCH_LOCK);
-      await mkdir(dirname(path), { recursive: true });
-      const held = await flockExclusive(path);
-      if (held === undefined) throw new Error("the lock was not taken");
-      try {
-        expect(await dispatcher()).toEqual({
-          kind: "failed",
-          reason: "another dispatch tick holds its lock",
-        });
-      } finally {
-        held.release();
-      }
-      await nothingRan();
-      expect((await invoke()).started[0]?.agent_id).toBe("agent-1");
-    },
-    SLOW,
-  );
-
-  test(
-    "a Python tick of a release before #142 still holding its lock fails it before anything runs",
-    async () => {
-      // An upgrade's dispatch reconcile may swap the skill while the Python dispatcher's tick
-      // runs under its own lock in Paseo's home: the next tick takes that lock too.
-      expect(RETIRED_DISPATCH_LOCK).toBe("/home/factory/.paseo/factory-dispatch.lock");
-      const path = join(root, RETIRED_DISPATCH_LOCK);
-      await mkdir(dirname(path), { recursive: true });
-      const held = await flockExclusive(path);
-      if (held === undefined) throw new Error("the lock was not taken");
-      try {
-        expect(await dispatcher()).toEqual({
-          kind: "failed",
-          reason: "another dispatch tick holds its lock",
-        });
-      } finally {
-        held.release();
-      }
-      await nothingRan();
-      expect((await invoke()).started).toHaveLength(1);
-      for (const lock of [DISPATCH_LOCK, RETIRED_DISPATCH_LOCK]) {
-        const free = await flockExclusive(join(root, lock));
-        expect(free).toBeDefined();
-        free?.release();
-      }
-    },
-    SLOW,
-  );
-
-  test(
     "without Paseo's home, takes only its own lock and creates none there",
     async () => {
       expect((await invoke()).started).toHaveLength(1);
@@ -2194,110 +2148,7 @@ describe("preparing a checkout on request (host protocol §dispatch prepare)", (
   });
 });
 
-describe("adoption only (dispatch §The `WorkflowQueue` connector)", () => {
-  test(
-    "never launches work, nor asks any target",
-    async () => {
-      const tick = await dispatcher({ adoptionOnly: true });
-      expect(tick).toEqual({
-        kind: "adoption",
-        report: { adoption: "passed", failed_repositories: [] },
-      });
-      expect(await launched()).toBe(false);
-      expect(await lines(files.gh)).toEqual([]);
-      expect(world.calls).toEqual([]);
-    },
-    SLOW,
-  );
-
-  test(
-    "names the foreman's repositories that fail it",
-    async () => {
-      await writeForeman({
-        repositories: [{ ...PRODUCT, branch: "missing" }, TOOLS],
-        targets: [{ key: OWN, repositories: ["product", "tools"] }],
-      });
-      expect(await dispatcher({ adoptionOnly: true })).toEqual({
-        kind: "adoption",
-        report: { adoption: "failed", failed_repositories: ["product"] },
-      });
-    },
-    SLOW,
-  );
-});
-
 describe("what fails the tick (exit 1, nothing on standard output)", () => {
-  test.each([
-    [
-      "no foreman configuration",
-      () => rm(join(root, FOREMAN_CONFIGURATION)),
-      "/etc/fffactory/foreman.json is missing",
-    ],
-    [
-      "a foreman configuration that is not JSON",
-      () => writeFile(join(root, FOREMAN_CONFIGURATION), "{"),
-      undefined,
-    ],
-    [
-      "a foreman configuration placed on another host",
-      () =>
-        writeForeman({
-          hostKey: OTHER,
-          targets: [{ key: OWN, repositories: ["product"] }, { key: OTHER }],
-        }),
-      "the foreman's configuration is for another host",
-    ],
-    ["a pending projection", () => writeProjection(false), "dispatch is not active for this host"],
-    [
-      // An earlier release's, until the dispatch stage persists the new one: never a default.
-      "a projection of protocol version 1, as an earlier release persisted it",
-      () => writeFile(join(root, DISPATCH_PROJECTION_PATH), VERSION_1_PROJECTION),
-      "invalid dispatch projection",
-    ],
-    [
-      "a projection for another worker",
-      async () => {
-        const other = dispatchProjection("other-host", true, true, []);
-        await writeFile(join(root, DISPATCH_PROJECTION_PATH), dispatchProjectionJson(other));
-      },
-      "dispatch is not active for this host",
-    ],
-  ])(
-    "%s",
-    async (_name, arrange, reason) => {
-      await arrange();
-      const tick = await dispatcher();
-      expect(tick.kind).toBe("failed");
-      if (reason !== undefined) expect(tick).toEqual({ kind: "failed", reason });
-      if (tick.kind === "failed")
-        expect(tick.reason).toStartWith(reason ?? "/etc/fffactory/foreman.json is invalid: ");
-      await nothingRan();
-    },
-    SLOW,
-  );
-
-  test(
-    "launches with the foreman's configuration's settings, from any directory: the projection carries none",
-    async () => {
-      await writeForeman({
-        dispatch: {
-          enabled: true,
-          interval: "15min",
-          provider: "claude",
-          model: "foreman-model",
-          mode: "bypassPermissions",
-        },
-      });
-      expect((await invoke()).started).toEqual([startedEpic()]);
-      expect((await launchRequest()).agent).toEqual({
-        provider: "claude",
-        model: "foreman-model",
-        mode: "bypassPermissions",
-      });
-    },
-    SLOW,
-  );
-
   test(
     "output that is not UTF-8, read leniently, is no JSON",
     async () => {
@@ -2317,16 +2168,6 @@ describe("what fails the tick (exit 1, nothing on standard output)", () => {
     },
     SLOW,
   );
-
-  test("as root, before anything is read", async () => {
-    const caller = { environment };
-    world = targets();
-    expect(await workerDispatcher(worker(true), caller, world.seams).runDispatch(false)).toEqual({
-      kind: "failed",
-      reason: "run as root",
-    });
-    await nothingRan();
-  });
 });
 
 describe("the foreman's tick (foreman §The tick, host protocol §foreman tick)", () => {
@@ -2407,6 +2248,10 @@ describe("the foreman's tick (foreman §The tick, host protocol §foreman tick)"
   test(
     "with the dispatch lock held, skips the tick with its reason before anything runs",
     async () => {
+      // The running tick holds the dispatch lock in factory's own state directory for its whole
+      // run: an overlapping tick reads no target or epic, runs no sync and launches nothing. Once
+      // the lock is free, the next tick runs.
+      expect(DISPATCH_LOCK).toBe("/home/factory/.local/state/fffactory/dispatch.lock");
       const path = join(root, DISPATCH_LOCK);
       await mkdir(dirname(path), { recursive: true });
       const held = await flockExclusive(path);
@@ -2425,8 +2270,11 @@ describe("the foreman's tick (foreman §The tick, host protocol §foreman tick)"
   );
 
   test(
-    "with the Python dispatcher's lock held, skips the tick, holding neither",
+    "with the Python dispatcher's lock held, skips the tick, holding neither; once freed, ticks and releases both",
     async () => {
+      // An upgrade's dispatch reconcile may cut over while the Python dispatcher's tick of a
+      // release before #142 runs under its own lock in Paseo's home: the tick takes that lock too.
+      expect(RETIRED_DISPATCH_LOCK).toBe("/home/factory/.paseo/factory-dispatch.lock");
       const path = join(root, RETIRED_DISPATCH_LOCK);
       await mkdir(dirname(path), { recursive: true });
       const held = await flockExclusive(path);
@@ -2440,6 +2288,14 @@ describe("the foreman's tick (foreman §The tick, host protocol §foreman tick)"
       const free = await flockExclusive(join(root, DISPATCH_LOCK));
       expect(free).toBeDefined();
       free?.release();
+      // Paseo's home still there, the next tick runs under both locks and releases them.
+      expect((await foremanTick()).tick.outcome).toBe("dispatched");
+      expect(await launched()).toBe(true);
+      for (const lock of [DISPATCH_LOCK, RETIRED_DISPATCH_LOCK]) {
+        const released = await flockExclusive(join(root, lock));
+        expect(released).toBeDefined();
+        released?.release();
+      }
     },
     SLOW,
   );
@@ -2585,19 +2441,4 @@ describe("the foreman's tick (foreman §The tick, host protocol §foreman tick)"
     await nothingRan();
     expect(await readFile(join(root, LAST_TICK)).catch(() => undefined)).toBeUndefined();
   });
-
-  test(
-    "`host dispatch run` launches with the same settings, and records no last tick",
-    async () => {
-      expect((await invoke()).started).toEqual([startedEpic()]);
-      expect((await launchRequest()).agent).toEqual({
-        provider: "codex",
-        model: "configured-model",
-        mode: "default",
-      });
-      // `host dispatch run` records no last tick.
-      expect(await readFile(join(root, LAST_TICK)).catch(() => undefined)).toBeUndefined();
-    },
-    SLOW,
-  );
 });

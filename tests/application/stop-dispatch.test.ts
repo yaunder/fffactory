@@ -56,7 +56,7 @@ describe("stopping dispatch on a worker", () => {
     );
   });
 
-  test("is already stopped when the worker held that projection and no schedule", async () => {
+  test("is already stopped when the worker held that projection and no trigger", async () => {
     expect((await stopping(dispatchAnswer(reconciled(false)))).result).toEqual({
       kind: "already_stopped",
     });
@@ -69,7 +69,7 @@ describe("stopping dispatch on a worker", () => {
       reason: "dispatch reconcile unreachable",
     },
     {
-      case: "a schedule that did not reconcile",
+      case: "a trigger that did not reconcile",
       answer: dispatchAnswer({
         protocol_version: 2,
         state: "failed",

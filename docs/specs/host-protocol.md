@@ -283,13 +283,13 @@ one more, read-only command, run over SSH unprivileged as `fffactory-admin`, as
 /opt/fffactory/current/bin/fffactory host foreman inspect --json
 ```
 
-Four subcommands go neither over SSH nor through the activator, each run as
-`factory`: the dispatch skill of a release before the cutover ran `host
-dispatch run`, the foreman's dispatcher ([dispatch run](#dispatch-run)), which
-nothing runs since; the Python dispatcher of a release before it
-runs `host agents` ([agents](#agents)); the log archive's timer runs `host
-collect --once` ([collect](#collect)); and the foreman's service runs `host
-foreman serve` ([foreman serve](#foreman-serve)).
+Five subcommands go neither over SSH nor through the activator, each run as
+`factory`: the foreman's tick service runs `host foreman tick`, the foreman's
+dispatcher ([foreman tick](#foreman-tick)); the foreman runs `host dispatch
+prepare` on a target ([dispatch prepare](#dispatch-prepare)); the Python
+dispatcher of a release before #142 runs `host agents` ([agents](#agents));
+the log archive's timer runs `host collect --once` ([collect](#collect)); and
+the foreman's service runs `host foreman serve` ([foreman serve](#foreman-serve)).
 
 ## Versioning
 
@@ -1040,9 +1040,9 @@ WantedBy=timers.target
   reaches the foreman's server, nor a restart of the server a tick.
 - **`factory`'s PATH**, its own tools first (`RUNTIME_PATH`), the one
   `paseo.service` gives Paseo's daemon and so every agent it launches, where
-  the dispatch skill ran `host dispatch run`: systemd's default PATH for a
-  service lacks `~/.local/bin`, so the tick finds `gh`, `git` and the
-  repository programs as that one did.
+  the dispatch skill of a release before the cutover ran its tick: systemd's
+  default PATH for a service lacks `~/.local/bin`, so the tick finds `gh`,
+  `git` and the repository programs as that one did.
 - **Stopped once it overruns 2 h** (`TimeoutStartSec`,
   `FOREMAN_TICK_TIMEOUT`). A oneshot has no start timeout by default, and
   the timer counts the interval from the last tick's end, so one hung tick
@@ -1562,30 +1562,6 @@ no field of this document. Tested in
 `tests/infrastructure/paseo-control-plane.test.ts` and
 `tests/domain/control-plane.test.ts`.
 
-## dispatch run
-
-```text
-/opt/fffactory/current/bin/fffactory host dispatch run [--adoption-only]
-```
-
-The foreman's dispatcher ([dispatch §The dispatcher](dispatch.md#the-dispatcher)):
-the dispatch skill of a release before the cutover ran it on the foreman's host
-as `factory`, with the active release's executable, and not through the
-activator, so a tick never waits on the host-operation lock and needs no root;
-nothing starts it since, and the operator's fffactory never runs it. Since host
-protocol version 2 it runs from any directory with the foreman's
-configuration's launch settings, as `host foreman tick` does. Its output is the
-dispatcher's, not a versioned protocol document: the agent running the skill
-printed it to its timeline.
-
-| Run | Exit and output |
-| --- | --- |
-| As `factory`, the tick ran | 0, its JSON summary on standard output |
-| As `factory`, `--adoption-only` | 0 when every repository the foreman's configuration carries passed the adoption check, 2 when any failed, the adoption report on standard output |
-| As `factory`, the tick failed | 1, nothing on standard output; `factory dispatch: <reason>` on one line on standard error |
-| As root | 1, nothing: `fffactory host dispatch run: run it as factory, never root; the dispatch skill runs it` on standard error |
-| With anything else | 1, nothing |
-
 ## dispatch prepare
 
 ```text
@@ -1681,7 +1657,7 @@ The Python dispatcher of a release before
 [#142](https://github.com/yaunder/fffactory/issues/142) read its agents here
 for its capacity check; until an upgraded worker's dispatch reconcile replaces
 it, it runs this on the new release (`TODO(re-evaluate when no worker runs a
-release from before #142)`). `host dispatch run` reads every target's runs
+release from before #142)`). The foreman's tick reads every target's runs
 through the dispatch-target port instead ([dispatch §Capacity](dispatch.md#capacity)). The operator's
 fffactory never runs it. It runs on the worker as `factory`, with the active
 release's executable, and not through the activator, so it never waits on the
@@ -1777,7 +1753,7 @@ journal's, not a versioned protocol document.
 
 | Run | Exit and output |
 | --- | --- |
-| As `factory`, the tick dispatched | 0, its JSON summary on standard output, as `dispatch run` prints it |
+| As `factory`, the tick dispatched | 0, its JSON summary across targets ([dispatch §The dispatcher](dispatch.md#the-dispatcher)), indented by two spaces, on standard output |
 | As `factory`, the tick skipped (a gate unmet, the lock held) | 0; `fffactory host foreman tick: skipped: <reason>` on one line on standard output |
 | As `factory`, the tick failed | 1, nothing on standard output; `fffactory host foreman tick: <reason>` on one line on standard error |
 | As `factory`, its record not written | 1; after its outcome, `fffactory host foreman tick: the tick was not recorded: last-tick.json could not be written (<code>)` on standard error |
@@ -1929,9 +1905,9 @@ only.
 | Worker | `src/host/foreman-step.ts` | `workerForemanStep`: the `foreman` install step ([§The foreman step](#the-foreman-step)), and the health check's `curl` command (`foremanHealthCommand`). |
 | Worker | `src/host/unit-step.ts` | What the `collector` and `foreman` steps share: `systemctl` within the step's budget, and root's files written, removed and looked at. |
 | Worker | `src/host/verify.ts` | `workerVerifier`: the verifiers and enrollment checks. |
-| Worker | `src/host/dispatch.ts` | Dispatch adoption, installation, reconciliation and checked observation through the dispatch trigger, with privilege drop, and registering the placed checkouts through the execution backend after the schedule. |
-| Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host dispatch run`, the dispatcher, `host foreman tick`, the same tick recorded (`runForemanTick`), `host dispatch prepare`, its preparation of one checkout on request (`prepareCheckout`, which the foreman's tick asks a target for), and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
-| Worker | `src/host/dispatch-trigger.ts`, `src/host/paseo-trigger.ts` | `DispatchTrigger` and its one selection point; `paseoTrigger`, the Paseo adapter running the schedule reconciler as `factory` ([dispatch trigger](dispatch-trigger.md)). |
+| Worker | `src/host/dispatch.ts` | Dispatch adoption, reconciliation and checked observation through the dispatch trigger, with privilege drop, and registering the placed checkouts through the execution backend after the trigger. |
+| Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host foreman tick`, the dispatcher's tick, recorded (`runForemanTick`), `host dispatch prepare`, its preparation of one checkout on request (`prepareCheckout`, which the foreman's tick asks a target for), and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
+| Worker | `src/host/dispatch-trigger.ts`, `src/host/systemd-trigger.ts` | `DispatchTrigger` and its one selection point; `systemdTrigger`, the systemd adapter enabling or disabling the foreman's tick timer after removing the legacy schedule and skill ([dispatch trigger](dispatch-trigger.md)). |
 | Worker | `src/host/work.ts` | `workerWork`: the work inspection, over the worker's working trees under the repository root and the execution backend's workspace roots, as `factory`, read-only, and the archive's backlog, from the collector's checkpoint and its discovery (`discoverSources` in `src/host/collect.ts`), as root. |
 | Worker | `src/host/control-plane.ts` | `workerControlPlane`: the control-plane activity, install, reload and restart, and `host agents`: privilege, the projection and the password read by reference, the rest asked of the execution backend. |
 | Worker | `src/host/execution-backend.ts`, `src/host/paseo-backend.ts` | `ExecutionBackend` and its one selection point; `paseoBackend`, the Paseo adapter, with `paseoRuns` translating Paseo's agents into fffactory's states ([execution backend](execution-backend.md)). |
@@ -1941,7 +1917,7 @@ only.
 | Worker | `src/host/foreman-server.ts` | `workerForeman`: `host foreman serve`, the foreman's MCP server ([foreman §The MCP surface](foreman.md#the-mcp-surface)). |
 | Worker | `src/host/endpoint.ts` | `workerEndpoint`: all worker endpoints together. |
 | Worker | `assets/steps/` | The wrapped install steps, the pins and the plugin manifest. |
-| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch run, dispatch prepare, work, agents, collect, foreman serve, foreman tick and foreman inspect operations. |
+| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch prepare, work, agents, collect, foreman serve, foreman tick and foreman inspect operations. |
 
 Tests: `tests/host/protocol-contract.test.ts` is the contract: four worker
 filesystems (`tests/host/worker-scenarios.ts`: installed with enrollment
@@ -2016,7 +1992,7 @@ without quoting a value), and `tests/application/plan-control-plane.test.ts` a
 host added or removed, or a placement changed, planning no Paseo change.
 `tests/host/fixtures/dispatch-registered.json`, a reconcile's inspection with
 its repository registration, goes the first way: the worker's `dispatch
-reconcile` produces it byte for byte from a scripted schedule and Paseo, and the
+reconcile` produces it byte for byte from a scripted timer and Paseo, and the
 CLI reads it back without loss, and over the transport through the
 `WorkflowQueue` into the reconcile's inspection;
 `dispatch-before-registration.json`, a document without it, is read by the CLI
@@ -2096,8 +2072,10 @@ Claude Code 2.1.302 pins and Codex's requirements by
 credential references and the control-plane part's digest by
 [#68](https://github.com/yaunder/fffactory/issues/68); the `credentials` step by
 [#69](https://github.com/yaunder/fffactory/issues/69); `host agents` by
-[#100](https://github.com/yaunder/fffactory/issues/100); `host dispatch run` by
-[#142](https://github.com/yaunder/fffactory/issues/142); the projection's
+[#100](https://github.com/yaunder/fffactory/issues/100); the dispatcher by
+[#142](https://github.com/yaunder/fffactory/issues/142), its entry point the
+foreman's tick alone since
+[#221](https://github.com/yaunder/fffactory/issues/221); the projection's
 `log_archive` by [#118](https://github.com/yaunder/fffactory/issues/118); `host
 collect` by [#121](https://github.com/yaunder/fffactory/issues/121); the
 projection's `foreman` by [#195](https://github.com/yaunder/fffactory/issues/195),

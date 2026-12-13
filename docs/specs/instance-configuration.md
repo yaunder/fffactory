@@ -327,7 +327,7 @@ only the [foreman](foreman.md#dispatching-across-targets) while other hosts
 place the work. It is an ordinary `hosts[]` entry without `repositories`; no
 field marks it, and completeness asks of it what it asks of every host:
 `instance_type`, `root_volume_gib`, `lanes` and `paseo_password_secret`. It
-runs Paseo, whose schedule runs the dispatcher's tick, and the foreman reads
+runs Paseo and the foreman's tick timer, which runs the dispatcher, and the foreman reads
 and reaches it as a target like any other
 ([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)).
 It never takes work, since it places nothing

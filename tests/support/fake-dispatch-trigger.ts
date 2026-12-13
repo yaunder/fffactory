@@ -32,7 +32,7 @@ export function fakeDispatchTrigger(
   const calls: TriggerCall[] = [];
   const timeouts: number[] = [];
   const world = { present: false };
-  const identity = () => (world.present ? "schedule-1" : null);
+  const identity = () => (world.present ? "tick-timer" : null);
   const trigger: DispatchTrigger = {
     async reconcile(projection) {
       calls.push({ method: "reconcile", projection });

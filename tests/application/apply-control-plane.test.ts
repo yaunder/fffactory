@@ -50,7 +50,7 @@ describe("the control-plane stage", () => {
   });
 
   test("applies live changes without reloading or restarting the daemon", async () => {
-    const { outcome, calls } = await run(agentsIn(), ["schedule", "repository"]);
+    const { outcome, calls } = await run(agentsIn(), ["repository", "configuration"]);
     expect(outcome.kind).toBe("applied");
     expect(calls).not.toContain("reload");
     expect(calls).not.toContain("restart");

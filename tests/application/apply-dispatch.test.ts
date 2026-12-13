@@ -109,7 +109,7 @@ function fakeQueue(
       calls.reconcile.push({ active: projection.active });
       sent.push(projection);
       return options.reconcileFails && calls.reconcile.length === 1
-        ? { kind: "failed", reason: "paseo schedule create failed" }
+        ? { kind: "failed", reason: "enabling the tick timer failed" }
         : {
             kind: "reconciled",
             changed: options.changed ?? true,
@@ -198,7 +198,7 @@ describe("the dispatch stage (dispatch §Requested versus active)", () => {
   });
 
   test("rerunning with an active agent is a no-op: dispatch stays active and nothing restarts", async () => {
-    // The schedule already matches, so the reconcile changes nothing; the stage never reaches
+    // The trigger already matches, so the reconcile changes nothing; the stage never reaches
     // Paseo's daemon (it holds no control-plane port), so no agent is disturbed.
     const { queue, calls } = fakeQueue({ changed: false });
     const { outcomes } = await run([worker()], queue);
@@ -207,7 +207,7 @@ describe("the dispatch stage (dispatch §Requested versus active)", () => {
     expect(calls.reconcile).toEqual([{ active: true }]);
   });
 
-  test("dispatch not requested actively removes an existing schedule", async () => {
+  test("dispatch not requested actively stops an existing trigger", async () => {
     const { queue, calls } = fakeQueue();
     const { outcomes } = await run([worker({ settings: undefined, releaseHealthy: false })], queue);
     expect(outcomes[0]?.kind).toBe("not_requested");
@@ -230,7 +230,7 @@ describe("the dispatch stage (dispatch §Requested versus active)", () => {
     expect(outcomes[0]).toEqual({
       ...WORKER,
       kind: "failed",
-      summary: `Reconciling dispatch on ${HOSTNAME} failed: paseo schedule create failed`,
+      summary: `Reconciling dispatch on ${HOSTNAME} failed: enabling the tick timer failed`,
       nextAction:
         `Read the dispatch reason \`fffactory status\` shows for ${HOSTNAME}: the foreman's ` +
         "tick timer, a legacy dispatch schedule or skill left over, or Paseo " +
@@ -258,7 +258,7 @@ describe("the dispatch stage (dispatch §Requested versus active)", () => {
       },
     ],
   ])(
-    "fails closed when the reconciled schedule disagrees with the gated state",
+    "fails closed when the reconciled trigger disagrees with the gated state",
     async (entry, inspection) => {
       const { queue } = fakeQueue();
       queue.reconcileDispatch = async () => ({ kind: "reconciled", changed: true, inspection });
@@ -312,7 +312,7 @@ describe("the dispatch stage (dispatch §Requested versus active)", () => {
       const skipped: DispatchWorker = { worker: WORKER, skip };
       const { outcomes } = await run([skipped, worker()], queue);
       expect(outcomes[0]).toEqual({ ...WORKER, kind: "skipped", ...skip });
-      // Neither adoption nor the schedule is touched for it: its existing schedule stays as it is.
+      // Neither adoption nor the trigger is touched for it: its existing trigger stays as it is.
       // The next worker is still reconciled.
       expect(calls).toEqual({ adoption: 1, reconcile: [{ active: true }] });
       expect(outcomes[1]?.kind).toBe("active");
@@ -380,7 +380,7 @@ describe("the dispatch stage's repository registration (dispatch §Repository re
     expect(outcomes[0]).toEqual({ ...WORKER, kind: "not_requested" });
   });
 
-  test("a schedule that did not reconcile carries none: it fails the worker as before", async () => {
+  test("a trigger that did not reconcile carries none: it fails the worker as before", async () => {
     const { queue } = fakeQueue({ registration: UNREGISTERED, reconcileFails: true });
     const { outcomes } = await run([worker()], queue);
     expect(outcomes[0]?.kind).toBe("failed");

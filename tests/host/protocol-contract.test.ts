@@ -566,7 +566,7 @@ describe("dispatch reconcile with its repository registration, both sides", () =
   const projection = dispatchProjection(WORKER_HOSTNAME, true, true, []);
 
   /**
-   * A worker placing alpha, team/beta, gamma and delta, gamma not yet cloned, whose schedule
+   * A worker placing alpha, team/beta, gamma and delta, gamma not yet cloned, whose trigger
    * reconciles and whose Paseo, as 0.20.3 answers, already has alpha and refuses delta.
    */
   async function registeringWorker(): Promise<ProcessRunner> {

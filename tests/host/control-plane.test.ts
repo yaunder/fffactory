@@ -120,14 +120,13 @@ function endpoint(
 
 describe("host agents, the dispatcher's read of the backend's agents", () => {
   test("reads the agents as the backend's runs, from the selection point, within the activity's budget", async () => {
-    const { controlPlane, calls, budgets, environments } = endpoint({
+    const { controlPlane, calls, budgets } = endpoint({
       isRoot: false,
       answers: { runs: RUNS },
     });
     expect(await controlPlane.agents()).toEqual(AGENTS);
     expect(calls).toEqual([{ method: "runs" }]);
     expect(budgets).toEqual([ACTIVITY_BUDGET_MS]);
-    expect(environments).toEqual([undefined]);
   });
 
   test("passes the backend's unknown agents on as they are", async () => {

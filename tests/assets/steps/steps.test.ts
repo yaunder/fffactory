@@ -22,7 +22,6 @@ const CONTROL_PLANE_SCRIPTS = [
 ];
 const DISPATCH_RUNTIME = [
   "src/host/dispatcher.ts",
-  "assets/steps/dispatch/dispatch-schedule.sh",
   "assets/steps/repositories/sync-repositories.sh",
 ];
 
