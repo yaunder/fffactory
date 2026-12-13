@@ -271,7 +271,7 @@ describe("the foreman step on the foreman's host (host protocol §The foreman st
     for (const command of commands()) expect(command).not.toContain("fffactory-foreman-tick");
   });
 
-  test("a changed interval rewrites the timer, still never enabling it", async () => {
+  test("a changed interval rewrites the timer and reloads systemd, still never enabling it", async () => {
     expect(await step(host().run)).toBeUndefined();
     const foreman = FOREMAN_HOST.foreman;
     if (foreman === undefined) throw new Error("expected the foreman");
@@ -283,6 +283,9 @@ describe("the foreman step on the foreman's host (host protocol §The foreman st
     expect(await step(run, hourly)).toBeUndefined();
     expect(await readFile(at(TICK_TIMER_UNIT), "utf8")).toBe(foremanTickTimerUnit("1h"));
     expect(commands()).toEqual(INSTALLED);
+    // The reload alone moves an enabled timer to the new interval: systemd re-reads the unit and
+    // a waiting timer recomputes its next run (host-protocol §The foreman step); no restart.
+    expect(commands()).toContain("/usr/bin/systemctl daemon-reload");
   });
 
   test("without an interval, writes no tick units, removing those there, the timer disabled first", async () => {

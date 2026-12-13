@@ -134,7 +134,7 @@ describe("the FFFlow/GitHub workflow-queue adapter", () => {
       protocol_version: 1 as const,
       state: "failed" as const,
       blockers: [],
-      reason: "dispatch schedule did not reconcile",
+      reason: "dispatch did not reconcile",
     };
     const { transport } = fakeTransport(completed(1, dispatchInspectionJson(failed)));
     expect(

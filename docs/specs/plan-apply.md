@@ -172,8 +172,8 @@ keeps Terraform's state lock as well.
      Repositories     one worker at a time
        ~ builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts
      Dispatch         after every readiness gate
-       ~ builder-1   remove the factory dispatch schedule if it exists
-     Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule
+       ~ builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill
+     Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger
 
    Saved as plan k3x9q2ab, until 2026-09-30T13:00:00.000Z.
 
@@ -203,26 +203,35 @@ keeps Terraform's state lock as well.
    ([An empty factory](#an-empty-factory)). A saved plan contains the dispatch
    projection; a record without it is damaged and is never applied.
 
-   Each worker's Dispatch row names, before its schedule action, the
+   Each worker's Dispatch row names, before its trigger action, the
    repositories factory.json places on it, which dispatch reconcile registers
    through the worker's execution backend
    ([dispatch §Repository registration](dispatch.md#repository-registration)):
 
    ```text
      Dispatch         after every readiness gate
-       ~ builder-1   register 3 placed repositories as Paseo projects; remove the factory dispatch schedule if it exists
-       ~ builder-2   register 1 placed repository as a Paseo project; install the dispatcher and skill, then reconcile …
+       ~ builder-1   register 3 placed repositories as Paseo projects; stop any foreman's tick; remove any legacy dispatch schedule and skill
+       ~ builder-2   register 1 placed repository as a Paseo project; remove any legacy dispatch schedule and skill, then enable the foreman's tick …
    ```
 
-   A worker placing none has the schedule action alone, as above: with nothing
+   A worker placing none has the trigger action alone, as above: with nothing
    placed the backend is asked nothing, so there is nothing to register. The
    count is the Repositories row's, from factory.json, so a saved plan, bound to
    factory.json's text, records nothing more for it. Apply performs only what
    the reviewed plan described: dispatch reconcile registers the placed
    checkouts present on disk and nothing else, and never deletes a project.
 
-   The foreman's host's row ends with its lanes, after its schedule
-   (`…, cwd /home/factory, lanes epic 2 and issue 1`): a change of them alone
+   The trigger action is what `dispatch reconcile` does
+   ([dispatch §Activation](dispatch.md#activation)): on the foreman's host with
+   dispatch requested, `remove any legacy dispatch schedule and skill, then
+   enable the foreman's tick with PROVIDER/MODEL, mode MODE`; on any other
+   host, or with dispatch not requested, `stop any foreman's tick; remove any
+   legacy dispatch schedule and skill`, worded for a host that never carries
+   the tick too. The projection's cron, timezone and
+   directory are no longer read, so the row no longer shows them.
+
+   The foreman's host's row ends with its lanes, after its launch settings
+   (`…, mode default, lanes epic 2 and issue 1`): a change of them alone
    changes this row, never the Control plane's
    ([dispatch §Activation](dispatch.md#activation)). A saved plan records them
    with the dispatch projection, and a requested one without them is damaged.
@@ -651,9 +660,9 @@ worker's power while apply runs.
       ~ builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts
         builder-2   skipped: stopped
     Dispatch         after every readiness gate
-      ~ builder-1   remove the factory dispatch schedule if it exists
+      ~ builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill
         builder-2   skipped: stopped
-    Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule
+    Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger
   ```
 
   The start command repeats the `--instance` and `--profile` the plan was
@@ -1381,8 +1390,8 @@ Instance  ~/test-factory/.fffactory/factory.json (nearest .fffactory/factory.jso
   Repositories     one worker at a time
     ~ test-builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts
   Dispatch         after every readiness gate
-    ~ test-builder-1   remove the factory dispatch schedule if it exists
-  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule
+    ~ test-builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill
+  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger
 
 Apply this plan? Only "yes" applies it: yes
 
@@ -1843,8 +1852,8 @@ factory.json's pin was not moved: it still pins the release it pinned.
      Repositories     one worker at a time
        ~ builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts
      Dispatch         after every readiness gate
-       ~ builder-1   remove the factory dispatch schedule if it exists
-     Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule
+       ~ builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill
+     Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger
 
    Move the pin and apply this plan? Only "yes" does: yes
    ```

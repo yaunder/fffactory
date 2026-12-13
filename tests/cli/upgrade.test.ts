@@ -129,8 +129,8 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       "  Repositories     one worker at a time",
       "    ~ builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts",
       "  Dispatch         after every readiness gate",
-      "    ~ builder-1   remove the factory dispatch schedule if it exists",
-      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule",
+      "    ~ builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill",
+      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger",
       "",
     ]);
     // The pin is written first, then the worker installs: the Applying section says so as it

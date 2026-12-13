@@ -3,6 +3,7 @@ import type { DispatchGate } from "./dispatch-readiness";
 import { DISPATCH_GATES } from "./dispatch-readiness";
 import { HOST_PROTOCOL_VERSION, remoteCommand, WORKER_PATHS } from "./host-protocol";
 import { type DispatchSettings, isRepositoryKey, type Lanes, readLanes } from "./instance";
+import { SENTENCE } from "./protocol-fields";
 import {
   parseRepositoryRegistration,
   type RepositoryRegistration,
@@ -335,11 +336,16 @@ function parsedInspection(
   return undefined;
 }
 
+/**
+ * A failed inspection, its reason fffactory's words as every reason a worker gives the CLI is
+ * (`SENTENCE`: printable ASCII, one line, at most 400 characters), and never blank; any other
+ * invalidates the document, as a foreman target's or a last tick's does.
+ */
 function failedInspection(
   reason: unknown,
   blockers: DispatchGate[],
 ): RecordedInspection | undefined {
-  return typeof reason === "string" && NON_EMPTY.test(reason)
+  return typeof reason === "string" && SENTENCE.test(reason) && NON_EMPTY.test(reason)
     ? { protocol_version: HOST_PROTOCOL_VERSION, state: "failed", blockers, reason }
     : undefined;
 }

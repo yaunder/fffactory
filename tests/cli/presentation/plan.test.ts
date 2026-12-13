@@ -133,8 +133,8 @@ describe("the plan section (plan-apply §Plan)", () => {
       "  Repositories     one worker at a time",
       "    ~ builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts",
       "  Dispatch         after every readiness gate",
-      "    ~ builder-1   remove the factory dispatch schedule if it exists",
-      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule",
+      "    ~ builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill",
+      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger",
     ]);
   });
 
@@ -232,9 +232,9 @@ describe("the plan section (plan-apply §Plan)", () => {
       "    ~ builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts",
       "      builder-2   skipped: stopped",
       "  Dispatch         after every readiness gate",
-      "    ~ builder-1   remove the factory dispatch schedule if it exists",
+      "    ~ builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill",
       "      builder-2   skipped: stopped",
-      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule",
+      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger",
     ]);
   });
 
@@ -265,19 +265,19 @@ describe("the plan section (plan-apply §Plan)", () => {
     ]);
     expect(lines.slice(-3, -1)).toEqual([
       "  Dispatch         after every readiness gate",
-      "    ~ builder-1   install the dispatcher and skill, then reconcile */15 * * * * UTC with codex/configured-model, mode workspace-write, cwd /home/factory, lanes epic 2 and issue 0",
+      "    ~ builder-1   remove any legacy dispatch schedule and skill, then enable the foreman's tick with codex/configured-model, mode workspace-write, lanes epic 2 and issue 0",
     ]);
   });
 
   test.each([
-    [0, "remove the factory dispatch schedule if it exists"],
+    [0, "stop any foreman's tick; remove any legacy dispatch schedule and skill"],
     [
       1,
-      "register 1 placed repository as a Paseo project; remove the factory dispatch schedule if it exists",
+      "register 1 placed repository as a Paseo project; stop any foreman's tick; remove any legacy dispatch schedule and skill",
     ],
     [
       3,
-      "register 3 placed repositories as Paseo projects; remove the factory dispatch schedule if it exists",
+      "register 3 placed repositories as Paseo projects; stop any foreman's tick; remove any legacy dispatch schedule and skill",
     ],
   ])(
     "a worker placing %d repositories has the Dispatch row name their registration",
@@ -411,7 +411,7 @@ describe("data in the plan is shown verbatim (cli output §Layout blocks)", () =
       },
     ],
   });
-  const DISPATCH = `install the dispatcher and skill, then reconcile */15 * * * * UTC with codex/a\`model, mode workspace-write, cwd ${ODD}, lanes epic 1 and issue 1`;
+  const DISPATCH = `remove any legacy dispatch schedule and skill, then enable the foreman's tick with codex/a\`model, mode workspace-write, lanes epic 1 and issue 1`;
 
   test("the factory name and dispatch values keep their backticks, plain and in color", () => {
     const lines = plain(planSection(odd, {}));
@@ -486,8 +486,8 @@ describe("what `fffactory plan` prints after the plan (plan-apply §Plan, §Save
       "  Repositories     one worker at a time",
       "    ~ builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts",
       "  Dispatch         after every readiness gate",
-      "    ~ builder-1   remove the factory dispatch schedule if it exists",
-      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule",
+      "    ~ builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill",
+      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger",
       "",
       "Saved as plan k3x9q2ab, until 2026-09-30T13:00:00.000Z.",
       "",

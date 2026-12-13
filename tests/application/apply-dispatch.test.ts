@@ -10,8 +10,8 @@ import {
   registrationGap,
 } from "../../src/application/apply-dispatch";
 import type { WorkflowAdoption, WorkflowQueue } from "../../src/application/workflow-queue";
-import { DISPATCH_GATES, type DispatchGate } from "../../src/domain/dispatch-readiness";
 import type { DispatchInspection, DispatchProjection } from "../../src/domain/dispatch-projection";
+import { DISPATCH_GATES, type DispatchGate } from "../../src/domain/dispatch-readiness";
 import type { HostKey } from "../../src/domain/instance";
 import { describeNextAction, enrollmentNextAction } from "../../src/domain/readiness";
 import {
@@ -222,6 +222,20 @@ describe("the dispatch stage (dispatch §Requested versus active)", () => {
     expect(outcomes.map((outcome) => outcome.kind)).toEqual(["failed", "not_requested"]);
   });
 
+  test("a failed reconcile's next action points at the reason status shows, the trigger's or Paseo's (dispatch §Activation)", async () => {
+    const { queue } = fakeQueue({ reconcileFails: true });
+    const { outcomes } = await run([worker()], queue);
+    expect(outcomes[0]).toEqual({
+      ...WORKER,
+      kind: "failed",
+      summary: `Reconciling dispatch on ${HOSTNAME} failed: paseo schedule create failed`,
+      nextAction:
+        `Read the dispatch reason \`fffactory status\` shows for ${HOSTNAME}: the foreman's ` +
+        "tick timer, a legacy dispatch schedule or skill left over, or Paseo " +
+        "(`systemctl status paseo.service`); then rerun `fffactory apply`",
+    });
+  });
+
   test.each([
     [
       worker(),
@@ -251,7 +265,7 @@ describe("the dispatch stage (dispatch §Requested versus active)", () => {
 
       expect(outcomes[0]).toMatchObject({
         kind: "failed",
-        nextAction: expect.stringContaining("rerun `fffactory apply`"),
+        nextAction: `Compare the dispatch \`fffactory status\` shows for ${HOSTNAME} with factory.json, then rerun \`fffactory apply\``,
       });
     },
   );

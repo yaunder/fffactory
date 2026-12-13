@@ -27,7 +27,7 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   and read back by the CLI side over the transport. `foreman-before-tick.json`, an older
   worker's without `tick`, is read by the CLI side only.
   `dispatch-registered.json` is a reconcile's inspection with its repository registration:
-  `dispatch reconcile` produces it from a scripted schedule and Paseo, and the CLI reads it,
+  `dispatch reconcile` produces it from a scripted timer and Paseo, and the CLI reads it,
   also through the `WorkflowQueue`; `dispatch-before-registration.json`, an older worker's
   without it, is read by the CLI side only.
   `activity-agents.json` is also what `host agents` prints, and the dispatcher's test
@@ -143,6 +143,14 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   `dispatch.test.ts` covers the activator's adoption over a scripted runner. The foreman's
   tick (`runForemanTick`) runs over the same world, from any directory, its record read back
   from the temporary root's `LAST_TICK` by its own reader.
+- `systemd-trigger.test.ts` runs the systemd trigger over a scripted `/usr/bin/systemctl` whose
+  `enable --now`, `disable --now` and `stop` change the timer it reports, a fake `LegacySchedule`
+  (present or not, its answers given), the legacy skill (or links in its place to directories
+  elsewhere, which must survive) and the tick's units laid out under the temporary root: the
+  cutover's order recorded with systemctl's commands, and the selection point over Paseo's auth
+  wrapper. `dispatch.test.ts` also runs the endpoint over the production selection
+  (`cutoverWorker`: Paseo's schedules and projects and systemd's timer, every command recorded),
+  so a reconcile, teardown's stop and an inspection's drift go end to end through the trigger.
 - `paseo-trigger.test.ts` runs the Paseo trigger over a scripted runner: the reconciler's exact
   command, timeout and environment (`PASEO_HOME` and `FACTORY_PASEO_BIN` set there, and nowhere
   else: the adoption probe's command in `dispatch.test.ts` carries neither), and its answer, as
@@ -150,7 +158,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
 - `paseo-backend.test.ts` runs the Paseo adapter over a scripted runner: Paseo's own arguments
   after the auth wrapper, however it was run (from root by `runuser`, or as `factory`), answered
   as Paseo 0.20.3 prints them (`project ls` and `project create`, the agent lists, a work's
-  labelled list and each agent's inspection, and `run`'s `agentId`), and setup and `systemctl`.
+  labelled list and each agent's inspection, `run`'s `agentId`, and the legacy schedule's
+  `schedule ls` and `schedule delete`), and setup and `systemctl`.
   It asserts each command, environment (the caller's as given, the launch's without
   `PASEO_AGENT_ID` and `PASEO_WORKSPACE_ID`), directory, budget and setup input; checks the hash
   setup is sent with `bcryptjs`'s `compareSync`; and searches every argument, environment value,

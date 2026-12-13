@@ -29,7 +29,6 @@ import {
   hostMachineAddress,
   type PlannedArchive,
   type PlannedControlPlane,
-  type ReviewedDispatch,
   type PlannedRepositories,
   type PlannedWorker,
   type PlanReview,
@@ -37,6 +36,7 @@ import {
   type PoweredDownWorker,
   type ResizeGuard,
   type ResourceChange,
+  type ReviewedDispatch,
   type SavedPlan,
   type StaleReason,
   type UnexpectedPlan,
@@ -268,19 +268,21 @@ function lanesShown(lanes: ReviewedDispatch["lanes"]): string[] {
   return lanes === null ? [] : [`, lanes epic ${lanes.epic} and issue ${lanes.issue}`];
 }
 
+/**
+ * What dispatch reconcile does on the worker (`docs/specs/dispatch.md` §Activation): the legacy
+ * Paseo schedule and skill removed, then the foreman's tick enabled, launching with the settings
+ * shown, or any stopped, worded for a host that never carries it too. The schedule's cron,
+ * timezone and directory are no longer read.
+ */
 function dispatchChange({ requested, schedule, lanes, registers }: ReviewedDispatch): Inline {
   const registering = registration(registers);
   if (!requested || schedule === null)
-    return `${registering}remove the factory dispatch schedule if it exists`;
+    return `${registering}stop any foreman's tick; remove any legacy dispatch schedule and skill`;
   return [
-    `${registering}install the dispatcher and skill, then reconcile `,
-    verbatim(`${schedule.cron} ${schedule.timezone}`),
-    " with ",
+    `${registering}remove any legacy dispatch schedule and skill, then enable the foreman's tick with `,
     verbatim(`${schedule.provider}/${schedule.model}`),
     ", mode ",
     verbatim(schedule.mode),
-    ", cwd ",
-    verbatim(schedule.cwd),
     ...lanesShown(lanes),
   ];
 }
@@ -301,7 +303,7 @@ function dispatchRows(plans: readonly ReviewedDispatch[], stopped: readonly Host
     {
       label: "Verification",
       value:
-        "end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule",
+        "end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger",
     },
   ];
 }

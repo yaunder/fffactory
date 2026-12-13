@@ -27,7 +27,7 @@ Paseo health (the control-plane stage).
 
 factory.json requests dispatch on the [foreman](foreman.md#placement)'s host
 alone, with `foreman.dispatch.enabled`; every other host is sent the
-not-requested projection, which removes any schedule it had. A request is not
+not-requested projection, which stops any trigger it had. A request is not
 activation: apply activates dispatch only when every gate below
 passes, and keeps it inactive otherwise. Because activation is automatic once
 the gates pass, no second command is needed — a later `fffactory apply`
@@ -112,14 +112,24 @@ nothing synchronizes).
 ## Activation
 
 When every gate passes, the stage activates dispatch by reconciling the
-factory-owned Paseo schedule ([dispatch trigger](dispatch-trigger.md)) through
-the `WorkflowQueue`, a **live** change
+[trigger](dispatch-trigger.md), the foreman's tick timer, through the
+`WorkflowQueue`'s `dispatch reconcile`, a **live** change
 ([control-plane §Change classification](control-plane.md#change-classification)):
-it never restarts the daemon, so it never interrupts an active agent. Reconciling
-reports whether it changed anything; when the schedule already matches, nothing
-changes, so **rerunning apply with an active agent is a no-op for Paseo and the
-agent** — the stage holds no control-plane port and never restarts the daemon.
-When a gate fails, the stage reconciles dispatch to inactive, keeping it off.
+it never restarts the daemon, so it never interrupts an active agent. That
+reconcile first removes what the Paseo trigger of a release before the cutover
+left, whenever present, active or not: the `factory-dispatch` Paseo schedule
+and the installed dispatch skill
+([dispatch trigger §The cutover](dispatch-trigger.md#the-cutover)). Then an
+active projection enables and starts `fffactory-foreman-tick.timer`, only once
+the schedule is gone, so no tick from it overlaps the foreman's; any other
+projection disables and stops it, and a tick in flight finishes. No Paseo
+schedule is created. Reconciling reports whether it changed anything; when the
+trigger already matches, nothing changes, so **rerunning apply with an active
+agent is a no-op for Paseo and the agent** — the stage holds no control-plane
+port and never restarts the daemon. When a gate fails, the stage reconciles
+dispatch to inactive, keeping it off. Tested in `tests/host/dispatch.test.ts`
+and `tests/host/systemd-trigger.test.ts` (the order asserted: schedule and
+skill removed, then the timer enabled).
 
 The projection the foreman's host is sent, active or pending, carries its
 slots beside its schedule: `lanes`, the host's own `hosts[].lanes`
@@ -127,9 +137,9 @@ slots beside its schedule: `lanes`, the host's own `hosts[].lanes`
 every other host is sent the not-requested projection, `lanes: null`, whatever
 its own. A change of the foreman's host's lanes alone changes only this
 projection: the plan shows a dispatch change, the worker's host projection and
-Paseo unchanged, and the reconcile persists the new projection, the trigger's
-schedule matching as it was. The plan's Dispatch row shows them after the
-schedule, `lanes epic 2 and issue 1`
+Paseo unchanged, and the reconcile persists the new projection, the trigger
+matching as it was. The plan's Dispatch row shows them after the launch
+settings, `lanes epic 2 and issue 1`
 ([plan and apply §Plan](plan-apply.md#plan)).
 
 The dispatcher reads its projection with the same strict parser, so a
@@ -160,21 +170,21 @@ Each worker's dispatch outcome is one of:
 
 | Outcome | When |
 | --- | --- |
-| `not_requested` | factory.json does not request dispatch on the host; any existing factory schedule is removed. |
-| `active` | Every gate passed; the schedule was reconciled. `changed` is false when it already matched. |
+| `not_requested` | factory.json does not request dispatch on the host; the foreman's tick timer, if there, is disabled, and any legacy schedule or skill removed. |
+| `active` | Every gate passed; the trigger was reconciled: the timer enabled and running. `changed` is false when it already matched. |
 | `pending` | A gate blocks dispatch; it was kept inactive, with the blocking gates and their next actions. |
-| `failed` | Reconciling the schedule did not complete; the schedule may be unchanged. |
-| `skipped` | An earlier stage skipped the worker; it was sent nothing and its schedule left as it is ([below](#skipped-workers)). |
-| `stopped` | Its machine is stopped ([plan and apply §Stopped workers](plan-apply.md#stopped-workers)); it was sent nothing and its schedule left as it is. Not a skip: it keeps the stage `active` and apply's exit 0. |
+| `failed` | Reconciling the trigger did not complete; the trigger may be unchanged. Its next action points at the worker's reason, which `fffactory status` shows ([status §Workers](status.md#workers)): ``Read the dispatch reason `fffactory status` shows for HOSTNAME: the foreman's tick timer, a legacy dispatch schedule or skill left over, or Paseo (`systemctl status paseo.service`); then rerun `fffactory apply` ``. A worker that answered another state than the gates decided is ``Compare the dispatch `fffactory status` shows for HOSTNAME with factory.json, then rerun `fffactory apply` ``. |
+| `skipped` | An earlier stage skipped the worker; it was sent nothing and its trigger left as it is ([below](#skipped-workers)). |
+| `stopped` | Its machine is stopped ([plan and apply §Stopped workers](plan-apply.md#stopped-workers)); it was sent nothing and its trigger left as it is. Not a skip: it keeps the stage `active` and apply's exit 0. |
 
 ### Skipped workers
 
 The stage reconciles only a worker the earlier stages left it able to: one
 the workers stage installed and the tailnet still locates. Any other worker is
 `skipped` before any gate is read: no adoption check, no projection, so
-whatever schedule it has stays as it is and the next apply reconciles it.
-Gating it instead would read its unverified release as failing and remove a
-schedule that was dispatching fine. Its reason (`DispatchSkip`,
+whatever trigger it has stays as it is and the next apply reconciles it.
+Gating it instead would read its unverified release as failing and stop a
+trigger that was dispatching fine. Its reason (`DispatchSkip`,
 `src/application/apply-dispatch.ts`) is one of:
 
 | Reason | When | Summary and next action |
@@ -198,12 +208,14 @@ teardown` stops it on every running worker before it destroys anything
 reconciles that host's **not-requested** projection through the
 `WorkflowQueue`'s `dispatch reconcile`, the same activator operation and
 document apply sends a host factory.json requests no dispatch on
-(`notRequestedDispatchProjection`, `src/domain/dispatch-projection.ts`), so the
-reconciler removes the `factory-dispatch` schedule as a not-requested
-projection already does. Like any reconcile it is a live change: it never
-restarts Paseo or interrupts an active agent, and an agent dispatch already
-started keeps running. It reads no gate and no adoption, and sends the worker
-nothing else.
+(`notRequestedDispatchProjection`, `src/domain/dispatch-projection.ts`), so on
+the foreman's host the trigger disables and stops the foreman's tick timer, as
+a not-requested projection already does, and on every worker removes any legacy
+schedule or skill left ([Activation](#activation)). Stopping reaches the
+foreman with no command of its own. Like any reconcile it is a live change: it
+never restarts Paseo or interrupts an active agent; a tick in flight finishes,
+and an agent dispatch already started keeps running. It reads no gate and no
+adoption, and sends the worker nothing else.
 
 The projection can only be built as not requested. The parser accepts no
 `active` projection without a request, and a requested inactive projection must
@@ -212,8 +224,9 @@ name a blocker, which stopping is not: so it is `requested: false`,
 requests.
 The CLI builds `tests/host/fixtures/dispatch-not-requested.json` byte for byte
 (`tests/host/protocol-contract.test.ts`); the worker's endpoint
-(`tests/host/dispatch.test.ts`) and the schedule reconciler
-(`test_dispatch_schedule.py`) take that very file and remove the schedule:
+(`tests/host/dispatch.test.ts`, over a fake trigger and over the worker's own
+trigger selection, the timer disabled) and the schedule reconciler
+(`test_dispatch_schedule.py`) take that very file and stop dispatch:
 
 ```json
 {
@@ -232,27 +245,29 @@ in one of:
 
 | Result | When |
 | --- | --- |
-| `stopped` | The worker reports dispatch `not_requested` and changed something: it held another projection or a schedule. |
-| `already stopped` | The worker reports dispatch `not_requested` and changed nothing: it already held this projection and no schedule. |
-| `failed` | Reconciling did not complete (an unreachable worker, a schedule that did not reconcile, an answer that is not the protocol's), or the worker reported any state other than `not_requested`. Its reason is fffactory's short words, never Paseo's output; the schedule may be unchanged. |
+| `stopped` | The worker reports dispatch `not_requested` and changed something: it held another projection, an enabled timer or a legacy schedule or skill. |
+| `already stopped` | The worker reports dispatch `not_requested` and changed nothing: it already held this projection and its trigger matched. |
+| `failed` | Reconciling did not complete (an unreachable worker, a trigger that did not reconcile, an answer that is not the protocol's), or the worker reported any state other than `not_requested`. Its reason is fffactory's short words, never Paseo's or systemd's output; the trigger may be unchanged. |
 
 factory.json is not changed. `fffactory apply` reconciles dispatch from it as
 usual, so it restarts dispatch on a host that requests it once its gates pass;
 until then `status` reports that host's dispatch as not matching factory.json
 and names `fffactory apply`. Stopping is not a pause: no command but teardown
-uses it, and `worker stop` and `worker terminate` still leave the schedule as
+uses it, and `worker stop` and `worker terminate` still leave the trigger as
 it is.
 
 ## The dispatcher and skill
 
 The dispatcher is the release's own `fffactory`: `fffactory host dispatch run`
 ([host protocol §dispatch run](host-protocol.md#dispatch-run)). The dispatch
-skill ships in the release assets (`assets/steps/dispatch/skill/`), beside the
-trigger's schedule reconciler. When dispatch becomes active, the root-owned host
-dispatch endpoint installs the skill in the `factory` account's canonical
-`.agents/skills/dispatch` directory, with Claude Code's `.claude/skills/dispatch`
-as a link to it; the skill runs `/opt/fffactory/current/bin/fffactory host
-dispatch run` as `factory` from the declared dispatch directory. That reconcile
+skill still ships in the release assets (`assets/steps/dispatch/skill/`), beside
+the Paseo trigger's schedule reconciler, until both are removed
+([#221](https://github.com/yaunder/fffactory/issues/221)), but since the cutover
+nothing installs it: every `dispatch reconcile` removes the skill an earlier
+release installed in the `factory` account's `.agents/skills/dispatch`, with
+Claude Code's `.claude/skills/dispatch` link to it, and the Paseo schedule that
+started it ([Activation](#activation)), so nothing runs `host dispatch run`; the
+foreman's tick timer runs `host foreman tick` instead. An active reconcile
 also removes `/usr/local/bin/factory-dispatch`, the Python dispatcher a release
 before [#142](https://github.com/yaunder/fffactory/issues/142) installed and
 its skill ran (`TODO(re-evaluate when no worker runs a release from before
@@ -294,11 +309,13 @@ moves against it until then).
 An existing worker reaches the new dispatcher with `fffactory upgrade` and
 `apply`: the workers stage activates the release, whose `fffactory` still
 answers the Python dispatcher's `host agents`, so a tick between the stages
-still runs; the dispatch stage's reconcile then installs the new skill and
-removes the Python program. A Python tick may still be running then, under its
-own lock, `$PASEO_HOME/factory-dispatch.lock`
-(`/home/factory/.paseo/factory-dispatch.lock`): while that directory is there,
-each new tick also takes that lock, so it never overlaps the Python tick
+still runs; the dispatch stage's reconcile then removes the Python program,
+the legacy skill and the Paseo schedule, and only then enables the foreman's
+tick timer. A tick the old schedule started may still be running then, under
+its own lock, `$PASEO_HOME/factory-dispatch.lock`
+(`/home/factory/.paseo/factory-dispatch.lock`), or `dispatch.lock`: while that
+directory is there, each foreman's tick also takes that lock, and a held lock
+skips it, so it never overlaps the old tick
 (`TODO(re-evaluate when no worker runs a release from before #142)`). The
 activator does not change.
 
@@ -326,15 +343,17 @@ runs on the foreman's host, the only host whose dispatch projection is active
 ([foreman §Placement](foreman.md#placement)), and launches on any target, its
 own host among them. Its pure rules are `src/domain/dispatch-policy.ts`, its
 reads and launches `src/host/dispatcher.ts`. Two entry points run the one
-tick: `host dispatch run`
-([host protocol §dispatch run](host-protocol.md#dispatch-run)), which the
-dispatch skill runs from the Paseo schedule, and `host foreman tick`
+tick: `host foreman tick`
 ([host protocol §foreman tick](host-protocol.md#foreman-tick)), which the
-foreman's tick timer runs once the cutover enables it, installed dormant until
-then ([foreman §The tick](foreman.md#the-tick): no working directory check,
+foreman's tick timer runs once `dispatch reconcile` enables it ([foreman §The
+tick](foreman.md#the-tick): no working directory check,
 launch settings from the foreman's configuration, its gates and a held lock
-skipping it, each tick recorded). Below is `host dispatch run`'s. In order,
-it:
+skipping it, each tick recorded), and `host dispatch run`
+([host protocol §dispatch run](host-protocol.md#dispatch-run)), which the
+dispatch skill ran from the Paseo schedule and which nothing starts since the
+cutover, until it is removed
+([#221](https://github.com/yaunder/fffactory/issues/221)). Below is `host
+dispatch run`'s. In order, it:
 
 1. Refuses root. Reads the foreman's configuration,
    `/etc/fffactory/foreman.json`
@@ -734,14 +753,15 @@ repository the foreman's configuration carries, placed on any target, with the
 active release's FFFlow checker, as `factory`, launches no work, and answers
 the keys of those that failed, which the adapter passes to the gate
 ([Adoption across targets](#adoption-across-targets)). Reconcile streams the canonical desired
-projection on standard input. The worker installs the release assets, drops to
-`factory` for Paseo and repository operations, persists the projection and
-observed result, and reports `active` only after the real schedule matches.
-Pending and not-requested projections actively remove a previous schedule.
+projection on standard input. The worker removes the legacy dispatcher, skill
+and schedule, drops to `factory` for Paseo and repository operations, persists
+the projection and observed result, and reports `active` only after the real
+trigger, the foreman's tick timer, matches. Pending and not-requested
+projections actively disable a previous timer.
 Every reconcile then registers the placed checkouts through the worker's
 execution backend ([Repository registration](#repository-registration)) and
 returns its result in the inspection, which the adapter passes on unchanged.
-A [skipped worker](#skipped-workers) is sent no projection, so its schedule is
+A [skipped worker](#skipped-workers) is sent no projection, so its trigger is
 left as it is.
 The adapter never invokes a removed v1 command or an arbitrary sudo command.
 
@@ -855,8 +875,8 @@ exits 2.
 
 Tested in `tests/application/apply-dispatch.test.ts` (every gate, skipped and
 stopped workers, and the registration each reconciled outcome carries, none
-from an older worker or a schedule that did not reconcile, and the gap a failed
-checkout leaves) and `tests/application/verify-factory.test.ts` (each verdict,
+from an older worker or a schedule that did not reconcile, the gap a failed
+checkout leaves, and a failed outcome's next actions) and `tests/application/verify-factory.test.ts` (each verdict,
 skips and stopped workers, and a registration gap leaving a worker not ready
 with its dispatch verdict unchanged).
 
@@ -885,9 +905,10 @@ With dispatch, the per-worker readiness progression
 `initialized -> … -> usable -> dispatch pending or active`. Apply reports the
 dispatch state and, when pending, the blocking gates and their next actions.
 `status` calls the fixed `dispatch inspect` activator operation, which reads the
-persisted result and checks the actual schedule without changing it. It shows
-`active`, `pending`, `not_requested` or a failed/unreadable state and the
-persisted blockers; a requested host is never reported active from the
+persisted result and checks the actual trigger, the foreman's tick timer and
+any legacy schedule or skill left over, without changing it. It shows
+`active`, `pending`, `not_requested` or a failed/unreadable state, with what
+drifted, and the persisted blockers; a requested host is never reported active from the
 configuration flag alone.
 
 ## Layer mapping
@@ -901,14 +922,15 @@ configuration flag alone.
 | The end-to-end verification stage | application | `src/application/verify-factory.ts` |
 | The FFFlow/GitHub adapter over `HostTransport` | infrastructure | `src/infrastructure/ffflow-github-workflow-queue.ts` |
 | The versioned desired and observed dispatch documents, the not-requested projection that stops dispatch and how stopping ended (`DispatchStop`) | domain (pure) | `src/domain/dispatch-projection.ts` |
-| The root endpoint, asset installation, privilege drop, persisted observation, the trigger reconciled and inspected through `DispatchTrigger`, and registering the placed checkouts present on disk after the schedule | host | `src/host/dispatch.ts` |
+| The root endpoint, the retired Python dispatcher's removal, privilege drop, persisted observation, the trigger reconciled and inspected through `DispatchTrigger`, and registering the placed checkouts present on disk after the trigger | host | `src/host/dispatch.ts` |
 | Dispatch policy: the placed repositories, which issues are standalone work (`standaloneIssue`), readiness, each lane's capacity by the busy rule against its configured slots (`capacityReached`), choosing a target among every target read (`tickTargets`, `targetChoice`, `takeSlot`) and the summary across targets (`targetsDispatchSummary`), the launch's names and invocation by kind (`workEpicInvocation`, `workIssueInvocation`, its TODO), the pickup comment and its marker's hold (`pickupComment`, `isPickupMarker`), and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
 | The dispatcher: the foreman's configuration (its factory, repositories and targets), epics and standalone issues (`epicTick`, `issueTick`), GitHub and Git reads as `factory`, dispatch's login and each epic's or issue's comments, the pickup comment posted after a launch, naming its target, its only GitHub write, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check on its own host (also in process from root for `dispatch adoption`), every target's runs read once through the dispatch-target port (`readTargets`, `DispatchTargets`, `hostTargets`), its candidates asked in turn to prepare and the run started on the prepared one, naming no backend's command; and a worker's preparation of a checkout on request (`prepareCheckout`, `host dispatch prepare`'s) | host | `src/host/dispatcher.ts` |
 | The preparation's document and its parser (`preparationJson`, `parsePreparation`) | domain (pure) | `src/domain/dispatch-preparation.ts` |
 | `host dispatch run [--adoption-only]` and `host dispatch prepare ALIAS --json [--hold]`, refused as root | host (driving) | `src/cli/commands/host.ts` |
 | The dispatch skill | release assets | `assets/steps/dispatch/skill/` |
 
-The trigger's seam, its Paseo adapter and the schedule reconciler's layers are in
+The trigger's seam, its systemd and Paseo adapters, the legacy cleanup and the
+schedule reconciler's layers are in
 [dispatch trigger §Layer mapping](dispatch-trigger.md#layer-mapping); the
 `ExecutionBackend` seam's, its adapter's and the registration result's in
 [execution backend §Layer mapping](execution-backend.md#layer-mapping). None of

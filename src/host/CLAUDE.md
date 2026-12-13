@@ -2,7 +2,7 @@
 
 What `fffactory host <subcommand>` does on a worker, where the operator's fffactory runs it
 over SSH as `fffactory-admin`, all but those run as `factory`: `host dispatch run`, which the
-dispatch skill runs on the foreman's host, `host foreman tick`, which the foreman's tick timer
+dispatch skill ran on the foreman's host before the cutover, `host foreman tick`, which the foreman's tick timer
 runs there, `host dispatch prepare`, which the foreman runs, `host agents`, which a release's Python dispatcher before #142 runs, and
 `host collect --once`, which the log archive's timer runs (`docs/specs/host-protocol.md`).
 Rules:
@@ -135,7 +135,8 @@ Rules:
 - The worker reaches its execution backend only through `ExecutionBackend` and its trigger only
   through `DispatchTrigger`, each chosen in one place, and the foreman another host's only through
   `DispatchTarget`; `paseo-backend.ts`, `paseo-remote.ts` and `paseo-trigger.ts` are the only code
-  here naming Paseo's behavior (`tests/execution-backend-boundary.test.ts`;
+  here naming Paseo's behavior (the systemd trigger removes the legacy schedule through the
+  `LegacySchedule` `paseo-backend.ts` gives it, never naming Paseo's CLI) (`tests/execution-backend-boundary.test.ts`;
   #93's quarantined names aside). A second backend or trigger is another adapter, never a branch
   in an endpoint.
 - `execution-backend.ts` is the worker's one execution-backend interface, `ExecutionBackend`
@@ -269,10 +270,28 @@ Rules:
 - `dispatch-trigger.ts` is the worker's `DispatchTrigger` (`docs/specs/dispatch-trigger.md`), a
   worker-side seam beside `ExecutionBackend`, not an `application/` port: `reconcile(projection)`
   to the projection the endpoint persisted first, and `inspect()` against it, each answering a
-  `TriggerInspection` (`active`, `absent`, `drift` with the trigger's identity, or `unknown` with
-  fffactory's reason; only `active` and `absent` match). `dispatchTrigger(system, timeoutMs)` is
-  the one place a trigger is chosen, hardwired to Paseo until a second adapter exists (its TODO).
-- `paseo-trigger.ts`, the Paseo trigger, runs the active release's `dispatch-schedule.sh` as
+  `TriggerInspection` (`active`, `absent`, `drift` with the trigger's identity and what differs in
+  fffactory's words, or `unknown` with fffactory's reason; only `active` and `absent` match).
+  `dispatchTrigger(system, timeoutMs)` is the one place a trigger is chosen, hardwired to the
+  foreman's tick timer, given `paseoLegacySchedule`, until a second adapter exists (its TODO).
+- `systemd-trigger.ts`, the systemd trigger (`systemdTrigger`, `docs/specs/dispatch-trigger.md`
+  §The foreman's tick timer), runs as root through the activator: every reconcile first removes
+  the legacy schedule (through the `LegacySchedule` port it is given) and the legacy skill
+  (`LEGACY_SKILL_PATHS`, the final link never followed, even to a directory elsewhere), then `/usr/bin/systemctl enable --now` the
+  tick's timer for an active projection only once nothing legacy remains, or `disable --now` it
+  for any other while its unit file is there, else `stop` it while systemd still reports it
+  active, whatever the cleanup found; it answers the timer as
+  `systemctl show` reports it. Inspection reads the persisted projection, then names each
+  difference in order (`the legacy dispatch schedule remains`, `the legacy dispatch skill
+  remains`, the timer's), each part it cannot read `unknown`. It never restarts the timer: the
+  `foreman` step's `daemon-reload` moves a waiting timer to a changed interval. The legacy cleanup
+  carries its TODO (the release after 0.1.0).
+- `paseo-backend.ts` also holds `paseoLegacySchedule`, the legacy dispatch schedule as the
+  systemd trigger asks it: `schedule ls --json` for every schedule named `factory-dispatch` or a
+  name beginning with it, each deleted by an ID Paseo accepts (`schedule delete ID --json`), as
+  `factory` through the auth wrapper within one budget, its failures in fffactory's words.
+- `paseo-trigger.ts`, the Paseo trigger, no longer chosen since the cutover and removed with its
+  reconciler (#221), runs the active release's `dispatch-schedule.sh` as
   `factory` (`runuser`, `env -i`) over the persisted projection, `--apply` or `--check`, and is
   the only worker code setting `PASEO_HOME` and `FACTORY_PASEO_BIN` (the auth wrapper's path). It
   believes the reconciler's `{host, status, schedule_id}`, read from the last non-empty line of
@@ -290,16 +309,18 @@ Rules:
   command ended (`ended`), never its output.
 - `host dispatch` runs only through the activator's fixed `adoption`, `reconcile` and
   `inspect` actions and shares that lock. Adoption is `dispatcher.ts`'s `rootAdoption`, its
-  answer naming the repositories that failed (`failed_repositories`). It installs only the
-  active release's assets (the skill; it removes the Python dispatcher an earlier release left at
-  `/usr/local/bin/factory-dispatch`, its TODO),
+  answer naming the repositories that failed (`failed_repositories`). It installs no asset: an
+  active reconcile removes the Python dispatcher an earlier release left at
+  `/usr/local/bin/factory-dispatch` (its TODO), and the trigger the legacy skill,
   persists canonical desired and observed state, and drops to `factory` for FFFlow and
   repository commands. It reaches the trigger only through `DispatchTrigger` from the one
   selection point, naming no trigger command or environment: on a reconcile it inspects the
   trigger only when the persisted projection is the one received, persists it, then reconciles
   unless that inspection matched; inspection checks the trigger before reporting active. It
   takes the selection point as a parameter only so its tests can give a fake trigger
-  (`tests/support/fake-dispatch-trigger.ts`).
+  (`tests/support/fake-dispatch-trigger.ts`). A failure carries the trigger's reason (`dispatch
+  trigger did not reconcile: REASON`, `dispatch trigger differs from its recorded state:
+  REASON`).
   After the trigger, every reconcile registers the manifest's placed checkouts present on disk
   as directories, none reached through a link from the repository root down, as sync refuses
   them, through the backend `executionBackend` chooses, never Paseo directly, and records the
@@ -375,7 +396,7 @@ Rules:
   within `FOREMAN_HEALTH_DEADLINE_MS` and the step's budget) gets `ok` from `/health` on the
   tailnet address `tailscaled.ts` reports and the unit is active. With the dispatch interval it
   also writes the tick's service and timer (`foremanTickUnitsOf`) before the reload, and never
-  enables, starts or names the timer to systemd (`dispatch reconcile` will); without one, those
+  enables, starts or names the timer to systemd (`dispatch reconcile` owns it); without one, those
   there are removed, the timer disabled first. Without the foreman, the tick's timer then the
   service disabled and stopped while their units are there, every file removed, nothing where
   none is.

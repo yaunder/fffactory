@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-  dispatchAdoptionExitCode,
   type DispatchInspection,
+  dispatchAdoptionExitCode,
   dispatchInspectionExitCode,
   dispatchInspectionJson,
   dispatchProjection,
@@ -166,6 +166,31 @@ describe("the versioned dispatch host protocol", () => {
         reason: "drift",
       }),
     ).toBe(1);
+  });
+
+  test("reads a failed one only with fffactory's words for its reason: printable, one line, bounded", () => {
+    const failed = (reason: unknown) =>
+      parseDispatchInspection(
+        JSON.stringify({ protocol_version: 1, state: "failed", blockers: [], reason }),
+      );
+    const bounded = "x".repeat(400);
+    expect(failed(bounded)).toEqual({
+      protocol_version: 1,
+      state: "failed",
+      blockers: [],
+      reason: bounded,
+    });
+    for (const reason of [
+      "",
+      " ",
+      "x".repeat(401),
+      "the timer\nrun this instead",
+      "the timer \u001b[31mred\u001b[0m",
+      "the timer\tis off",
+      "the timer is café",
+      7,
+    ])
+      expect(failed(reason)).toBeUndefined();
   });
 });
 

@@ -8,7 +8,6 @@
 import { describe, expect, test } from "bun:test";
 import { dispatchProjection } from "../../src/domain/dispatch-projection";
 import type { ApplySystem } from "../../src/host/apply";
-import { dispatchTrigger } from "../../src/host/dispatch-trigger";
 import { paseoTrigger } from "../../src/host/paseo-trigger";
 import type {
   ProcessOptions,
@@ -19,6 +18,7 @@ import { applyingSystem, WORKER_HOSTNAME } from "./worker-scenarios";
 
 const ROOT = "/worker";
 const TIMEOUT_MS = 15 * 60_000;
+const DIFFERS = "the dispatch schedule differs from the projection";
 const SETTINGS = {
   enabled: true,
   cron: "*/17 * * * *",
@@ -116,16 +116,6 @@ describe("the Paseo trigger's reconciler command", () => {
       expect(argv.some((item) => item.startsWith("HOME=/root"))).toBe(false);
     }
   });
-
-  test("the one selection point chooses the Paseo trigger", async () => {
-    const calls: string[][] = [];
-    const system = applyingSystem(ROOT, async (argv) => {
-      calls.push([...argv]);
-      return exited(0, answer("active", "schedule-1"));
-    });
-    await dispatchTrigger(system, TIMEOUT_MS).inspect();
-    expect(calls).toEqual([reconciler("--check")]);
-  });
 });
 
 describe("the reconciler's answer as the trigger's inspection", () => {
@@ -139,12 +129,12 @@ describe("the reconciler's answer as the trigger's inspection", () => {
     [
       "drifted, with the schedule it found",
       exited(1, answer("drift", "schedule-1")),
-      { state: "drift", identity: "schedule-1" },
+      { state: "drift", identity: "schedule-1", reason: DIFFERS },
     ],
     [
       "drifted, with none found",
       exited(1, answer("drift", null)),
-      { state: "drift", identity: null },
+      { state: "drift", identity: null, reason: DIFFERS },
     ],
     [
       "an answer on the last line, after other output",
@@ -237,6 +227,7 @@ describe("the reconciler's answer as the trigger's inspection", () => {
     ).toEqual({
       state: "drift",
       identity: "schedule-2",
+      reason: DIFFERS,
     });
     expect(
       await scripted(

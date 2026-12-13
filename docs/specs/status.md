@@ -102,7 +102,7 @@ Each worker reports its facts whatever stopped it:
 | `configuration` | The host configuration's SHA-256, `none`, `unreadable` or `unknown`. |
 | `installation` | The last install's state as the worker recorded it (`running`, `succeeded`, `failed`), `none`, `unreadable`, or `unknown` whenever the worker was not inspected. |
 | `repositories` | The last completed repository result: `synchronized`, `unresolved`, `none`, `unreadable`, or `unknown`; plus the unmanaged checkout paths when observed. |
-| `dispatch` | The persisted and schedule-checked dispatch result: `active`, `pending`, `not_requested`, `failed`, `none`, `unreadable` or `unknown`; plus gate blockers when observed. |
+| `dispatch` | The persisted and timer-checked dispatch result: `active`, `pending`, `not_requested`, `failed`, `none`, `unreadable` or `unknown`; plus gate blockers when observed. The worker's `dispatch inspect` checks it against the foreman's tick timer and any legacy Paseo schedule or skill left over ([dispatch trigger §The foreman's tick timer](dispatch-trigger.md#the-foremans-tick-timer)); a `failed` one carries the worker's reason, such as `dispatch trigger differs from its recorded state: the legacy dispatch skill remains`, which the worker's details show as `Dispatch: REASON`. A reason that is not printable ASCII on one line of at most 400 characters makes the document unreadable ([host protocol §The dispatch inspection document](host-protocol.md#the-dispatch-inspection-document)), so status never shows it. |
 | `enrollment` | Each account's enrollment as the last install's verification found it, with the next action status names for it ([readiness §Enrollment](readiness.md#enrollment)), or null. |
 | `activity` | The worker's agents in fffactory's states, read through the activity call alone ([control plane §Agent states](control-plane.md#agent-states)): `busy` while any agent is `working` or `needs_input`, `idle` when none is, `unknown` when they could not be read (with why) or were not read: a worker not reached, or without an active release. Every agent with its ID, its state and whether dispatch launched it. Reported, never judged: a busy worker is still ready. |
 
@@ -163,7 +163,7 @@ summary and next action, the rest its details, in this order:
 | Base software ready, but repositories are unresolved or have never synchronized | Resolve the reported checkouts or run `fffactory apply`. |
 | The repository result is unreadable or cannot be observed | Repair the worker with `fffactory apply`. |
 | Dispatch is requested and its checked result is pending | Resolve the reported gate blockers, then run `fffactory apply`. |
-| Dispatch has not been reconciled, differs from factory.json, or its result/schedule cannot be verified | Repair dispatch with `fffactory apply`. |
+| Dispatch has not been reconciled, differs from factory.json, or its result/trigger cannot be verified | Repair dispatch with `fffactory apply`. |
 
 The expected digest is that of the projection apply sends the host, built from
 factory.json's host for the pinned release by the same `projectHost`

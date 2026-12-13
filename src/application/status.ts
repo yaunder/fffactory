@@ -207,6 +207,11 @@ async function workerStatus(
   };
 }
 
+/** A failed dispatch's reason, the worker's in fffactory's words, such as what drifted. */
+function failureDetails(dispatch: DispatchInspection): string[] {
+  return dispatch.state === "failed" ? [`Dispatch: ${dispatch.reason}`] : [];
+}
+
 function assessDispatch(
   dispatch: DispatchInspection,
   requested: boolean,
@@ -237,7 +242,7 @@ function assessDispatch(
       dispatch.state === "active" || dispatch.state === "not_requested"
         ? "Dispatch does not match factory.json"
         : "Dispatch state could not be verified",
-    details: blockerDetails,
+    details: [...blockerDetails, ...failureDetails(dispatch)],
     nextAction: "Repair dispatch with `fffactory apply`, then rerun `fffactory status`.",
   };
 }

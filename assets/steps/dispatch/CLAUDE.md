@@ -13,9 +13,10 @@ launch, and the boundary whose allow-list names the reconciler and its test). On
 reconciler and its test name Paseo's behavior here: the skill stays backend-neutral, saying
 "the execution backend" where it means Paseo.
 
-- `skill/SKILL.md` is the dispatch skill. The host endpoint installs it into the
-  `factory` account's canonical `.agents/skills` directory and links Claude's
-  discovery path to it. It runs `/opt/fffactory/current/bin/fffactory host dispatch run`
+- `skill/SKILL.md` is the dispatch skill. Since the cutover (#219) nothing installs it: every
+  `dispatch reconcile` removes the copy an earlier release installed in the `factory`
+  account's `.agents/skills` directory and Claude's link to it (`src/host/systemd-trigger.ts`),
+  and it is deleted with the reconciler (#221). It runs `/opt/fffactory/current/bin/fffactory host dispatch run`
   from the declared dispatch directory; change the command, its output or its exit codes and
   the skill together. It is no longer a canonical repository skill: moving it here is why
   `scripts/repository-skills.sh` no longer lists `dispatch` in `expected_skills` and asserts

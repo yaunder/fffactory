@@ -97,8 +97,8 @@ const STAGES = [
   "  Repositories     one worker at a time",
   "    ~ builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts",
   "  Dispatch         after every readiness gate",
-  "    ~ builder-1   remove the factory dispatch schedule if it exists",
-  "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule",
+  "    ~ builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill",
+  "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger",
 ];
 /** What `fffactory plan` prints after the plan it saved as aaaaaaaa. */
 const SAVED = [
@@ -322,8 +322,8 @@ describe("fffactory plan (plan-apply §Plan)", () => {
       "  Repositories     one worker at a time",
       "    ~ builder-1   reconcile 1 placed repository as factory; preserve and report unmanaged checkouts",
       "  Dispatch         after every readiness gate",
-      "    ~ builder-1   register 1 placed repository as a Paseo project; install the dispatcher and skill, then reconcile */15 * * * * UTC with claude/configured-model, mode default, cwd /home/factory, lanes epic 1 and issue 1",
-      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule",
+      "    ~ builder-1   register 1 placed repository as a Paseo project; remove any legacy dispatch schedule and skill, then enable the foreman's tick with claude/configured-model, mode default, lanes epic 1 and issue 1",
+      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger",
     ]);
   });
 
@@ -332,8 +332,8 @@ describe("fffactory plan (plan-apply §Plan)", () => {
     expect(await run(["plan"], context)).toBe(0);
     const dispatch = out.indexOf("  Dispatch         after every readiness gate");
     expect(out[dispatch + 1]).toBe(
-      "    ~ builder-1   register 1 placed repository as a Paseo project; remove the factory " +
-        "dispatch schedule if it exists",
+      "    ~ builder-1   register 1 placed repository as a Paseo project; stop any foreman's " +
+        "tick; remove any legacy dispatch schedule and skill",
     );
   });
 
@@ -603,7 +603,7 @@ describe("fffactory plan (plan-apply §Plan)", () => {
       "    builder-1   skipped: stopped",
       "  Dispatch         after every readiness gate",
       "    builder-1   skipped: stopped",
-      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule",
+      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger",
       ...SAVED,
     ]);
   });

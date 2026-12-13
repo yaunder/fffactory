@@ -331,11 +331,13 @@ the tailnet grant
 
 ## Dispatching across targets
 
-The dispatcher's tick, `host dispatch run`, still runs on the foreman's host on
-its dispatch schedule, and dispatches across every target
-([dispatch §The dispatcher](dispatch.md#the-dispatcher)). The foreman's own
-entry point to the same tick, `host foreman tick`, is installed beside it,
-dormant ([§The tick](#the-tick)). Either way, the tick:
+The dispatcher's tick runs on the foreman's host, from its tick timer, as
+`host foreman tick` ([§The tick](#the-tick)), and dispatches across every
+target ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). `host
+dispatch run`, the same tick, which the Paseo schedule's dispatch skill ran,
+remains until it is removed
+([#221](https://github.com/yaunder/fffactory/issues/221)), but nothing starts
+it since the cutover. Either way, the tick:
 
 - it reads its repositories, its targets and every target's lanes from the
   foreman's configuration ([§Its configuration](#its-configuration)), never
@@ -495,15 +497,19 @@ tick's stays. Its `finished` dates it: a record older than the interval while
 the timer is enabled and active says the ticks since did not record. Nothing
 judges it.
 
-### Dormant
+### Enabled by dispatch reconcile
 
 The `foreman` install step writes the tick's service and timer on the
 foreman's host ([host protocol §The foreman step](host-protocol.md#the-foreman-step)),
-and never enables or starts the timer: until the cutover enables it
-(`TODO(re-evaluate when #219 ships): dispatch reconcile enables
-and disables the timer`), nothing runs `host foreman tick`, and dispatch keeps
-running from the Paseo schedule's `host dispatch run`, a one-worker factory's
-too.
+and never enables or starts the timer: it runs in apply's workers stage,
+before the dispatch stage's gates. The trigger is `dispatch reconcile`'s
+([dispatch trigger §The foreman's tick timer](dispatch-trigger.md#the-foremans-tick-timer)):
+an active projection, once every gate passes, removes the legacy Paseo
+schedule and skill, then enables and starts the timer; any other projection,
+teardown's stop included, disables and stops it, a tick in flight finishing.
+So the timer is enabled exactly while dispatch is active on the foreman's
+host, a one-worker factory's too, and `host foreman tick` is the one path
+that dispatches.
 
 Tested in `tests/host/dispatcher.test.ts` (the foreman's tick: dispatching from
 any directory with foreman.json's launch settings and recording it; the record

@@ -597,7 +597,6 @@ describe("dispatch reconcile with its repository registration, both sides", () =
       branch: "main",
     }));
     const files: [string, string][] = [
-      [`${WORKER_PATHS.activeRelease}/steps/dispatch/skill/SKILL.md`, "---\nname: dispatch\n---\n"],
       [
         REPOSITORY_MANIFEST_PATH,
         repositoryManifestJson(
@@ -621,17 +620,18 @@ describe("dispatch reconcile with its repository registration, both sides", () =
       stdout,
       stderr: "",
     });
-    // The schedule reconciler's last line, as it prints it for a schedule matching the projection.
-    const reconciled = JSON.stringify({
-      host: WORKER_HOSTNAME,
-      status: "active",
-      schedule_id: "schedule-1",
-      desired: { enabled: true, name: "factory-dispatch" },
-    });
-    const schedule = (argv: readonly string[]) =>
-      argv.some((item) => item.endsWith("/steps/dispatch/dispatch-schedule.sh"));
+    // The trigger: no legacy schedule left in Paseo, and the tick's timer enabled and running.
+    const trigger = (argv: readonly string[]) => {
+      const command = argv.join(" ");
+      if (command.endsWith("schedule ls --json")) return exited(0, "[]\n");
+      if (argv[0] !== "/usr/bin/systemctl") return undefined;
+      return command.includes(" show ")
+        ? exited(0, "UnitFileState=enabled\nActiveState=active\n")
+        : exited(0);
+    };
     return async (argv) => {
-      if (schedule(argv)) return exited(0, `${reconciled}\n`);
+      const answered = trigger(argv);
+      if (answered !== undefined) return answered;
       const project = argv.indexOf("project");
       if (argv[project + 1] === "ls")
         return exited(

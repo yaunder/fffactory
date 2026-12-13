@@ -15,7 +15,12 @@ import type { FactoryId, HostKey, Release, SecretReference } from "../../src/dom
 import { SecretMaterial } from "../../src/domain/secrets";
 import type { ApplySystem } from "../../src/host/apply";
 import { executionBackend } from "../../src/host/execution-backend";
-import { paseoAgentState, paseoBackend, pendingDecides } from "../../src/host/paseo-backend";
+import {
+  paseoAgentState,
+  paseoBackend,
+  paseoLegacySchedule,
+  pendingDecides,
+} from "../../src/host/paseo-backend";
 import type {
   ProcessOptions,
   ProcessOutcome,
@@ -1069,5 +1074,114 @@ describe("the execution backend selection", () => {
     expect(scripted.calls.map((call) => [call.argv, call.timeout])).toEqual([
       [[...asFactory(), "project", "ls", "--json"], 60_000],
     ]);
+  });
+});
+
+describe("the legacy dispatch schedule (docs/specs/dispatch-trigger.md §The cutover)", () => {
+  /** A row of `paseo schedule ls --json`, as the Paseo schedule reconciler read it. */
+  const schedule = (id: string, name: string) => ({ id, name, status: "active" });
+  const LIST = ["schedule", "ls", "--json"];
+
+  /** A scripted Paseo whose schedules are `rows` (or `ls`), deleted unless `remove` answers. */
+  function schedules(
+    rows: { id: string; name: string }[],
+    options: { ls?: ProcessOutcome; remove?: ProcessOutcome } = {},
+  ) {
+    let kept = [...rows];
+    const remove = (id: string | undefined) => {
+      kept = kept.filter((row) => row.id !== id);
+      return json({ id });
+    };
+    return recording((paseo) => {
+      if (paseo.join(" ") === LIST.join(" ")) return options.ls ?? json(kept);
+      if (paseo[0] !== "schedule" || paseo[1] !== "delete")
+        throw new Error(`unexpected Paseo command: ${paseo}`);
+      return options.remove ?? remove(paseo[2]);
+    });
+  }
+
+  test("finds one by its name, factory-dispatch or a name it begins, as factory through the wrapper, within the budget", async () => {
+    const scripted = schedules([schedule("s-1", "nightly"), schedule("s-2", "factory-dispatch")]);
+    expect(await paseoLegacySchedule(worker(scripted.run), BUDGET_MS).find()).toEqual({
+      state: "present",
+    });
+    expect(scripted.calls).toEqual([
+      { argv: [...asFactory(), ...LIST], timeout: BUDGET_MS, env: ROOT_ENV, stdin: undefined },
+    ]);
+  });
+
+  test("finds none among other schedules, or none at all", async () => {
+    for (const rows of [[schedule("s-1", "nightly")], []]) {
+      const scripted = schedules(rows);
+      expect(await paseoLegacySchedule(worker(scripted.run), BUDGET_MS).find()).toEqual({
+        state: "absent",
+      });
+    }
+  });
+
+  test("removes every one by its ID, and nothing else", async () => {
+    const scripted = schedules([
+      schedule("s-1", "factory-dispatch"),
+      schedule("s-2", "nightly"),
+      schedule("s-3", "factory-dispatch-old"),
+    ]);
+    expect(await paseoLegacySchedule(worker(scripted.run), BUDGET_MS).remove()).toEqual({
+      state: "absent",
+    });
+    expect(scripted.paseo()).toEqual([
+      LIST,
+      ["schedule", "delete", "s-1", "--json"],
+      ["schedule", "delete", "s-3", "--json"],
+    ]);
+  });
+
+  test("removing none deletes nothing", async () => {
+    const scripted = schedules([schedule("s-2", "nightly")]);
+    expect(await paseoLegacySchedule(worker(scripted.run), BUDGET_MS).remove()).toEqual({
+      state: "absent",
+    });
+    expect(scripted.paseo()).toEqual([LIST]);
+  });
+
+  test.each([
+    [
+      "exits non-zero",
+      exited(1, "", "daemon down"),
+      "listing Paseo's schedules exited with status 1",
+    ],
+    ["times out", { kind: "timed_out" } as ProcessOutcome, "listing Paseo's schedules timed out"],
+    ["is not a list", json({ schedules: [] }), "Paseo's schedule list was invalid"],
+    [
+      "lists a row without an ID it accepts",
+      json([{ id: "s 1; rm", name: "factory-dispatch" }]),
+      "Paseo's schedule list was invalid",
+    ],
+  ])("a list that %s is unknown in fffactory's words, deleting nothing", async (_, ls, reason) => {
+    const scripted = schedules([], { ls });
+    const legacy = paseoLegacySchedule(worker(scripted.run), BUDGET_MS);
+    expect(await legacy.find()).toEqual({ state: "unknown", reason });
+    expect(await legacy.remove()).toEqual({ state: "unknown", reason });
+    expect(scripted.paseo().filter((args) => args[1] === "delete")).toEqual([]);
+  });
+
+  test("a deletion that fails is unknown, with how it ended", async () => {
+    const scripted = schedules([schedule("s-1", "factory-dispatch")], {
+      remove: exited(1, "", "Schedule not found"),
+    });
+    expect(await paseoLegacySchedule(worker(scripted.run), BUDGET_MS).remove()).toEqual({
+      state: "unknown",
+      reason: "removing the legacy dispatch schedule exited with status 1",
+    });
+  });
+
+  test("its commands share the one budget", async () => {
+    let now = 0;
+    const scripted = schedules([schedule("s-1", "factory-dispatch")]);
+    const timed: ProcessRunner = async (argv, timeout, options) => {
+      now += 40_000;
+      return scripted.run(argv, timeout, options);
+    };
+    await paseoLegacySchedule(worker(timed, { now: () => new Date(now) }), BUDGET_MS).remove();
+    expect(scripted.calls.map((call) => call.timeout)).toEqual([BUDGET_MS, BUDGET_MS - 40_000]);
   });
 });

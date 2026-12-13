@@ -43,24 +43,24 @@ function adoptionResult(outcome: HostCommandOutcome): WorkflowAdoption {
 
 function reconcileResult(outcome: HostCommandOutcome): WorkflowReconcile {
   if (outcome.kind !== "completed")
-    return { kind: "failed", reason: `dispatch schedule reconcile ${outcome.kind}` };
+    return { kind: "failed", reason: `dispatch reconcile ${outcome.kind}` };
   const inspection = parseDispatchInspection(outcome.stdout);
   if (inspection === undefined)
-    return { kind: "failed", reason: "dispatch schedule reconcile returned invalid data" };
+    return { kind: "failed", reason: "dispatch reconcile returned invalid data" };
   if (
     inspection.state === "failed" ||
     inspection.state === "unreadable" ||
     inspection.state === "none"
   )
-    return { kind: "failed", reason: "dispatch schedule did not reconcile" };
+    return { kind: "failed", reason: "dispatch did not reconcile" };
   if (
     inspection.state !== "active" &&
     inspection.state !== "pending" &&
     inspection.state !== "not_requested"
   )
-    return { kind: "failed", reason: "dispatch schedule reconcile returned no state" };
+    return { kind: "failed", reason: "dispatch reconcile returned no state" };
   if (outcome.exitCode !== dispatchInspectionExitCode(inspection))
-    return { kind: "failed", reason: `dispatch schedule reconcile exited ${outcome.exitCode}` };
+    return { kind: "failed", reason: `dispatch reconcile exited ${outcome.exitCode}` };
   return { kind: "reconciled", changed: inspection.changed, inspection };
 }
 

@@ -34,6 +34,7 @@ import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
 import type { ApplySystem } from "./apply";
 import type { BackendLayout, ExecutionBackend } from "./execution-backend";
 import { ended } from "./failures";
+import type { LegacySchedule } from "./systemd-trigger";
 
 /** Paseo's own cost: `DAEMON_PASSWORD_BCRYPT_COST` in `@getpaseo/server`'s auth.js. */
 const PASEO_BCRYPT_COST = 12;
@@ -134,7 +135,7 @@ const PASEO_LAYOUT: BackendLayout = {
 // TODO(re-evaluate when no worker runs a release from before #142): stop taking RETIRED_DISPATCH_LOCK
 /**
  * The lock the Python dispatcher of releases before #142 holds for its tick, in Paseo's home. A
- * tick still running under it when an upgrade's dispatch reconcile swaps the skill must exclude
+ * tick still running under it when an upgrade's dispatch reconcile removes the skill must exclude
  * the next one, so the dispatcher takes it too while its directory is there.
  */
 export const RETIRED_DISPATCH_LOCK = `${PASEO_HOME}/factory-dispatch.lock`;
@@ -431,5 +432,65 @@ export function paseoBackend(
     reload: async () => failure(await paseo(["daemon", "reload"]), "Paseo reload"),
     restart: async () =>
       failure(await run(["/usr/bin/systemctl", "restart", "paseo.service"]), "Paseo restart"),
+  };
+}
+
+// TODO(re-evaluate when the release after 0.1.0 ships): drop the legacy schedule and skill cleanup
+/**
+ * The schedule the Paseo trigger kept, by the name its reconciler gave it, and every one whose
+ * name begins with it, as that reconciler found them.
+ */
+const LEGACY_SCHEDULE_NAME = "factory-dispatch";
+/** A schedule ID as Paseo 0.20 accepts one, so a listed ID is only ever passed as one. */
+const SCHEDULE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const INVALID_SCHEDULES = "Paseo's schedule list was invalid";
+
+/** A listed schedule's ID when it is a legacy one, null when not, undefined when invalid. */
+function legacyScheduleId(value: unknown): string | null | undefined {
+  const { id, name } = fields(value) ?? {};
+  if (typeof id !== "string" || !SCHEDULE_ID.test(id)) return undefined;
+  return typeof name === "string" && name.startsWith(LEGACY_SCHEDULE_NAME) ? id : null;
+}
+
+/** The legacy schedules' IDs `schedule ls --json` lists, or why they could not be read. */
+function legacyScheduleIds(outcome: ProcessOutcome): readonly string[] | string {
+  const failure = ended("listing Paseo's schedules", outcome);
+  if (failure !== undefined) return failure;
+  const rows = json(outcome.kind === "exited" ? outcome.stdout : "");
+  if (!Array.isArray(rows)) return INVALID_SCHEDULES;
+  const ids = rows.map(legacyScheduleId);
+  if (ids.includes(undefined)) return INVALID_SCHEDULES;
+  return ids.filter((id): id is string => typeof id === "string");
+}
+
+/**
+ * The legacy dispatch schedule (`docs/specs/dispatch-trigger.md` §The cutover) on `system`, as
+ * `factory` through the auth wrapper, every command within `budgetMs` from now: found by `schedule
+ * ls --json`, removed by `schedule delete ID --json`, each one there. Its answers are fffactory's
+ * words, never Paseo's output.
+ */
+export function paseoLegacySchedule(system: ApplySystem, budgetMs: number): LegacySchedule {
+  const runWithin = budgeted(system, budgetMs);
+  const cli = paseoCli(system, undefined);
+  const paseo: PaseoCommand = (args) => runWithin([...cli.argv, ...args], { env: cli.env });
+  const list = async () => legacyScheduleIds(await paseo(["schedule", "ls", "--json"]));
+  return {
+    async find() {
+      const ids = await list();
+      if (typeof ids === "string") return { state: "unknown", reason: ids };
+      return { state: ids.length > 0 ? "present" : "absent" };
+    },
+    async remove() {
+      const ids = await list();
+      if (typeof ids === "string") return { state: "unknown", reason: ids };
+      for (const id of ids) {
+        const failure = ended(
+          "removing the legacy dispatch schedule",
+          await paseo(["schedule", "delete", id, "--json"]),
+        );
+        if (failure !== undefined) return { state: "unknown", reason: failure };
+      }
+      return { state: "absent" };
+    },
   };
 }

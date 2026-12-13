@@ -66,7 +66,7 @@ describe("stopping dispatch on a worker", () => {
     {
       case: "an unreachable worker",
       answer: { kind: "unreachable", reason: "the connection timed out" } as HostCommandOutcome,
-      reason: "dispatch schedule reconcile unreachable",
+      reason: "dispatch reconcile unreachable",
     },
     {
       case: "a schedule that did not reconcile",
@@ -74,14 +74,14 @@ describe("stopping dispatch on a worker", () => {
         protocol_version: 1,
         state: "failed",
         blockers: [],
-        reason: "dispatch schedule did not reconcile",
+        reason: "dispatch did not reconcile",
       }),
-      reason: "dispatch schedule did not reconcile",
+      reason: "dispatch did not reconcile",
     },
     {
       case: "an answer that is not the protocol's",
       answer: { kind: "completed", exitCode: 0, stdout: "Paseo said something" } as const,
-      reason: "dispatch schedule reconcile returned invalid data",
+      reason: "dispatch reconcile returned invalid data",
     },
     {
       case: "a worker reporting dispatch still active",

@@ -5,9 +5,9 @@
  * systemd reloaded and the service enabled and restarted, so every activation serves from the
  * release it made active; it succeeds only once the service is active and its health endpoint
  * answers `ok` on the host's tailnet address within the step's budget. It never enables or starts
- * the tick's timer: `dispatch reconcile` will own that (#219). Without the foreman, it disables the timer and
- * the service, and removes the units and the configuration; on a host that never had the foreman it
- * does nothing. Runs only inside locked `host apply`.
+ * the tick's timer: `dispatch reconcile` owns that (`systemd-trigger.ts`). Without the foreman,
+ * it disables the timer and the service, and removes the units and the configuration; on a host
+ * that never had the foreman it does nothing. Runs only inside locked `host apply`.
  */
 import {
   FOREMAN_CONFIGURATION,

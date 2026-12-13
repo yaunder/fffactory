@@ -5,6 +5,9 @@
  * that sets `PASEO_HOME` and points `FACTORY_PASEO_BIN` at the auth wrapper. It reads the
  * reconciler's answer, `{host, status, schedule_id}`, from the last non-empty line of its stdout,
  * only when its exit agrees with it; no other reconciler output reaches an inspection.
+ *
+ * No longer chosen: the selection point chooses the foreman's tick timer (`systemd-trigger.ts`)
+ * since the cutover (#219). Removed with `host dispatch run` and the reconciler (#221).
  */
 import { join } from "node:path";
 import { DISPATCH_PROJECTION_PATH, type DispatchProjection } from "../domain/dispatch-projection";
@@ -28,6 +31,7 @@ const ROOT_ENV = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" };
 /** Each status the reconciler prints, with the exit status that agrees with it. */
 const EXIT_FOR: Readonly<Record<string, number>> = { active: 0, absent: 0, drift: 1 };
 const INVALID = "the dispatch schedule's answer was invalid";
+const DIFFERS = "the dispatch schedule differs from the projection";
 
 function steps(system: ApplySystem, relative: string): string {
   return join(system.root, WORKER_PATHS.activeRelease, "steps", relative);
@@ -40,6 +44,13 @@ function lastLineJson(stdout: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** The reconciler's believed status as an inspection: a drift says the schedule differs. */
+function inspectionOf(status: string, identity: string | null): TriggerInspection {
+  return status === "drift"
+    ? { state: "drift", identity, reason: DIFFERS }
+    : { state: status as "active" | "absent", identity };
 }
 
 /**
@@ -65,8 +76,7 @@ function answered(
     !(typeof schedule_id === "string" || schedule_id === null)
   )
     return { inspection: { state: "unknown", reason: INVALID } };
-  const state = status as "active" | "absent" | "drift";
-  return { inspection: { state, identity: schedule_id }, host };
+  return { inspection: inspectionOf(status, schedule_id), host };
 }
 
 /** The Paseo trigger on `system`, each reconciler run within `timeoutMs`. */

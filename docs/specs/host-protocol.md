@@ -267,9 +267,9 @@ as `tests/host/fixtures/dispatch-registered.json` shows:
 | --- | --- |
 | `state` | `active`, `pending`, `not_requested` or `failed`; `none` (no result recorded) and `unreadable`, which carry nothing else. |
 | `blockers` | The dispatch gates blocking a pending (or failed) projection; empty for `active` and `not_requested`. |
-| `changed` | Whether reconciling changed the schedule or the release-owned dispatch assets; `active`, `pending` and `not_requested` only. `inspect` reports `false`. |
-| `reason` | A `failed` state's reason, in fffactory's words. |
-| `repository_registration` | Optional, last: what registering the placed checkouts present on disk did ([dispatch §Repository registration](dispatch.md#repository-registration)), the execution backend's document: `backend`, `changed` (whether any checkout was newly registered, apart from the schedule's) and each checkout's `path`, `state` (`registered`, `present`, `failed` with a `reason`, or `not_applicable`). Every `reconcile` of a projection for this worker records it, whatever the state; `inspect` returns the stored one unchanged. Absent when the worker could not read its repository manifest or the registration threw unexpectedly, and from a worker whose release predates registration: no registration. A malformed one reads as absent too, never invalidating the document. It never decides `state`, `blockers`, `changed` or the exit status. |
+| `changed` | Whether reconciling changed the trigger (the foreman's tick timer, or a legacy schedule or skill removed) or removed the retired Python dispatcher; `active`, `pending` and `not_requested` only. `inspect` reports `false`. |
+| `reason` | A `failed` state's reason, in fffactory's words: `dispatch trigger did not reconcile: REASON` from a reconcile, `dispatch trigger differs from its recorded state: REASON` from an inspection, naming what differs, such as `the legacy dispatch schedule remains` ([dispatch trigger §The foreman's tick timer](dispatch-trigger.md#the-foremans-tick-timer)). Printable ASCII on one line, 1 to 400 characters and not blank, as every reason a worker gives the CLI; the CLI reads a `failed` document with any other reason as unreadable, never showing it. |
+| `repository_registration` | Optional, last: what registering the placed checkouts present on disk did ([dispatch §Repository registration](dispatch.md#repository-registration)), the execution backend's document: `backend`, `changed` (whether any checkout was newly registered, apart from the trigger's) and each checkout's `path`, `state` (`registered`, `present`, `failed` with a `reason`, or `not_applicable`). Every `reconcile` of a projection for this worker records it, whatever the state; `inspect` returns the stored one unchanged. Absent when the worker could not read its repository manifest or the registration threw unexpectedly, and from a worker whose release predates registration: no registration. A malformed one reads as absent too, never invalidating the document. It never decides `state`, `blockers`, `changed` or the exit status. |
 
 The keys come in that order. Adding `repository_registration` keeps protocol
 version 1 ([Versioning](#versioning)): the CLI ignores fields it does not know,
@@ -295,8 +295,9 @@ one more, read-only command, run over SSH unprivileged as `fffactory-admin`, as
 ```
 
 Four subcommands go neither over SSH nor through the activator, each run as
-`factory`: the dispatch skill runs `host dispatch run`, the foreman's dispatcher
-([dispatch run](#dispatch-run)); the Python dispatcher of a release before it
+`factory`: the dispatch skill of a release before the cutover ran `host
+dispatch run`, the foreman's dispatcher ([dispatch run](#dispatch-run)), which
+nothing runs since; the Python dispatcher of a release before it
 runs `host agents` ([agents](#agents)); the log archive's timer runs `host
 collect --once` ([collect](#collect)); and the foreman's service runs `host
 foreman serve` ([foreman serve](#foreman-serve)).
@@ -874,8 +875,11 @@ With `foreman` in the projection, in order:
    `/etc/systemd/system/fffactory-foreman-tick.timer`, its `OnUnitInactiveSec`
    the interval verbatim. With an interval, the step never enables, starts or
    otherwise names the timer to systemd: `daemon-reload` below loads it, and
-   the cutover's `dispatch reconcile` enables it
-   ([foreman §Dormant](foreman.md#dormant)). Without one, the tick's units
+   `dispatch reconcile` enables it
+   ([dispatch trigger §The foreman's tick timer](dispatch-trigger.md#the-foremans-tick-timer)).
+   A changed interval on a host whose timer is enabled needs no restart: the
+   reload has systemd re-read the timer, and a waiting timer recomputes its
+   next run from the new `OnUnitInactiveSec`. Without one, the tick's units
    are removed as below, the timer disabled first (`systemctl disable --now`)
    while its unit file is there, so no tick runs from a timer it no longer
    has.

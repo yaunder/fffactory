@@ -22,21 +22,22 @@
  * checkout that failed to register is a gap a rerun closes (`registrationGap`), never a failure.
  * An older worker reports none, and so carries none.
  */
+
+import { dispatchProjection } from "../domain/dispatch-projection";
 import {
   type AdoptionState,
   type DispatchGateResult,
+  describeDispatch,
   dispatchNextActions,
   dispatchState,
-  describeDispatch,
   type PaseoHealth,
 } from "../domain/dispatch-readiness";
+import type { DispatchSettings, Lanes } from "../domain/instance";
 import type { EnrollmentState } from "../domain/readiness";
 import type { RepositoryReadiness } from "../domain/repository-placement";
+import type { RepositoryRegistration } from "../domain/repository-registration";
 import type { WorkerIdentity } from "../domain/rollout";
 import type { WorkerAddress } from "../domain/tailnet";
-import { dispatchProjection } from "../domain/dispatch-projection";
-import type { DispatchSettings, Lanes } from "../domain/instance";
-import type { RepositoryRegistration } from "../domain/repository-registration";
 import type { WorkflowAdoption, WorkflowQueue } from "./workflow-queue";
 
 export interface DispatchStageDependencies {
@@ -202,6 +203,18 @@ function registeredBy(
 type DesiredDispatchState = ReturnType<typeof dispatchState>;
 type ReconciledDispatch = Awaited<ReturnType<WorkflowQueue["reconcileDispatch"]>>;
 
+/**
+ * Where a failed reconcile's cause is: the worker's reason, which `fffactory status` shows
+ * (`Dispatch: REASON`, `docs/specs/status.md` §Workers), naming the trigger's part that failed.
+ */
+function failedReconcileAction(hostname: string): string {
+  return (
+    `Read the dispatch reason \`fffactory status\` shows for ${hostname}: the foreman's tick ` +
+    "timer, a legacy dispatch schedule or skill left over, or Paseo " +
+    "(`systemctl status paseo.service`); then rerun `fffactory apply`"
+  );
+}
+
 function reconciledOutcome(
   worker: WorkerIdentity,
   state: DesiredDispatchState,
@@ -212,7 +225,7 @@ function reconciledOutcome(
       ...worker,
       kind: "failed",
       summary: `Reconciling dispatch on ${worker.hostname} failed: ${result.reason}`,
-      nextAction: `Check \`systemctl status paseo.service\` on ${worker.hostname}, then rerun \`fffactory apply\``,
+      nextAction: failedReconcileAction(worker.hostname),
     };
   const registered = registeredBy(result.inspection);
   if (state.kind === "not_requested" && result.inspection.state === "not_requested")
@@ -234,7 +247,7 @@ function reconciledOutcome(
       state.kind === "not_requested"
         ? `Dispatch on ${worker.hostname} was not deactivated`
         : `Dispatch on ${worker.hostname} did not reach its gated state`,
-    nextAction: `Check Paseo on ${worker.hostname}, then rerun \`fffactory apply\``,
+    nextAction: `Compare the dispatch \`fffactory status\` shows for ${worker.hostname} with factory.json, then rerun \`fffactory apply\``,
   };
 }
 
