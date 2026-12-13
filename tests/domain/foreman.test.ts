@@ -27,6 +27,11 @@ import {
   targetReach,
   tailnetListenAddress,
 } from "../../src/domain/foreman";
+import {
+  type ForemanTick,
+  inspectedTick,
+  inspectedTickFields,
+} from "../../src/domain/foreman-tick";
 import type { MachineInventory, MachineState } from "../../src/domain/status";
 import type { PeerView, TailnetPeer } from "../../src/domain/tailnet";
 import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
@@ -121,6 +126,18 @@ const OPERATOR_WAITING: Run = {
   waiting: RUNNING_TESTS,
 };
 const BEFORE_LANES: Run = { id: "a5", state: "working", dispatched: true, work: EPIC_101 };
+
+/** The last tick skipped, its timer enabled and waiting for the next. */
+const TICK: ForemanTick = {
+  last: {
+    state: "recorded",
+    started: "2026-12-13T10:00:00.000Z",
+    finished: "2026-12-13T10:00:01.000Z",
+    outcome: "skipped",
+    reason: "dispatch is not active for this host",
+  },
+  timer: { enabled: true, active: "active", next: "2026-12-13T10:15:01.000Z" },
+};
 
 describe("the foreman's configuration (foreman §Reading the factory)", () => {
   test("it lives at /etc/fffactory/foreman.json", () => {
@@ -397,23 +414,27 @@ describe("stuck agents (foreman §Reading the factory)", () => {
 });
 
 describe("dispatch status (foreman §Reading the factory)", () => {
-  test("the placement and dispatch settings, and per target per lane its slots against its busy dispatched runs", () => {
+  test("the placement, dispatch settings and tick, and per target per lane its slots against its busy dispatched runs", () => {
     const status = dispatchStatus(
       CONFIGURATION,
       reads(
         listed(WORKING_EPIC, WAITING_ISSUE, FINISHED_EPIC, OPERATOR_WAITING, BEFORE_LANES),
         listed(),
       ),
+      TICK,
     );
+    expect(Object.keys(status)).toEqual(["host", "dispatch", "tick", "targets"]);
     expect(status).toEqual({
       host: BUILDER.key,
       dispatch: {
         enabled: true,
+        interval: "15min",
         cron: "*/15 * * * *",
         timezone: "UTC",
         provider: "claude",
         model: "claude-sonnet-5",
       },
+      tick: TICK,
       targets: [
         {
           key: BUILDER.key,
@@ -435,6 +456,7 @@ describe("dispatch status (foreman §Reading the factory)", () => {
     const status = dispatchStatus(
       CONFIGURATION,
       reads(unknown("Paseo could not be reached"), listed()),
+      TICK,
     );
     expect(status.targets[0]).toEqual({
       key: BUILDER.key,
@@ -447,13 +469,34 @@ describe("dispatch status (foreman §Reading the factory)", () => {
 
   test("dispatch is enabled only while its settings say so; what is not declared is left out", () => {
     expect(
-      dispatchStatus({ ...CONFIGURATION, dispatch: { enabled: false } }, reads()).dispatch,
+      dispatchStatus({ ...CONFIGURATION, dispatch: { enabled: false } }, reads(), TICK).dispatch,
     ).toEqual({
       enabled: false,
     });
-    expect(dispatchStatus({ ...CONFIGURATION, dispatch: {} }, reads()).dispatch).toEqual({
+    expect(dispatchStatus({ ...CONFIGURATION, dispatch: {} }, reads(), TICK).dispatch).toEqual({
       enabled: false,
     });
+  });
+
+  test.each([
+    ["no tick yet", { state: "none" }],
+    [
+      "an unreadable record",
+      { state: "unreadable", reason: "last-tick.json is invalid: outcome is not a known state" },
+    ],
+    [
+      "a failed tick",
+      {
+        state: "recorded",
+        started: "2026-12-13T10:00:00.000Z",
+        finished: "2026-12-13T10:00:03.000Z",
+        outcome: "failed",
+        reason: "invalid JSON from gh",
+      },
+    ],
+  ] as const)("its tick is reported as read: %s, never an empty summary", (_, last) => {
+    const tick: ForemanTick = { last, timer: { enabled: false, active: "inactive", next: null } };
+    expect(dispatchStatus(CONFIGURATION, reads(), tick).tick).toEqual(tick);
   });
 });
 
@@ -496,6 +539,7 @@ const INSPECTION: ForemanInspection = {
     { key: BUILDER.key, state: "readable" },
     { key: SPARE.key, state: "unknown", reason: "Paseo could not be reached" },
   ],
+  tick: inspectedTick(TICK),
 };
 
 describe("the foreman's inspection (host protocol §foreman inspect)", () => {
@@ -526,7 +570,35 @@ describe("the foreman's inspection (host protocol §foreman inspect)", () => {
       "service",
       "configuration",
       "targets",
+      "tick",
     ]);
+  });
+
+  test("its tick follows the targets, without the last tick's summary or reason", () => {
+    expect(JSON.parse(foremanInspectionJson(INSPECTION)).tick).toEqual({
+      last: {
+        state: "recorded",
+        started: "2026-12-13T10:00:00.000Z",
+        finished: "2026-12-13T10:00:01.000Z",
+        outcome: "skipped",
+      },
+      timer: { enabled: true, active: "active", next: "2026-12-13T10:15:01.000Z" },
+    });
+    expect(inspectedTickFields(inspectedTick(TICK))).toEqual(
+      JSON.parse(foremanInspectionJson(INSPECTION)).tick,
+    );
+  });
+
+  test("a tick absent, as from a release before it, or malformed is not reported, and the rest is still read", () => {
+    const { tick: _, ...withoutTick } = INSPECTION;
+    const text = foremanInspectionJson(withoutTick);
+    expect(Object.keys(JSON.parse(text))).not.toContain("tick");
+    expect(parseForemanInspection(text)).toEqual({ ok: true, document: withoutTick });
+    const malformed = { ...JSON.parse(foremanInspectionJson(INSPECTION)), tick: { last: {} } };
+    expect(parseForemanInspection(JSON.stringify(malformed))).toEqual({
+      ok: true,
+      document: withoutTick,
+    });
   });
 
   test("without its configuration it reports why, and no targets, never an empty list", () => {

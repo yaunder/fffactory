@@ -6,6 +6,7 @@
 import { type CheckResult, type CheckStatus, failed, ready, worstStatus } from "./check-result";
 import type { AgentActivity } from "./control-plane";
 import type { ForemanRead, InspectedTarget } from "./foreman";
+import type { InspectedTick } from "./foreman-tick";
 import {
   HOST_PROTOCOL_VERSION,
   type HostInspection,
@@ -141,9 +142,9 @@ export interface StatusReport {
 
 /**
  * The foreman as status reports it (`docs/specs/status.md` §Foreman), from `host foreman
- * inspect` on its host: its service's state and every target its configuration names, readable
- * or unknown with why. Not inspected, or its configuration not read, it has no targets and
- * `reason` says why: unknown, never empty. Reported, never judged.
+ * inspect` on its host: its service's state, every target its configuration names, readable
+ * or unknown with why, and its tick. Not inspected, or its configuration not read, it has no
+ * targets and `reason` says why: unknown, never empty. Reported, never judged, the tick too.
  */
 export interface ForemanStatus {
   readonly key: HostKey;
@@ -155,6 +156,8 @@ export interface ForemanStatus {
   /** Why its targets were not read; null exactly when they were. */
   readonly reason: string | null;
   readonly targets: readonly InspectedTarget[] | null;
+  /** Its last tick and its timer; null when not inspected or its inspection does not report it. */
+  readonly tick: InspectedTick | null;
 }
 
 /** The foreman on `host` as status reports it, from what its inspection gave. */
@@ -171,8 +174,9 @@ export function foremanStatus(
       service: "unknown",
       reason: read.reason,
       targets: null,
+      tick: null,
     };
-  const { service, configuration, targets } = read.inspection;
+  const { service, configuration, targets, tick } = read.inspection;
   return {
     key,
     hostname,
@@ -180,6 +184,7 @@ export function foremanStatus(
     service,
     reason: configuration.state === "read" ? null : configuration.reason,
     targets: configuration.state === "read" ? (targets ?? []) : null,
+    tick: tick ?? null,
   };
 }
 

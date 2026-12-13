@@ -822,7 +822,8 @@ tagged device. **Spec:**
 
 The foreman serves read-only MCP tools from its host, `foreman.host` in
 factory.json: `runs_across_workers`, `stuck_agents` (each waiting agent and
-what it waits on) and `dispatch_status`. A worker the foreman cannot read is
+what it waits on) and `dispatch_status` (with the last tick and its timer's next
+run; `none` before the first tick). A worker the foreman cannot read is
 unknown in their answers, never empty. In the MCP client, add a server using
 the streamable HTTP transport at:
 

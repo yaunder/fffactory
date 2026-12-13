@@ -1,0 +1,19 @@
+{
+  "protocol_version": 1,
+  "hostname": "fff-aaaa1111-builder-1",
+  "service": "active",
+  "configuration": {
+    "state": "read"
+  },
+  "targets": [
+    {
+      "key": "builder-1",
+      "state": "readable"
+    },
+    {
+      "key": "builder-2",
+      "state": "unknown",
+      "reason": "Paseo could not be reached"
+    }
+  ]
+}

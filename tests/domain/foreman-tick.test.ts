@@ -1,17 +1,26 @@
 /**
  * The foreman's last tick (`docs/specs/foreman.md` §The tick): `last-tick.json`, in the tick
  * service's state directory, its started and finished times, its outcome and the tick's summary or
- * the reason it was skipped or failed, written and read back exactly. Pure.
+ * the reason it was skipped or failed, written and read back exactly; as its readers find it, none
+ * yet, recorded or unreadable with why, with its timer as systemd reports it, and as the foreman's
+ * inspection carries it, without the summary or reason (host protocol §foreman inspect). Pure.
  */
 import { describe, expect, test } from "bun:test";
 import type { TargetsDispatchSummary } from "../../src/domain/dispatch-policy";
 import {
   FOREMAN_TICK_STATE,
   FOREMAN_TICK_STATE_DIRECTORY,
+  type InspectedTick,
+  inspectedTick,
+  inspectedTickFields,
   LAST_TICK,
   type LastTick,
   lastTickJson,
+  lastTickOf,
+  NO_TICK,
   parseLastTick,
+  readInspectedTick,
+  tickTimer,
 } from "../../src/domain/foreman-tick";
 import type { HostKey } from "../../src/domain/instance";
 
@@ -125,5 +134,185 @@ describe("the last tick's document (foreman §The tick)", () => {
     const text =
       typeof value === "string" ? value : JSON.stringify({ protocol_version: 1, ...value });
     expect(parseLastTick(text)).toEqual({ ok: false, kind: "invalid", problem });
+  });
+});
+
+describe("the last tick as a reader finds it (foreman §The last tick)", () => {
+  test.each([DISPATCHED, SKIPPED, FAILED])("a record is the tick it records ($outcome)", (tick) => {
+    expect(lastTickOf(lastTickJson(tick))).toEqual({ state: "recorded", ...tick });
+  });
+
+  test.each([
+    ["not JSON", "{", "last-tick.json is invalid: the output is not JSON"],
+    [
+      "malformed",
+      JSON.stringify({ protocol_version: 1, ...SKIPPED, outcome: "ran" }),
+      "last-tick.json is invalid: outcome is not a known state",
+    ],
+    [
+      "of another protocol version",
+      JSON.stringify({ protocol_version: 2 }),
+      "last-tick.json is invalid: protocol version 2 is not supported",
+    ],
+  ])("a record %s is unreadable with why, never an empty tick", (_, text, reason) => {
+    expect(lastTickOf(text)).toEqual({ state: "unreadable", reason });
+  });
+
+  test("before the first tick there is none", () => {
+    expect(NO_TICK).toEqual({ state: "none" });
+  });
+});
+
+describe("the tick's timer as systemd reports it (foreman §The last tick)", () => {
+  const UNIT = "fffactory-foreman-tick.timer";
+  const shown = (unitFile: string, active: string) =>
+    `ActiveState=${active}\nUnitFileState=${unitFile}\n`;
+  const listed = (next: number | null, unit = UNIT) =>
+    JSON.stringify([{ next, left: next, last: null, passed: null, unit, activates: "x" }]);
+
+  test("enabled and active, its next run from list-timers in UTC", () => {
+    expect(tickTimer(UNIT, shown("enabled", "active"), listed(1797185421127128))).toEqual({
+      enabled: true,
+      active: "active",
+      next: "2026-12-13T18:10:21.127Z",
+    });
+  });
+
+  test.each([
+    ["disabled", "disabled", "inactive"],
+    ["not installed", "", "inactive"],
+    ["masked", "masked", "inactive"],
+    ["static", "static", "failed"],
+  ] as const)("%s is not enabled, its active state as systemd prints it", (_, unitFile, active) => {
+    expect(tickTimer(UNIT, shown(unitFile, active), "[]")).toEqual({
+      enabled: false,
+      active,
+      next: null,
+    });
+  });
+
+  test("enabled at runtime is enabled", () => {
+    expect(tickTimer(UNIT, shown("enabled-runtime", "active"), "[]").enabled).toBe(true);
+  });
+
+  test("an active state systemd has no word for here is unknown", () => {
+    expect(tickTimer(UNIT, shown("enabled", "garbled"), "[]").active).toBe("unknown");
+  });
+
+  test.each([
+    ["no answer", undefined],
+    ["no properties", "Description=x\n"],
+  ])("show with %s leaves enabled and active unknown", (_, text) => {
+    expect(tickTimer(UNIT, text, listed(1797185421127128))).toEqual({
+      enabled: null,
+      active: "unknown",
+      next: "2026-12-13T18:10:21.127Z",
+    });
+  });
+
+  test.each([
+    ["no answer", undefined],
+    ["not JSON", "NEXT LEFT"],
+    ["not a list", "{}"],
+    ["no entry for the timer", listed(1797185421127128, "other.timer")],
+    ["no next elapse", listed(null)],
+    ["a next elapse that is no time", JSON.stringify([{ unit: UNIT, next: "soon" }])],
+    ["a negative next elapse", listed(-1)],
+  ])("no next run with %s", (_, text) => {
+    expect(tickTimer(UNIT, shown("enabled", "active"), text).next).toBeNull();
+  });
+});
+
+const TIMER = { enabled: true, active: "active", next: "2026-12-13T10:15:42.000Z" } as const;
+
+describe("the tick as the foreman's inspection carries it (host protocol §foreman inspect)", () => {
+  test.each([
+    ["none yet", { state: "none" }, { state: "none" }, ["state"]],
+    [
+      "a dispatched tick, without its summary",
+      { state: "recorded", ...DISPATCHED },
+      {
+        state: "recorded",
+        started: DISPATCHED.started,
+        finished: DISPATCHED.finished,
+        outcome: "dispatched",
+      },
+      ["state", "started", "finished", "outcome"],
+    ],
+    [
+      "a failed tick, without its reason",
+      { state: "recorded", ...FAILED },
+      { state: "recorded", started: FAILED.started, finished: FAILED.finished, outcome: "failed" },
+      ["state", "started", "finished", "outcome"],
+    ],
+    [
+      "an unreadable record, with why",
+      { state: "unreadable", reason: "last-tick.json could not be read (EACCES)" },
+      { state: "unreadable", reason: "last-tick.json could not be read (EACCES)" },
+      ["state", "reason"],
+    ],
+  ] as const)("%s, its fields in order, read back exactly", (_, last, carried, keys) => {
+    const inspected = inspectedTick({ last, timer: TIMER });
+    expect(inspected).toEqual({ last: carried, timer: TIMER });
+    const fields = inspectedTickFields(inspected);
+    expect(Object.keys(fields)).toEqual(["last", "timer"]);
+    expect(Object.keys(fields.last)).toEqual([...keys]);
+    expect(Object.keys(fields.timer)).toEqual(["enabled", "active", "next"]);
+    expect(readInspectedTick(JSON.parse(JSON.stringify(fields)))).toEqual(inspected);
+  });
+
+  test("a timer unknown and without a next run is read back too", () => {
+    const tick: InspectedTick = {
+      last: { state: "none" },
+      timer: { enabled: null, active: "unknown", next: null },
+    };
+    expect(readInspectedTick(JSON.parse(JSON.stringify(inspectedTickFields(tick))))).toEqual(tick);
+  });
+
+  test("what it does not know is ignored", () => {
+    const fields = {
+      last: { state: "recorded", ...FAILED, later: 1 },
+      timer: { ...TIMER, later: 2 },
+      later: 3,
+    };
+    expect(readInspectedTick(fields)).toEqual({
+      last: {
+        state: "recorded",
+        started: FAILED.started,
+        finished: FAILED.finished,
+        outcome: "failed",
+      },
+      timer: TIMER,
+    });
+  });
+
+  test.each([
+    ["absent", undefined],
+    ["not an object", []],
+    ["an unknown last state", { last: { state: "ran" }, timer: TIMER }],
+    [
+      "a record without its times",
+      { last: { state: "recorded", outcome: "skipped" }, timer: TIMER },
+    ],
+    [
+      "a record with an unknown outcome",
+      { last: { state: "recorded", ...SKIPPED, outcome: "ran" }, timer: TIMER },
+    ],
+    [
+      "an unreadable reason that is not one printable line",
+      { last: { state: "unreadable", reason: "a\nb" }, timer: TIMER },
+    ],
+    ["no timer", { last: { state: "none" } }],
+    [
+      "an enabled that is no boolean",
+      { last: { state: "none" }, timer: { ...TIMER, enabled: "yes" } },
+    ],
+    [
+      "an unknown active state",
+      { last: { state: "none" }, timer: { ...TIMER, active: "running" } },
+    ],
+    ["a next run that is no time", { last: { state: "none" }, timer: { ...TIMER, next: "soon" } }],
+  ])("one %s is not read", (_, value) => {
+    expect(readInspectedTick(value)).toBeUndefined();
   });
 });

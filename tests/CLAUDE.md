@@ -106,7 +106,8 @@ records every call, so a test can assert EC2 was never asked to change anything
 recording every call and the secret each `open` got, and `fake-secrets.ts`'s
 `fakeSecretStore` reading the admin client by its ARN. Status's `host foreman inspect` answers
 through `fakeTransport`: `statusAnswers` answers it as a shell that cannot find it unless a test
-gives `foremanInspectionAnswer`'s document, each target readable or unknown with its reason.
+gives `foremanInspectionAnswer`'s document, each target readable or unknown with its reason, and
+its tick, `DORMANT_TICK` unless a test gives another, or none (`null`) as an older worker answers.
 Terminate's work inspection answers through the same scripted transport: `statusAnswers` answers
 it, by default with no work, or
 with `workAnswer`'s document (without the log archive's backlog, as an older worker answers,
@@ -153,7 +154,8 @@ the drift, or the clean rerun, a real worker would. `status`'s unit tests
 every text the same constant, so they cannot see a projection that drifted. An
 `installableWorker` answers `host foreman inspect` from its last projection too
 (`foremanAnswer`): every target its foreman is told of readable but those
-`unreadableTargets` names, or, without the foreman, its configuration missing. `declaring`
+`unreadableTargets` names, or, without the foreman, its configuration missing; its tick
+`DORMANT_TICK` either way. `declaring`
 gives every host lanes, one slot each, and its own Paseo password reference, as completeness
 requires (`paseoPasswordArn`, builder-1's `PASEO_PASSWORD_ARN`), unless given another;
 `withoutLanes` takes a host's lanes away (a schema-1 host, or an incomplete one),

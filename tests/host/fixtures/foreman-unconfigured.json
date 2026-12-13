@@ -6,5 +6,15 @@
     "state": "unreadable",
     "reason": "/etc/fffactory/foreman.json is missing"
   },
-  "targets": null
+  "targets": null,
+  "tick": {
+    "last": {
+      "state": "none"
+    },
+    "timer": {
+      "enabled": false,
+      "active": "inactive",
+      "next": null
+    }
+  }
 }

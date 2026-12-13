@@ -33,6 +33,7 @@ import {
   foremanInspectionJson,
   parseForemanInspection,
 } from "../../src/domain/foreman";
+import { FOREMAN_TICK_STATE, LAST_TICK, lastTickJson } from "../../src/domain/foreman-tick";
 import type { WorkerRuns } from "../../src/domain/run";
 import { workerForemanInspector } from "../../src/host/foreman-inspect";
 import { systemClock } from "../../src/host/clock";
@@ -88,6 +89,7 @@ import { readTarget } from "../support/fake-dispatch-target";
 import { fakeTransport, peer, TAG } from "../support/fake-workers";
 import {
   applyingSystem,
+  DORMANT_TIMER,
   HOST_CONFIGURATION_SHA256,
   installedTools,
   SCENARIOS,
@@ -850,21 +852,59 @@ describe("host foreman inspect, both sides (host protocol §foreman inspect)", (
     await writeFile(path, text);
   }
 
+  /** A dispatched last tick, its summary and the timer enabled with its next run. */
+  async function ticked() {
+    await mkdir(join(root, FOREMAN_TICK_STATE), { recursive: true });
+    await writeFile(
+      join(root, LAST_TICK),
+      lastTickJson({
+        started: "2026-12-13T10:00:00.000Z",
+        finished: "2026-12-13T10:00:42.000Z",
+        outcome: "dispatched",
+        summary: {
+          host: "fff-aaaa1111-builder-1",
+          cap: {},
+          running: {},
+          unknown: [],
+          considered: [],
+          skipped: [],
+          started: [],
+          running_after: {},
+        },
+      }),
+    );
+  }
+  const ENABLED_TIMER = { unitFile: "enabled", active: "active", next: 1797156942000000 };
+
   test.each([
     [
       "foreman-inspection.json",
-      "its targets read",
+      "its targets read, a tick dispatched and the timer enabled",
       foremanConfigurationText(configuration),
       "active",
     ],
-    ["foreman-unconfigured.json", "its configuration missing", undefined, "inactive"],
+    [
+      "foreman-unconfigured.json",
+      "its configuration missing, no tick yet, the timer dormant",
+      undefined,
+      "inactive",
+    ],
   ])("the worker produces %s byte for byte, %s", async (name, _case, text, state) => {
     await configured(text);
+    if (text !== undefined) await ticked();
+    const timer = text === undefined ? DORMANT_TIMER : ENABLED_TIMER;
     const inspection = await workerForemanInspector(
-      system(root, { run: systemctl(state) }),
+      system(root, { run: systemctl(state, timer) }),
       seams,
     ).inspectForeman();
     expect(`${foremanInspectionJson(inspection)}\n`).toBe(await fixture(name));
+  });
+
+  test("the CLI reads foreman-before-tick.json, an older worker's without the tick, as no tick reported", async () => {
+    const parsed = parseForemanInspection(await fixture("foreman-before-tick.json"));
+    if (!parsed.ok) throw new Error(`rejected: ${JSON.stringify(parsed)}`);
+    expect("tick" in parsed.document).toBe(false);
+    expect(parsed.document.targets?.length).toBe(2);
   });
 
   test.each(["foreman-inspection.json", "foreman-unconfigured.json"])(

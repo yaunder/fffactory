@@ -319,8 +319,10 @@ the tailnet grant
   `finished`
   ([research §#169's six questions](../research/paseo-0.20.x.md#169s-six-questions)).
 - **Dispatch status** (`dispatchStatus`): the host the foreman is placed on;
-  its dispatch settings, `enabled` only while they say `true`, with `cron`,
-  `timezone`, `provider` and `model` as declared and left out when not; and per
+  its dispatch settings, `enabled` only while they say `true`, with `interval`,
+  `cron`, `timezone`, `provider` and `model` as declared and left out when not;
+  its tick, the last one and its timer, as read on the foreman's host
+  ([§The last tick](#the-last-tick), `tick`); and per
   target its `slots` per lane, from its `lanes`, against `busy`, its
   dispatched runs in that lane the busy rule counts (`busyDispatched`, the
   dispatcher's own, [dispatch §Capacity](dispatch.md#capacity)), so a finished
@@ -444,8 +446,54 @@ unprivileged inspection can read it. Each tick replaces it.
 
 A record it cannot write (`last-tick.json could not be written (CODE)`) never
 undoes the tick: the tick's outcome is still printed, then the reason.
-Nothing reads the record yet (`TODO(re-evaluate when #218 ships):
-dispatch_status, host foreman inspect and status report it`).
+
+#### Reading it
+
+The MCP's `dispatch_status` ([§The MCP surface](#the-mcp-surface)),
+[`host foreman inspect`](host-protocol.md#foreman-inspect) and, through it,
+[`fffactory status`](status.md#foreman) report the tick as read on the
+foreman's host (`readTick`, `src/host/foreman-read.ts`): the last tick and the
+timer that starts the next. Neither part ever fails the read it belongs to.
+
+The last tick (`last`, `lastTickOf`) is one of:
+
+| `state` | When | Carries |
+| --- | --- | --- |
+| `none` | No record: no tick has run yet (`NO_TICK`) | nothing else |
+| `recorded` | The record read | its `started`, `finished`, `outcome`, and `summary` or `reason`, as recorded |
+| `unreadable` | The record there but unreadable or invalid | `reason`: `last-tick.json could not be read (CODE)`, or `last-tick.json is invalid: PROBLEM`, naming a field, never quoting a value |
+
+An unreadable record is never reported as an empty summary or as no tick.
+A `reason`, and a summary's skipped entries, can carry a command's error, so
+only `dispatch_status` carries them; [inspect](host-protocol.md#foreman-inspect)
+and status carry the tick's fffactory words and states alone.
+
+The timer (`timer`, `tickTimer`) is what systemd says of
+`fffactory-foreman-tick.timer`, read-only, each question within 5 s with the
+system's own environment, as [inspect](host-protocol.md#what-it-reads) asks its
+services:
+
+- `enabled`: `true` while `systemctl show TIMER
+  --property=UnitFileState,ActiveState` says `enabled` or `enabled-runtime`,
+  `false` for any other unit file state (`disabled`, none for a timer not
+  installed, `masked`, ...), `null` when systemctl could not answer;
+- `active`: its `ActiveState`, among the service states inspect knows, else
+  `unknown`;
+- `next`: its next run, UTC, as `Date.toISOString` writes it, from `systemctl
+  list-timers --all --output=json TIMER` (its entry's `next`, microseconds since
+  the epoch, which systemd computes for a monotonic timer too); `null` when it
+  has none (not enabled, inactive, a tick running) or systemctl could not
+  answer.
+
+Both questions were observed unprivileged on a factory host (systemd 252,
+Amazon Linux 2023): `show` of a timer never loaded still answers its unit file
+state, and `list-timers` lists only a loaded timer, so a timer not enabled has
+no next run.
+
+A tick systemd stops at `TimeoutStartSec` writes no record, so the previous
+tick's stays. Its `finished` dates it: a record older than the interval while
+the timer is enabled and active says the ticks since did not record. Nothing
+judges it.
 
 ### Dormant
 
@@ -465,8 +513,13 @@ document unreadable or invalid failing it, launching nothing, recorded; launch
 settings lacking failing it; a failed tick recorded; a record it cannot write
 said apart; root recording nothing; `host dispatch run` unchanged),
 `tests/host/foreman-read.test.ts` (a missing configuration said apart from one
-unreadable or invalid), `tests/domain/foreman-tick.test.ts` (the record's path, text, field order and
-reader), `tests/host/endpoint.test.ts` (the tick wired, skipped without a
+unreadable or invalid; the tick read: none before the first, a dispatched and a
+failed record, a record unreadable or invalid with why, the timer's exact
+`systemctl` questions, and systemctl exiting non-zero, timing out or throwing
+leaving the timer unknown), `tests/domain/foreman-tick.test.ts` (the record's path, text, field order and
+reader; the record as a reader finds it; the timer from systemctl's answers,
+each unit file state, an unknown active state and every answer that gives no
+next run), `tests/host/endpoint.test.ts` (the tick wired, skipped without a
 configuration) and `tests/cli/host.test.ts` (its output and exit codes).
 
 ## The MCP surface
@@ -495,7 +548,7 @@ read's shape, reading every target afresh at each call:
 | --- | --- |
 | `runs_across_workers` | `runsAcrossWorkers` |
 | `stuck_agents` | `stuckAgents` |
-| `dispatch_status` | `dispatchStatus` |
+| `dispatch_status` | `dispatchStatus`, with the tick read on its host ([§The last tick](#reading-it)) |
 
 No tool acts: none answers a prompt, launches, pauses or ticks.
 
@@ -590,6 +643,8 @@ the first to exercise whois as `factory`
 | Reading the configuration and every target within its budget (`readForemanConfiguration`, `readTargets`, `foremanReads`) | host | `src/host/foreman-read.ts` |
 | The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`), shared by `host dispatch run` and `host foreman tick` (`runForemanTick`: its gates skipping, the lock without waiting, its record) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher), [§The tick](#the-tick)) |
 | The last tick's record, its path, text and reader (`LAST_TICK`, `lastTickJson`, `parseLastTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
+| The tick as read: the record as a reader finds it, the timer from systemctl's answers, and the tick as the inspection carries it (`lastTickOf`, `NO_TICK`, `tickTimer`, `ForemanTick`, `inspectedTick`, `inspectedTickFields`, `readInspectedTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
+| Reading the tick on the foreman's host: the record under the worker's root, the timer asked of systemd (`readTick`) | host | `src/host/foreman-read.ts` |
 | `host foreman tick` | cli | `src/cli/commands/host.ts` |
 | Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
 | The MCP server, its tools, health and refusals (`startForemanServer`), and `host foreman serve`'s composition (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
@@ -649,11 +704,13 @@ and each target's keys carried in order, each missing or malformed field, a
 repository twice, and a target naming one twice or one not carried invalid
 without quoting a value; each read's shape,
 every target listed or unknown with its reason; lane occupancy by the busy
-rule against the configured slots) and `tests/host/foreman-read.test.ts` (the
+rule against the configured slots; dispatch status's `interval` and its tick as
+read, none, unreadable or failed, never an empty summary) and `tests/host/foreman-read.test.ts` (the
 configuration read under the worker's root, missing, unreadable or invalid an
 error; every target read concurrently over fake ports, one slow, one failing,
 one unknown, the others answered, each within its own budget on a fake clock
-and the system's; each read reading every target afresh),
+and the system's; each read reading every target afresh, dispatch status the
+tick too),
 `tests/domain/foreman.test.ts` (port 6768; the one tailnet IPv4 address, never
 every address, loopback, IPv6, another range or several),
 `tests/host/foreman-server.test.ts` (through the MCP SDK's client, on loopback
@@ -662,7 +719,8 @@ shape afresh; a user accepted, a tagged node and an unresolved peer refused
 with 403 before anything is read, a peer refused mid-session reading nothing
 more, a browser page refused asking nothing; health and `/ping` answering without
 identity, `/ready` not served; listening on the address given alone and a taken port refused;
-`host foreman serve`'s composition over fake seams, its configuration missing
+`host foreman serve`'s composition over fake seams, `dispatch_status` reading
+the last tick under its root and the timer from a scripted `systemctl`, its configuration missing
 or invalid and no tailnet address each listening nowhere; the production
 seams' port, tailscaled call and the password's read as `factory` with the
 instance role alone; and the server compiled as `scripts/build.ts` compiles,
@@ -694,4 +752,7 @@ in the projection and its install step by
 [#199](https://github.com/yaunder/fffactory/issues/199)
 ([phase 4](../roadmap/factory-foreman/phases/phase-4.md)); where every
 repository is placed by [#205](https://github.com/yaunder/fffactory/issues/205)
-([phase 5](../roadmap/factory-foreman/phases/phase-5.md)).
+([phase 5](../roadmap/factory-foreman/phases/phase-5.md)); the last tick read by
+`dispatch_status`, `host foreman inspect` and status by
+[#218](https://github.com/yaunder/fffactory/issues/218)
+([phase 6](../roadmap/factory-foreman/phases/phase-6.md)).

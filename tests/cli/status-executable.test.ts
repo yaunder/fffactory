@@ -261,6 +261,15 @@ describe("fffactory status executable", () => {
         service: "active",
         configuration: { state: "read" },
         targets: [{ key: "builder-1" as HostKey, state: "readable" }],
+        tick: {
+          last: {
+            state: "recorded",
+            started: "2026-12-13T10:00:00.000Z",
+            finished: "2026-12-13T10:00:42.000Z",
+            outcome: "dispatched",
+          },
+          timer: { enabled: true, active: "active", next: "2026-12-13T10:15:42.000Z" },
+        },
       }),
     });
     const result = await status(tools);
@@ -346,6 +355,16 @@ describe("fffactory status executable", () => {
       service: "active",
       reason: null,
       targets: [{ key: "builder-1", state: "readable", reason: null }],
+      tick: {
+        last: {
+          state: "recorded",
+          outcome: "dispatched",
+          started: "2026-12-13T10:00:00.000Z",
+          finished: "2026-12-13T10:00:42.000Z",
+          reason: null,
+        },
+        timer: { enabled: true, active: "active", next: "2026-12-13T10:15:42.000Z" },
+      },
     });
     expect(await readFile(join(tools.log, "known_hosts"), "utf8")).toBe(`${WORKER} ${HOST_KEY}\n`);
     const env = await readFile(join(tools.log, "env"), "utf8");

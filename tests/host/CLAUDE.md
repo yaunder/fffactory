@@ -21,8 +21,11 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   projected in it), the repositories placed (one placed nowhere left out) and its targets, each
   with the keys it places, goes the same way.
   `foreman-inspection.json` and `foreman-unconfigured.json`, `host foreman inspect`'s answers
-  (one target readable and one unknown; the configuration missing), are produced by the worker
-  side over fake targets and read back by the CLI side over the transport.
+  (one target readable and one unknown, a dispatched tick and its timer enabled; the
+  configuration missing, no tick yet and the timer as the foreman step leaves it), are produced
+  by the worker side over fake targets, a written `last-tick.json` and the scripted `systemctl`,
+  and read back by the CLI side over the transport. `foreman-before-tick.json`, an older
+  worker's without `tick`, is read by the CLI side only.
   `dispatch-registered.json` is a reconcile's inspection with its repository registration:
   `dispatch reconcile` produces it from a scripted schedule and Paseo, and the CLI reads it,
   also through the `WorkflowQueue`; `dispatch-before-registration.json`, an older worker's
@@ -60,11 +63,14 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
 - `foreman-read.test.ts` runs the foreman's reads over fake `DispatchTarget`s (one answering,
   one never answering, one rejecting with an address and a password in its message, one
   unknown, one empty) on a fake clock whose deadlines a test expires, and on the system's with a
-  short budget; its configuration under a temporary worker root.
+  short budget; its configuration and last tick under a temporary worker root, the tick's timer
+  from `worker-scenarios.ts`'s `systemctl`, whose `ScriptedTimer` answers `show` and
+  `list-timers` (`DORMANT_TIMER`, written and never enabled, unless a test gives another).
 - `foreman-inspect.test.ts` runs `host foreman inspect` over fake `DispatchTarget`s (one
   answering, one unknown, one throwing with an address and a password in its message) and a
-  scripted `systemctl`, its configuration under a temporary worker root, and the production
-  seams as `fffactory-admin` over a scripted runner.
+  scripted `systemctl`, the tick's timer among its answers, its configuration and last tick
+  under a temporary worker root, and the production seams as `fffactory-admin` over a scripted
+  runner.
 - `foreman-server.test.ts` runs the foreman's MCP server on loopback and a free port, never a
   tailnet address or 6768, against fake reads and a fake identity source, through
   `@modelcontextprotocol/sdk`'s client (a dev dependency pinned to the version fastmcp resolves)

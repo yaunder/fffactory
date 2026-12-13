@@ -25,6 +25,7 @@ import {
   type Answer,
   statusAnswers,
   CONFIGURATION_SHA256,
+  DORMANT_TICK,
   FAKE_SHA256,
   fakeMachineInventory,
   fakeTailnet,
@@ -173,6 +174,7 @@ describe("factory status", () => {
         { key: K1, state: "readable" },
         { key: K2, state: "readable" },
       ],
+      tick: DORMANT_TICK,
     });
   });
 
@@ -618,6 +620,7 @@ describe("factory status", () => {
       service: "unknown",
       reason: "its host was not inspected: Offline in the tailnet",
       targets: null,
+      tick: null,
     });
     const stopped = world({
       inventory: {

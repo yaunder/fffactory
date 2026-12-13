@@ -2,7 +2,8 @@
  * The foreman's reads over the dispatch-target port (`docs/specs/foreman.md` §Reading the
  * factory), against fake targets: its configuration read from a worker laid out in a temporary
  * directory, every target read concurrently within its own budget, a slow or failing one unknown
- * with fffactory's reason and never delaying or emptying another's answer.
+ * with fffactory's reason and never delaying or emptying another's answer; the tick's record read
+ * from the same worker and its timer from a scripted `systemctl`.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -14,12 +15,29 @@ import {
   type ForemanConfiguration,
   foremanConfigurationText,
 } from "../../src/domain/foreman";
+import {
+  type ForemanTick,
+  LAST_TICK,
+  type LastTick,
+  lastTickJson,
+} from "../../src/domain/foreman-tick";
 import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
 import type { Run, WorkerRuns } from "../../src/domain/run";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
 import { type Clock, systemClock } from "../../src/host/clock";
-import { foremanReads, readForemanConfiguration, readTargets } from "../../src/host/foreman-read";
+import {
+  foremanReads,
+  readForemanConfiguration,
+  readTargets,
+  readTick,
+} from "../../src/host/foreman-read";
+import type {
+  ProcessOptions,
+  ProcessOutcome,
+  ProcessRunner,
+} from "../../src/infrastructure/local-tool-probe";
 import { readTarget } from "../support/fake-dispatch-target";
+import { DORMANT_TIMER, type ScriptedTimer, systemctl } from "./worker-scenarios";
 
 const FACTORY = "fff-aaaa1111" as FactoryId;
 
@@ -189,7 +207,14 @@ describe("the three reads (foreman §Reading the factory)", () => {
   /** The reads over the fleet, on the system's clock with a short budget for the slow target. */
   function reads() {
     const { started, targetOf } = fakeTargets(FLEET);
-    const foreman = foremanReads(CONFIGURATION, { budgetMs: 20, clock: systemClock, targetOf });
+    const foreman = foremanReads(
+      CONFIGURATION,
+      { budgetMs: 20, clock: systemClock, targetOf },
+      async () => ({
+        last: { state: "none" },
+        timer: { enabled: false, active: "inactive", next: null },
+      }),
+    );
     return { started, reads: foreman };
   }
 
@@ -304,5 +329,171 @@ describe("the foreman's configuration (foreman §Reading the factory)", () => {
       ok: false,
       reason: "/etc/fffactory/foreman.json is invalid: protocol version 2 is not supported",
     });
+  });
+});
+
+describe("the foreman's tick as read on its host (foreman §The last tick)", () => {
+  let root: string;
+  afterEach(async () => {
+    if (root) await rm(root, { recursive: true, force: true });
+  });
+
+  const DISPATCHED: LastTick = {
+    started: "2026-12-13T10:00:00.000Z",
+    finished: "2026-12-13T10:00:42.000Z",
+    outcome: "dispatched",
+    summary: {
+      host: "fff-aaaa1111-builder-1",
+      cap: {},
+      running: {},
+      unknown: [],
+      considered: [],
+      skipped: [],
+      started: [],
+      running_after: {},
+    },
+  };
+
+  /** A worker root, with `record` as last-tick.json when given. */
+  async function worker(record?: string) {
+    root = await mkdtemp(join(tmpdir(), "foreman-tick-read-"));
+    if (record !== undefined) {
+      await mkdir(dirname(join(root, LAST_TICK)), { recursive: true });
+      await writeFile(join(root, LAST_TICK), record);
+    }
+    return root;
+  }
+
+  /** `systemctl` recording each call, answering as `timer` says. */
+  function recorded(timer: ScriptedTimer = DORMANT_TIMER) {
+    const calls: { argv: readonly string[]; timeoutMs: number; options?: ProcessOptions }[] = [];
+    const answer = systemctl("active", timer);
+    const run: ProcessRunner = async (argv, timeoutMs, options) => {
+      calls.push({ argv, timeoutMs, ...(options === undefined ? {} : { options }) });
+      return answer(argv, timeoutMs, options);
+    };
+    return { calls, run };
+  }
+
+  const ENABLED: ScriptedTimer = { unitFile: "enabled", active: "active", next: 1797185421127128 };
+
+  test("before the first tick there is none; the timer is asked of systemd, read-only", async () => {
+    const { calls, run } = recorded();
+    expect(await readTick({ root: await worker(), run })).toEqual({
+      last: { state: "none" },
+      timer: { enabled: false, active: "inactive", next: null },
+    });
+    const env = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" };
+    expect(calls).toEqual([
+      {
+        argv: [
+          "systemctl",
+          "show",
+          "fffactory-foreman-tick.timer",
+          "--property=UnitFileState,ActiveState",
+        ],
+        timeoutMs: 5000,
+        options: { env },
+      },
+      {
+        argv: [
+          "systemctl",
+          "list-timers",
+          "--all",
+          "--output=json",
+          "fffactory-foreman-tick.timer",
+        ],
+        timeoutMs: 5000,
+        options: { env },
+      },
+    ]);
+  });
+
+  test("a dispatched tick is its record, the timer enabled with its next run", async () => {
+    const { run } = recorded(ENABLED);
+    expect(await readTick({ root: await worker(lastTickJson(DISPATCHED)), run })).toEqual({
+      last: { state: "recorded", ...DISPATCHED },
+      timer: { enabled: true, active: "active", next: "2026-12-13T18:10:21.127Z" },
+    });
+  });
+
+  test("a failed tick is its record, with why", async () => {
+    const failed: LastTick = {
+      started: "2026-12-13T10:00:00.000Z",
+      finished: "2026-12-13T10:00:03.000Z",
+      outcome: "failed",
+      reason: "/var/lib/fffactory/dispatch.json could not be read (EACCES)",
+    };
+    const { run } = recorded(ENABLED);
+    expect((await readTick({ root: await worker(lastTickJson(failed)), run })).last).toEqual({
+      state: "recorded",
+      ...failed,
+    });
+  });
+
+  test("a record that cannot be read is unreadable, naming the system's code alone", async () => {
+    root = await worker();
+    await mkdir(join(root, LAST_TICK), { recursive: true });
+    expect((await readTick({ root, run: recorded().run })).last).toEqual({
+      state: "unreadable",
+      reason: "last-tick.json could not be read (EISDIR)",
+    });
+  });
+
+  test("an invalid record is unreadable with why, never an empty summary", async () => {
+    const text = JSON.stringify({ ...JSON.parse(lastTickJson(DISPATCHED)), summary: [] });
+    expect((await readTick({ root: await worker(text), run: recorded().run })).last).toEqual({
+      state: "unreadable",
+      reason: "last-tick.json is invalid: summary must be an object",
+    });
+  });
+
+  test.each([
+    [
+      "exits non-zero",
+      async (): Promise<ProcessOutcome> => ({
+        kind: "exited",
+        exitCode: 1,
+        stdout: "ActiveState=active\nUnitFileState=enabled\n",
+        stderr: "",
+      }),
+    ],
+    ["times out", async (): Promise<ProcessOutcome> => ({ kind: "timed_out" })],
+    [
+      "throws",
+      async (): Promise<ProcessOutcome> => {
+        throw new Error("spawn systemctl ENOENT");
+      },
+    ],
+  ])("systemctl that %s leaves the timer unknown, never failing the read", async (_, run) => {
+    expect((await readTick({ root: await worker(), run })).timer).toEqual({
+      enabled: null,
+      active: "unknown",
+      next: null,
+    });
+  });
+});
+
+describe("dispatch status reads the tick (foreman §Reading the factory)", () => {
+  test("the tick read beside every target, afresh at each call", async () => {
+    const { started, targetOf } = fakeTargets(FLEET);
+    let asked = 0;
+    const tick: ForemanTick = {
+      last: { state: "none" },
+      timer: { enabled: true, active: "active", next: "2026-12-13T10:15:00.000Z" },
+    };
+    const foreman = foremanReads(
+      CONFIGURATION,
+      { budgetMs: 20, clock: systemClock, targetOf },
+      async () => {
+        asked += 1;
+        return tick;
+      },
+    );
+    expect((await foreman.dispatchStatus()).tick).toEqual(tick);
+    await foreman.dispatchStatus();
+    await foreman.runsAcrossWorkers();
+    expect(asked).toBe(2);
+    expect(started.length).toBe(3 * CONFIGURATION.targets.length);
   });
 });

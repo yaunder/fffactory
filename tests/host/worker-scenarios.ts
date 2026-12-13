@@ -105,16 +105,45 @@ export async function activate(root: string, version: string, sha256 = RELEASE_S
   await symlink(`releases/${version}`, at(root, WORKER_PATHS.activeRelease));
 }
 
-/** `systemctl is-active` printing `state` for every service. */
-export function systemctl(state: string): ProcessRunner {
+/** The foreman's tick timer as `systemctl` reports it; `next` in microseconds since the epoch. */
+export interface ScriptedTimer {
+  readonly unitFile: string;
+  readonly active: string;
+  readonly next: number | null;
+}
+
+/** The tick's timer as the foreman step leaves it: written, never enabled, not loaded. */
+export const DORMANT_TIMER: ScriptedTimer = {
+  unitFile: "disabled",
+  active: "inactive",
+  next: null,
+};
+
+/**
+ * `systemctl is-active` printing `state` for every service, and the foreman's tick timer, as
+ * `systemctl show` and `systemctl list-timers --output=json` print it, as `timer` says.
+ */
+export function systemctl(state: string, timer: ScriptedTimer = DORMANT_TIMER): ProcessRunner {
+  const exited = (exitCode: number, stdout: string) => ({
+    kind: "exited" as const,
+    exitCode,
+    stdout,
+    stderr: "",
+  });
+  const listed = (unit: string | undefined) => {
+    const loaded = timer.active !== "inactive" || timer.next !== null;
+    const entry = { next: timer.next, left: timer.next, last: null, passed: null, unit };
+    return exited(0, `${JSON.stringify(loaded ? [entry] : [])}\n`);
+  };
+  const answers: Readonly<Record<string, (argv: readonly string[]) => ProcessOutcome>> = {
+    "is-active": () => exited(state === "active" ? 0 : 3, `${state}\n`),
+    show: () => exited(0, `ActiveState=${timer.active}\nUnitFileState=${timer.unitFile}\n`),
+    "list-timers": (argv) => listed(argv.at(-1)),
+  };
   return async (argv) => {
-    if (argv[0] !== "systemctl" || argv[1] !== "is-active") throw new Error("unexpected command");
-    return {
-      kind: "exited",
-      exitCode: state === "active" ? 0 : 3,
-      stdout: `${state}\n`,
-      stderr: "",
-    };
+    const answer = argv[0] === "systemctl" ? answers[argv[1] ?? ""] : undefined;
+    if (answer === undefined) throw new Error("unexpected command");
+    return answer(argv);
   };
 }
 

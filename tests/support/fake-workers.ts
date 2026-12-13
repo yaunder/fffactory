@@ -29,6 +29,7 @@ import {
   hostInspectionJson,
 } from "../../src/domain/host-protocol";
 import { type ForemanInspection, foremanInspectionJson } from "../../src/domain/foreman";
+import type { InspectedTick } from "../../src/domain/foreman-tick";
 import {
   type HostApplyRecord,
   type HostApplyResult,
@@ -355,14 +356,22 @@ export function workAnswer(
   return { kind: "completed", exitCode: 0, stdout: workInspectionJson(document) };
 }
 
+/** The foreman's tick before the first: no record, its timer written and never enabled. */
+export const DORMANT_TICK: InspectedTick = {
+  last: { state: "none" },
+  timer: { enabled: false, active: "inactive", next: null },
+};
+
 /**
- * `host foreman inspect`'s answer on `hostname`: its service `service` and each of `targets`
- * readable, or unknown with the reason it maps to.
+ * `host foreman inspect`'s answer on `hostname`: its service `service`, each of `targets`
+ * readable, or unknown with the reason it maps to, and its tick (`DORMANT_TICK` unless given;
+ * null answers as a release before the tick does).
  */
 export function foremanInspectionAnswer(
   hostname: string,
   targets: Readonly<Record<string, string | null>>,
   service: ForemanInspection["service"] = "active",
+  tick: InspectedTick | null = DORMANT_TICK,
 ): HostCommandOutcome {
   const inspection: ForemanInspection = {
     protocol_version: HOST_PROTOCOL_VERSION,
@@ -374,6 +383,7 @@ export function foremanInspectionAnswer(
         ? { key: key as HostKey, state: "readable" as const }
         : { key: key as HostKey, state: "unknown" as const, reason },
     ),
+    ...(tick === null ? {} : { tick }),
   };
   return { kind: "completed", exitCode: 0, stdout: foremanInspectionJson(inspection) };
 }
@@ -543,6 +553,7 @@ export function foremanAnswer(
           ? { key, state: "readable" as const }
           : { key, state: "unknown" as const, reason };
       }) ?? null,
+    tick: DORMANT_TICK,
   };
   return { kind: "completed", exitCode: 0, stdout: foremanInspectionJson(inspection) };
 }

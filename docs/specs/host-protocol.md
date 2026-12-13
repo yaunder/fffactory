@@ -1755,8 +1755,11 @@ reads every target the configuration names through the foreman's own reads
 concurrently, within its own budget, its password read by reference with the
 AWS CLI as `fffactory-admin` with the instance role alone
 (`ADMIN_INSTANCE_ROLE_AWS_ENV`: `HOME=/home/fffactory-admin`, no AWS
-configuration or credentials file), held only in memory. It changes nothing
-(`workerForemanInspector`, `src/host/foreman-inspect.ts`).
+configuration or credentials file), held only in memory. It also reads the
+foreman's tick as the MCP reads it ([foreman §The last tick](foreman.md#reading-it)):
+`/var/lib/fffactory-foreman-tick/last-tick.json` (0644 in a 0755 directory),
+and `systemctl show` and `systemctl list-timers` of the tick's timer. It
+changes nothing (`workerForemanInspector`, `src/host/foreman-inspect.ts`).
 
 `@unverified-intent`: that `fffactory-admin` reads each target's password with
 the instance role (IMDSv2, hop limit 1, which any local account reaches) and
@@ -1775,7 +1778,16 @@ reach no tailnet. The first apply with a foreman placed is the first to run it.
   "targets": [
     { "key": "builder-1", "state": "readable" },
     { "key": "builder-2", "state": "unknown", "reason": "Paseo could not be reached" }
-  ]
+  ],
+  "tick": {
+    "last": {
+      "state": "recorded",
+      "started": "2026-12-13T10:00:00.000Z",
+      "finished": "2026-12-13T10:00:42.000Z",
+      "outcome": "dispatched"
+    },
+    "timer": { "enabled": true, "active": "active", "next": "2026-12-13T10:15:42.000Z" }
+  }
 }
 ```
 
@@ -1785,8 +1797,10 @@ reach no tailnet. The first apply with a foreman placed is the first to run it.
 | `service` | What `systemctl is-active fffactory-foreman.service` prints, among [inspect's service states](#document-protocol-version-1); else `unknown`. |
 | `configuration` | `{"state": "read"}`, or `{"state": "unreadable", "reason"}`: missing, unreadable or invalid, the reason the foreman's own (`/etc/fffactory/foreman.json is missing`), naming a field, never its value. |
 | `targets` | Every target the configuration names, in its order: `{"key", "state": "readable"}` once its runs were listed, or `{"key", "state": "unknown", "reason"}`, fffactory's reason (`Paseo could not be reached`, `reading the target timed out`, `Paseo password: reading its secret failed (AccessDeniedException)`), never an address, a password or a client's message. `null` exactly when the configuration was not read: an unconfigured foreman never reads as one with no targets. |
+| `tick` | The foreman's tick, read whether or not its configuration was ([foreman §The last tick](foreman.md#reading-it)), an addition within version 1. `last`: `{"state": "none"}` before the first tick; `{"state": "recorded", "started", "finished", "outcome"}`, the record's times and outcome (`dispatched`, `skipped`, `failed`), never its summary or reason, which can carry a command's output; or `{"state": "unreadable", "reason"}`, fffactory's reason (`last-tick.json could not be read (EACCES)`, `last-tick.json is invalid: PROBLEM`). `timer`: `enabled` (`true`, `false`, or `null` when systemd could not say), `active` (among the service states, else `unknown`), `next` (its next run in UTC, or `null`). |
 
-Keys keep this order (`foremanInspectionJson`, `src/domain/foreman.ts`). It
+Keys keep this order (`foremanInspectionJson`, `src/domain/foreman.ts`;
+the tick's, `inspectedTickFields`, `src/domain/foreman-tick.ts`). It
 carries states and fffactory's words, never an instruction: the next actions
 apply names it builds itself, from factory.json.
 
@@ -1811,13 +1825,25 @@ anything else is not read, in fffactory's words, the output never quoted:
 | Any other exit status | not read: `the foreman's inspection exited with status N` |
 | Every transport failure | not read, in [work inspect](#the-cli-side-2)'s words for it |
 
+A `tick` absent, as from a release before it, or malformed is read as not
+reported (`readInspectedTick`), never invalidating the inspection: apply's
+verification never reads it, and status shows the tick unknown
+([status §Foreman](status.md#foreman)).
+
 Tests: `tests/host/foreman-inspect.test.ts` (the service's state, every target
 readable or unknown, a throwing adapter's message never reported, a missing or
-invalid configuration, the password read as `fffactory-admin`),
-`tests/cli/host.test.ts` (the command, its refusals), and the shared fixtures
-`foreman-inspection.json` and `foreman-unconfigured.json` in
-`tests/host/protocol-contract.test.ts`, produced by the worker side byte for
-byte and read back by the CLI side over the transport.
+invalid configuration, the password read as `fffactory-admin`; the tick's
+timer asked of systemd, a failed tick's times and outcome reported without its
+reason, an unreadable record with why), `tests/domain/foreman.test.ts` and
+`tests/domain/foreman-tick.test.ts` (the tick after the targets, its fields in
+order, read back exactly; absent or malformed read as not reported, the rest
+still read), `tests/cli/host.test.ts` (the command, its refusals), and the shared fixtures
+`foreman-inspection.json` (a dispatched tick, the timer enabled) and
+`foreman-unconfigured.json` (no tick yet, the timer as the foreman step leaves
+it) in `tests/host/protocol-contract.test.ts`, produced by the worker side byte
+for byte and read back by the CLI side over the transport, and
+`foreman-before-tick.json`, an older worker's without `tick`, read by the CLI
+side only.
 
 ## Layer mapping
 

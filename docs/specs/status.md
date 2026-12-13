@@ -116,9 +116,13 @@ Status runs it over SSH as `fffactory-admin` on the foreman's host once that
 host's own inspection shows an active release, beside its repositories and
 dispatch reads: it goes through no activator, and its answer is trusted only
 for the host asked ([host protocol §foreman inspect](host-protocol.md#the-cli-side-4)).
-It shows the foreman's service as systemd reports it and every target the
+It shows the foreman's service as systemd reports it, every target the
 foreman's configuration names, `readable`, or `unknown` with the reason the
-foreman could not read it (`foremanStatus`, `src/domain/status.ts`).
+foreman could not read it, and its tick: how the last tick ended and when, and
+its timer's state and next run (`foremanStatus`, `src/domain/status.ts`;
+[foreman §The last tick](foreman.md#reading-it)). Status never shows the last
+tick's summary or why it was skipped or failed, which the inspection does not
+carry; the foreman's MCP `dispatch_status` does.
 
 A foreman status cannot ask, or whose inspection it cannot have, is `unknown`
 with why, never empty (`foremanUnread`):
@@ -132,7 +136,8 @@ with why, never empty (`foremanUnread`):
 | Its configuration was not read | its service's state, and the inspection's reason, such as `/etc/fffactory/foreman.json is missing` |
 
 The foreman is reported, never judged: it never changes a worker's status, the
-report's status or the exit code. A target the foreman cannot read is apply's
+report's status or the exit code, nor does its tick, whatever its outcome, its
+age or its timer's state. A target the foreman cannot read is apply's
 to fail ([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)),
 which names the tailnet grant it needs. Without a foreman placed, nothing is
 asked and the report says `none placed`.
@@ -258,18 +263,26 @@ fffactory's order (`working`, `needing input`, `finished`, `failed`,
 such as `unknown (its release predates fffactory's agent states)`.
 
 After the workers, one `Foreman:` line: its host's key, its service and how
-many of the workers its configuration names it reads, then each it cannot
-read, unknown with why:
+many of the workers its configuration names it reads; then one `Tick:` line;
+then each worker it cannot read, unknown with why:
 
 ```text
 Foreman: builder-1 · service active · reads 1/2 workers
+  Tick: last dispatched, finished 2026-12-13T10:00:42.000Z · timer enabled, active, next 2026-12-13T10:15:42.000Z
   builder-2: unknown (Paseo could not be reached)
 ```
 
-`reads unknown (REASON)` when its configuration was not read, and `unknown
-(REASON)` alone when the foreman was not inspected
-([§Foreman](#foreman)); `Foreman: none placed` without one. It is never
-counted among the entries that need attention.
+The `Tick:` line says the last tick, `last OUTCOME, finished TIME`, `none yet`
+before the first, or `last unknown (REASON)` for a record it cannot read; then
+its timer, `timer enabled` or `timer not enabled`, its active state and `next
+TIME` or `no next run`, or `timer unknown` when systemd could not say. An
+inspection that does not report the tick, as from a release before it, says
+`Tick: unknown (its inspection does not report the tick)`.
+
+`reads unknown (REASON)` when its configuration was not read, the `Tick:` line
+still under it, and `unknown (REASON)` alone, with no `Tick:` line, when the
+foreman was not inspected ([§Foreman](#foreman)); `Foreman: none placed`
+without one. It is never counted among the entries that need attention.
 
 A stopped worker is labelled `stopped` and needs no attention; with every other
 entry ready, the last line counts it:
@@ -331,15 +344,21 @@ nothing else. Its structure is published as
   (the state systemd reports, `unknown` when not inspected), `reason` (why its
   targets were not read, null exactly when they were) and `targets`: null when
   not read, else each target's `key`, `state` (`readable` or `unknown`) and
-  `reason` (null exactly when readable) ([§Foreman](#foreman)).
+  `reason` (null exactly when readable), and `tick`: null when the foreman was
+  not inspected or its inspection does not report it, else `last` (`state`:
+  `none`, `recorded` or `unreadable`; `outcome`, `started` and `finished`,
+  null unless recorded; `reason`, why an unreadable record could not be read,
+  else null) and `timer` (`enabled`, true, false or null; `active`; `next`, its
+  next run or null) ([§Foreman](#foreman)).
 
 `next_action` is `null` exactly when `status` is `ready`. Adding a field, a
 check or a worker state keeps `schema_version`; consumers ignore what they do
 not know. Removing, renaming or redefining a field needs a new version. The
 worker status `stopped` is such an addition
 ([#7](https://github.com/yaunder/fffactory/issues/7)), and so are `activity`
-([#101](https://github.com/yaunder/fffactory/issues/101)) and `foreman`
-([#201](https://github.com/yaunder/fffactory/issues/201)). Version 2 redefined an
+([#101](https://github.com/yaunder/fffactory/issues/101)), `foreman`
+([#201](https://github.com/yaunder/fffactory/issues/201)) and its `tick`
+([#218](https://github.com/yaunder/fffactory/issues/218)). Version 2 redefined an
 enrollment `next_action`'s `login` as nullable, for delivered accounts, and
 dropped the tailnet-policy caveat from its `summary`
 ([#70](https://github.com/yaunder/fffactory/issues/70)). This deliberately
@@ -357,7 +376,8 @@ not `ssh`'s standard error, not a worker's output that failed to parse. AWS or
 SDK messages. It prints hostnames it derived, instance IDs, EC2 states, release
 versions and digests the worker reported after validation, and the reasons
 `host foreman inspect` reports, in fffactory's words on the worker side and
-validated by the CLI side as one line of printable text.
+validated by the CLI side as one line of printable text. Never the last tick's
+summary or why it was skipped or failed.
 
 ## Layer mapping
 
@@ -380,7 +400,8 @@ uninspected outcome, the machine and tailnet stages, a stopped machine's own
 verdict, the workers stopped and those stopped or stopping, the inventory
 checks, the report's status and a stopped worker keeping it ready, the
 foreman inspected, its configuration not read, not inspected, why its host was
-not asked, and the report carrying it unjudged),
+not asked, its tick as its inspection reports it or none from a release before
+it, and the report carrying it unjudged, a failed tick too),
 `tests/application/status.test.ts` (a ready factory; a duplicate and a missing
 hostname, and a device without the factory's tag, refused with the next action
 and never connected to; the tag read from factory.json; each worker's
@@ -411,15 +432,19 @@ exiting 0 with the start command, its JSON
 verdict `stopped`, and beside a worker that needs
 attention still exiting 2; the `Foreman:` lines and the JSON `foreman` against
 the schema, a target unknown with why, an inspection not had, none placed, and
-the schema refusing a `foreman` that breaks its rules), and `tests/cli/status-executable.test.ts` (the
+the schema refusing a `foreman` or its `tick` that breaks its rules; the
+`Tick:` line and the JSON `tick` for a failed tick, exit 0, for an older
+inspection without it and for a record it cannot read), and `tests/cli/status-executable.test.ts` (the
 spawned executable with stand-in `tailscale` and `ssh` on a private PATH, STS
 and EC2 stubs: an offline worker exits 2 with an unknown release and is never
 connected to; a device with the worker's name but not the factory's tag exits
 2, is never connected to and has neither tag printed; an unreachable one exits
 2; a ready one exits 0, its activity read through the activator and its
-foreman inspected as `fffactory-admin`; one without a release reports `none`),
+foreman inspected as `fffactory-admin`, its tick carried; one without a release reports `none`),
 `tests/cli/presentation/agents.test.ts` (the `Agents:` line) and
-`tests/cli/presentation/foreman.test.ts` (the `Foreman:` lines).
+`tests/cli/presentation/foreman.test.ts` (the `Foreman:` lines and the `Tick:`
+line: each outcome, none yet, an unreadable record, a timer unknown or not
+enabled, before the workers it cannot read, and an inspection without it).
 
 Introduced by v2 epic E2 ([phase 2](../roadmap/fffactory-v2-roadmap/phases/phase-2.md)), with the
 configuration comparison, install record and enrollment; the `stopped` verdict by
@@ -427,4 +452,6 @@ configuration comparison, install record and enrollment; the `stopped` verdict b
 schema version 2 by [#70](https://github.com/yaunder/fffactory/issues/70); each worker's
 agents by [#101](https://github.com/yaunder/fffactory/issues/101); the foreman by
 [#201](https://github.com/yaunder/fffactory/issues/201)
-([foreman phase 4](../roadmap/factory-foreman/phases/phase-4.md)).
+([foreman phase 4](../roadmap/factory-foreman/phases/phase-4.md)); its tick by
+[#218](https://github.com/yaunder/fffactory/issues/218)
+([foreman phase 6](../roadmap/factory-foreman/phases/phase-6.md)).

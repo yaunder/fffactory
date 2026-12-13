@@ -209,7 +209,7 @@
     "foreman": {
       "description": "state inspected: its service as systemd reports it and each target its configuration names, or targets null and reason why the configuration was not read. state unknown: not inspected, reason saying why. reason is null exactly when targets is a list.",
       "type": "object",
-      "required": ["key", "hostname", "state", "service", "reason", "targets"],
+      "required": ["key", "hostname", "state", "service", "reason", "targets", "tick"],
       "properties": {
         "key": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
         "hostname": { "type": "string", "minLength": 1 },
@@ -228,13 +228,21 @@
           ]
         },
         "reason": { "type": ["string", "null"], "minLength": 1 },
-        "targets": { "type": ["array", "null"], "items": { "$ref": "#/$defs/foreman_target" } }
+        "targets": { "type": ["array", "null"], "items": { "$ref": "#/$defs/foreman_target" } },
+        "tick": {
+          "description": "Its last tick and its timer, reported and never judged; null when the foreman was not inspected or its inspection does not report the tick.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/foreman_tick" }]
+        }
       },
       "allOf": [
         {
           "if": { "properties": { "state": { "const": "unknown" } } },
           "then": {
-            "properties": { "service": { "const": "unknown" }, "targets": { "type": "null" } }
+            "properties": {
+              "service": { "const": "unknown" },
+              "targets": { "type": "null" },
+              "tick": { "type": "null" }
+            }
           }
         },
         {
@@ -243,6 +251,70 @@
           "else": { "properties": { "reason": { "type": "string" } } }
         }
       ]
+    },
+    "foreman_tick": {
+      "type": "object",
+      "required": ["last", "timer"],
+      "properties": {
+        "last": {
+          "description": "state none: no tick has run. recorded: its outcome and when it started and finished, never why. unreadable: its record could not be read, reason saying why.",
+          "type": "object",
+          "required": ["state", "outcome", "started", "finished", "reason"],
+          "properties": {
+            "state": { "enum": ["none", "recorded", "unreadable"] },
+            "outcome": { "enum": ["dispatched", "skipped", "failed", null] },
+            "started": { "type": ["string", "null"], "minLength": 1 },
+            "finished": { "type": ["string", "null"], "minLength": 1 },
+            "reason": { "type": ["string", "null"], "minLength": 1 }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "state": { "const": "recorded" } } },
+              "then": {
+                "properties": {
+                  "outcome": { "type": "string" },
+                  "started": { "type": "string" },
+                  "finished": { "type": "string" }
+                }
+              },
+              "else": {
+                "properties": {
+                  "outcome": { "type": "null" },
+                  "started": { "type": "null" },
+                  "finished": { "type": "null" }
+                }
+              }
+            },
+            {
+              "if": { "properties": { "state": { "const": "unreadable" } } },
+              "then": { "properties": { "reason": { "type": "string" } } },
+              "else": { "properties": { "reason": { "type": "null" } } }
+            }
+          ]
+        },
+        "timer": {
+          "description": "The tick's timer as systemd reports it: enabled null and active unknown when systemd could not say; next, its next run, null when it has none or could not be had.",
+          "type": "object",
+          "required": ["enabled", "active", "next"],
+          "properties": {
+            "enabled": { "type": ["boolean", "null"] },
+            "active": {
+              "enum": [
+                "active",
+                "reloading",
+                "refreshing",
+                "inactive",
+                "failed",
+                "activating",
+                "deactivating",
+                "maintenance",
+                "unknown"
+              ]
+            },
+            "next": { "type": ["string", "null"], "minLength": 1 }
+          }
+        }
+      }
     },
     "foreman_target": {
       "description": "A target the foreman reads: readable, or unknown with the reason it could not be read.",

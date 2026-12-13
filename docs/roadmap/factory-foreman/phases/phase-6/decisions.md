@@ -117,6 +117,9 @@ Settled upstream (not reopened here):
      `host foreman inspect` report it with the timer's state and next run; `fffactory status`
      prints one line for it, reported and never judged.
    Rationale: the user's call; delivers phase 4's deferred "last tick's summary".
+   Refined in task 3 (#218): inspect, and so status, carry the tick's started, finished and
+     outcome but never its summary or reason, which can carry a command's output; documents
+     carry fffactory's own words (`src/host/CLAUDE.md`). Only `dispatch_status` carries them.
    Rejected alternatives:
      - journald only: the operator cannot see over MCP what the last tick did.
      - MCP only: status and inspect stay blind to the tick.

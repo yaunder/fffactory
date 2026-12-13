@@ -222,7 +222,12 @@ Rules:
   default; `readTargets` reads every target through `DispatchTarget` concurrently, each within its
   own budget on the injected `Clock` (`clock.ts`), never waiting past it, a port that throws or rejects unknown
   in its own words, never the error's; `foremanReads` answers the three reads, each reading every
-  target afresh, by `domain/foreman.ts`'s rules. It names no backend and takes the port for each
+  target afresh, by `domain/foreman.ts`'s rules, dispatch status also the tick it is given.
+  `readTick` is the foreman's tick as read on its host (`docs/specs/foreman.md` §The last tick):
+  `LAST_TICK` under the root, none without it, unreadable with the system's code or the
+  reader's problem, and the tick's timer asked of `systemctl show` and `list-timers` with
+  `inspect.ts`'s environment and deadline, read-only, each answer not had leaving it unknown; it
+  never throws. It names no backend and takes the port for each
   target as a parameter, so its tests give fakes.
 - `dispatch-target.ts` also holds `dispatchTarget(target, options)`, the one place a target's
   adapter is chosen, hardwired to `paseoRemote` until a second adapter exists (its TODO), and
@@ -238,7 +243,8 @@ Rules:
   `FOREMAN_PORT` alone, never every address or loopback. fastmcp is imported only once a server
   starts and given a silent logger; cross-origin headers are off and the legacy SSE endpoint
   disabled. Its tools are read-only, take no arguments and answer `foreman-read.ts`'s reads as
-  JSON text; add no tool that acts without replacing the authorization seam (its TODO).
+  JSON text, `dispatch_status` with the tick `readTick` reads under its system's root; add no
+  tool that acts without replacing the authorization seam (its TODO).
   `foremanSeams` is a host's wiring: tailscaled, `hostTargets` (`dispatchTarget`, each
   target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`,
   `secret-value.ts`, never `AWS_ENV`, whose home is root's), `systemClock`; tests give their own seams. Given
@@ -246,9 +252,11 @@ Rules:
 - `foreman-inspect.ts` is `host foreman inspect` (`docs/specs/host-protocol.md` §foreman
   inspect), run unprivileged over SSH as `fffactory-admin` by apply's verification and `fffactory
   status`, never through the activator or as root: `workerForemanInspector` reports the service's state
-  (`inspect.ts`'s `service`) and every target through `foreman-read.ts`'s `readTargets`, each
-  `readable` or `unknown` with its reason, `targets` null when the configuration is not read. It
-  reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`).
+  (`inspect.ts`'s `service`), every target through `foreman-read.ts`'s `readTargets`, each
+  `readable` or `unknown` with its reason, `targets` null when the configuration is not read, and
+  the tick (`readTick`) without the last tick's summary or reason, which can carry a command's
+  output (`inspectedTick`). It reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`),
+  never by the tick.
 - `peer-identity.ts` is the foreman's authorization seam (`docs/specs/foreman.md`
   §Authorization): `tailnetAuthorization` over the `PeerIdentities` port, asked for every
   request, accepts a user's device and refuses a tagged node, an unresolved peer and a failing

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ready } from "../../src/domain/check-result";
 import type { ForemanInspection } from "../../src/domain/foreman";
+import type { InspectedTick } from "../../src/domain/foreman-tick";
 import type { HostInspection } from "../../src/domain/host-protocol";
 import type { HostKey } from "../../src/domain/instance";
 import {
@@ -538,7 +539,43 @@ describe("the foreman (status §Foreman)", () => {
       service: "active",
       reason: null,
       targets,
+      tick: null,
     });
+  });
+
+  test("its tick, as its inspection reports it; none reported from a release before it", () => {
+    const tick: InspectedTick = {
+      last: {
+        state: "recorded",
+        started: "2026-12-13T10:00:00.000Z",
+        finished: "2026-12-13T10:00:03.000Z",
+        outcome: "failed",
+      },
+      timer: { enabled: true, active: "active", next: "2026-12-13T10:15:03.000Z" },
+    };
+    const inspection = { ...inspected([]), tick };
+    expect(foremanStatus(FOREMAN, { kind: "inspected", inspection }).tick).toEqual(tick);
+    expect(
+      foremanStatus(FOREMAN, { kind: "inspected", inspection: inspected([]) }).tick,
+    ).toBeNull();
+  });
+
+  test("a failed last tick is reported, never judged: the report stays ready", () => {
+    const check = ready({ id: "x", title: "X" }, "fine");
+    const inspection: ForemanInspection = {
+      ...inspected([]),
+      tick: {
+        last: {
+          state: "recorded",
+          started: "2026-12-13T10:00:00.000Z",
+          finished: "2026-12-13T10:00:03.000Z",
+          outcome: "failed",
+        },
+        timer: { enabled: false, active: "failed", next: null },
+      },
+    };
+    const foreman = foremanStatus(FOREMAN, { kind: "inspected", inspection });
+    expect(statusReport([check], [], foreman).status).toBe("ready");
   });
 
   test("a foreman whose configuration was not read has no targets, saying why", () => {
@@ -554,6 +591,7 @@ describe("the foreman (status §Foreman)", () => {
       service: "inactive",
       reason: "/etc/fffactory/foreman.json is missing",
       targets: null,
+      tick: null,
     });
   });
 
@@ -567,6 +605,7 @@ describe("the foreman (status §Foreman)", () => {
       service: "unknown",
       reason: "SSH could not reach it: timed out",
       targets: null,
+      tick: null,
     });
   });
 
