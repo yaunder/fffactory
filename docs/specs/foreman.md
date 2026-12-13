@@ -38,12 +38,9 @@ places the foreman with a top-level `foreman`:
   "dispatch": {
     "enabled": true,
     "interval": "15min",
-    "cron": "*/15 * * * *",
-    "timezone": "UTC",
     "provider": "claude",
     "model": "claude-sonnet-5",
-    "mode": "default",
-    "cwd": "/home/factory"
+    "mode": "default"
   }
 }
 ```
@@ -54,46 +51,47 @@ places the foreman with a top-level `foreman`:
   declares. Validation reports any other as
   `foreman.host: references undeclared host "KEY"`, quoting the key once it
   passed its format check; the JSON Schema cannot express this rule.
-- `foreman.dispatch` holds the dispatch settings schema version 1 kept in
-  `hosts[].dispatch` (`enabled`, `cron`, `timezone`, `provider`, `model`,
-  `mode` and `cwd`) and `interval`, the foreman's tick cadence, which version 1
-  did not have: a systemd time span of space-separated `<integer><unit>`
-  components, units `s`, `min` and `h`, from 1min to 24h, such as `15min` or
-  `1h 30min`
+- `foreman.dispatch` holds `enabled`, `interval`, the foreman's tick cadence,
+  which schema version 1 did not have: a systemd time span of space-separated
+  `<integer><unit>` components, units `s`, `min` and `h`, from 1min to 24h,
+  such as `15min` or `1h 30min`, and the launch settings `provider`, `model`
+  and `mode` schema version 1 kept in `hosts[].dispatch`
   ([instance configuration](instance-configuration.md#document-schema-version-2)).
   With `enabled: true`, completeness requires every other field, reported as
-  `foreman.dispatch.interval`, `foreman.dispatch.cron` and so on; no runtime
-  default is ever applied
+  `foreman.dispatch.interval`, `foreman.dispatch.provider` and so on; no
+  runtime default is ever applied
   ([instance configuration §Completeness](instance-configuration.md#completeness)).
-  `cron`, `timezone` and `cwd` stay while the Paseo schedule still reads them.
+  The Paseo schedule's `cron`, `timezone` and `cwd`, which version 1 had, are
+  refused as unrecognized fields
+  ([#220](https://github.com/yaunder/fffactory/issues/220)).
 - `hosts[].dispatch` is gone: schema version 2 rejects it as an unknown field.
 
 Dispatch is requested on the foreman's host alone, with `foreman.dispatch`, and
 only while `foreman.dispatch.enabled` is true. Every other host gets the
-not-requested projection, so apply's dispatch stage removes any schedule it had
+not-requested projection, so apply's dispatch stage stops any foreman's tick
+it had
 ([dispatch §Requested versus active](dispatch.md#requested-versus-active)).
-The foreman's host dispatches with its own slots: its `hosts[].lanes`
-([instance configuration](instance-configuration.md#document-schema-version-2))
-travel in its dispatch projection beside the schedule, and every other host's
-projection carries none
-([dispatch §Activation](dispatch.md#activation)). The plan's Dispatch row
-shows the foreman's host requested, with its schedule and its lanes, and each
-other host's schedule removed; a change of its lanes alone plans a dispatch
-reconcile, no Paseo change; it also changes the foreman's host's host
-projection, whose targets carry every host's lanes
-([§What the foreman is told](#what-the-foreman-is-told)). The worker's dispatch
-sees no difference but the lanes: the foreman's host gets the dispatch
-projection a host requesting dispatch got before, with its lanes added, and
-every other the one a host requesting none got. `status` judges each worker's observed dispatch
-against the same rule, so a schedule still active on a host that is not the
-foreman's does not match factory.json until apply removes it
+The dispatch projection carries the request and its gates alone: the tick's
+interval and launch settings reach the foreman's host in its configuration,
+and every host's slots, its `hosts[].lanes`
+([instance configuration](instance-configuration.md#document-schema-version-2)),
+in the configuration's targets
+([§What the foreman is told](#what-the-foreman-is-told),
+[dispatch §Activation](dispatch.md#activation)). The plan's Dispatch row
+shows the foreman's host requested, with its launch settings and its lanes, and
+each other host's tick stopped; a change of a host's lanes alone changes the
+foreman's host's host projection, whose targets carry every host's lanes,
+plans no Paseo change and leaves every dispatch projection as it was. `status` judges each worker's observed
+dispatch against the same rule, so a trigger still active on a host that is
+not the foreman's does not match factory.json until apply removes it
 ([status §Readiness](status.md#readiness)).
 
 A factory.json of schema version 1 gets its foreman from `fffactory upgrade`,
 which migrates it: the foreman is placed on the host whose `hosts[].dispatch`
 is enabled, or, none enabled, on the one host declaring it, with that host's
-settings as they were and `interval` derived from its `cron` (`*/N * * * *`
-becomes `Nmin`, `* * * * *` becomes `1min`), and no foreman when no host
+settings as they were, but for `interval` derived from its `cron` (`*/N * * * *`
+becomes `Nmin`, `* * * * *` becomes `1min`) in the cron's place and its
+`timezone` and `cwd` dropped, and no foreman when no host
 declares any; every other host's settings, none enabled, are dropped. Several
 hosts declaring dispatch are refused, naming them, before anything reaches AWS,
 since which is the foreman is not fffactory's to guess, and so is a foreman's
@@ -128,12 +126,9 @@ them:
   "dispatch": {
     "enabled": true,
     "interval": "15min",
-    "cron": "*/15 * * * *",
-    "timezone": "UTC",
     "provider": "claude",
     "model": "claude-sonnet-5",
-    "mode": "default",
-    "cwd": "/home/factory"
+    "mode": "default"
   },
   "repositories": [
     {
@@ -212,18 +207,15 @@ holding no secret value.
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "factory_id": "fff-aaaa1111",
   "host_key": "builder-1",
   "dispatch": {
     "enabled": true,
     "interval": "15min",
-    "cron": "*/15 * * * *",
-    "timezone": "UTC",
     "provider": "claude",
     "model": "claude-sonnet-5",
-    "mode": "default",
-    "cwd": "/home/factory"
+    "mode": "default"
   },
   "repositories": [
     {
@@ -320,7 +312,7 @@ the tailnet grant
   ([research §#169's six questions](../research/paseo-0.20.x.md#169s-six-questions)).
 - **Dispatch status** (`dispatchStatus`): the host the foreman is placed on;
   its dispatch settings, `enabled` only while they say `true`, with `interval`,
-  `cron`, `timezone`, `provider` and `model` as declared and left out when not;
+  `provider` and `model` as declared and left out when not;
   its tick, the last one and its timer, as read on the foreman's host
   ([§The last tick](#the-last-tick), `tick`); and per
   target its `slots` per lane, from its `lanes`, against `busy`, its
@@ -341,8 +333,7 @@ it since the cutover. Either way, the tick:
 
 - it reads its repositories, its targets and every target's lanes from the
   foreman's configuration ([§Its configuration](#its-configuration)), never
-  the host's repository manifest or the dispatch projection's `lanes`, and
-  names its factory from it;
+  the host's repository manifest, and names its factory from it;
 - it runs each repository's FFFlow adoption check on its own host, which needs
   no checkout, and reads GitHub and each repository's remote there, so a host
   placing no repository runs the tick as well;
@@ -382,15 +373,15 @@ target.
 ([host protocol §foreman tick](host-protocol.md#foreman-tick)) runs one
 dispatch tick on the foreman's host as `factory`: the same tick across targets
 as `host dispatch run` ([§Dispatching across targets](#dispatching-across-targets),
-one shared code path in `src/host/dispatcher.ts`), with these differences:
+one shared code path in `src/host/dispatcher.ts`). Both run from any
+directory, its service starting it in `factory`'s home, and launch each run
+with `provider`, `model` and `mode` from `/etc/fffactory/foreman.json`'s
+`dispatch` ([§Its configuration](#its-configuration)): the dispatch projection
+carries none since host protocol version 2
+([#220](https://github.com/yaunder/fffactory/issues/220)). One lacking any of
+them fails the tick (`the foreman's dispatch settings lack model and mode`),
+never a default. It differs from `host dispatch run` in these:
 
-- **No working directory check.** It runs from any directory; its service
-  starts it in `factory`'s home. `foreman.dispatch.cwd` is not read.
-- **Launch settings from the configuration.** Each run is launched with
-  `provider`, `model` and `mode` from `/etc/fffactory/foreman.json`'s
-  `dispatch` ([§Its configuration](#its-configuration)), never the dispatch
-  projection's schedule. One lacking any of them fails the tick (`the foreman's
-  dispatch settings lack model and mode`), never a default.
 - **Gates that skip.** It still requires the foreman's configuration naming
   its host and the active persisted dispatch projection
   ([dispatch §The dispatcher](dispatch.md#the-dispatcher), steps 1 and 2).
@@ -405,7 +396,9 @@ one shared code path in `src/host/dispatcher.ts`), with these differences:
   - Failed, with the reason: either document there but unreadable or invalid,
     an error and never a default (`/etc/fffactory/foreman.json could not be
     read (CODE)`, `… is invalid: PROBLEM`, `/var/lib/fffactory/dispatch.json
-    could not be read (CODE)`, `invalid dispatch projection`).
+    could not be read (CODE)`, `invalid dispatch projection`), a projection a
+    release before host protocol version 2 persisted among them, until apply's
+    dispatch stage persists the new one.
 - **The lock, without waiting.** It takes `dispatch.lock`, and the Python
   dispatcher's lock while `/home/factory/.paseo` is there (TODO #142), as
   `host dispatch run` does; either held, it is `skipped` with `another dispatch
@@ -427,7 +420,7 @@ unprivileged inspection can read it. Each tick replaces it.
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "started": "2026-12-13T10:00:00.000Z",
   "finished": "2026-12-13T10:00:42.000Z",
   "outcome": "dispatched",
@@ -511,13 +504,14 @@ So the timer is enabled exactly while dispatch is active on the foreman's
 host, a one-worker factory's too, and `host foreman tick` is the one path
 that dispatches.
 
-Tested in `tests/host/dispatcher.test.ts` (the foreman's tick: dispatching from
-any directory with foreman.json's launch settings and recording it; the record
-whole, 0644 and replaced; each lock held skipping it before anything runs,
-recorded; each gate skipping it, launching nothing, recorded; each gate's
-document unreadable or invalid failing it, launching nothing, recorded; launch
-settings lacking failing it; a failed tick recorded; a record it cannot write
-said apart; root recording nothing; `host dispatch run` unchanged),
+Tested in `tests/host/dispatcher.test.ts` (the foreman's tick: dispatching
+with foreman.json's launch settings and recording it; the record whole, 0644
+and replaced; each lock held skipping it before anything runs, recorded; each
+gate skipping it, launching nothing, recorded; each gate's document unreadable
+or invalid failing it, a protocol-version-1 projection among them, launching
+nothing, recorded; launch settings lacking failing it; a failed tick recorded;
+a record it cannot write said apart; root recording nothing; `host dispatch
+run` launching with the same settings and recording no tick),
 `tests/host/foreman-read.test.ts` (a missing configuration said apart from one
 unreadable or invalid; the tick read: none before the first, a dispatched and a
 failed record, a record unreadable or invalid with why, the timer's exact
@@ -668,18 +662,19 @@ the first to exercise whois as `factory`
 
 Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
 `hosts[].dispatch` unknown, `foreman.dispatch.interval`'s grammar and bounds,
-completeness requiring it with `enabled`, `dispatchSettingsOf`, and
+completeness requiring it and the launch settings with `enabled`, `cron`,
+`timezone` and `cwd` unknown, `dispatchSettingsOf`, and
 `readDispatchSettings` keeping every field the rule accepts, in its order),
 `tests/domain/instance-schema.test.ts` (the JSON Schema agrees, and
 `examples/factory.json` places its foreman), `tests/domain/plan.test.ts`
 (dispatch requested on the foreman's host alone, with its lanes),
 `tests/application/apply-factory-pipeline.test.ts` (the foreman's host
-activated with its lanes, another host's schedule removed with none; a lane
-change planning no Paseo change), `tests/application/status.test.ts`
+activated, another host's tick stopped; a lane change planning no Paseo change
+and leaving the dispatch projection as it was), `tests/application/status.test.ts`
 (a schedule left on another host does not match factory.json),
 `tests/domain/instance-migration.test.ts` (each row of the migration's rule and
-its refusal, the foreman's interval from its cron and an unmappable cron's
-refusal), `tests/application/upgrade.test.ts` (the plan made from the
+its refusal, the foreman's interval in its cron's place, its timezone and
+directory dropped, and an unmappable cron's refusal), `tests/application/upgrade.test.ts` (the plan made from the
 migrated document requesting dispatch on the foreman's host alone),
 `tests/domain/host-removal.test.ts` (the foreman's host removed leaving a valid
 v2 document without `foreman`, the last host too; another host's removal keeping

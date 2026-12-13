@@ -176,7 +176,7 @@ env FACTORY_REPOSITORY_ROOT="${test_root}/manifest-validation" \
   "${sync_script}" --manifest "${placing_nothing_path}" \
   --host example-builder-1 --apply --json >"${test_root}/placing-nothing.json.out" \
   || fail 'a host placing no repository did not synchronize'
-jq -e '. == {protocol_version: 1, state: "synchronized", unmanaged: []}' \
+jq -e '. == {protocol_version: 2, state: "synchronized", unmanaged: []}' \
   "${test_root}/placing-nothing.json.out" >/dev/null \
   || fail "a host placing no repository reported: $(cat "${test_root}/placing-nothing.json.out")"
 
@@ -315,7 +315,7 @@ env "${common_env[@]}" "${sync_script}" --manifest "${manifest_path}" \
 [[ -d ${repository_root}/removed/.git ]] \
   || fail 'an undeclared checkout was deleted'
 jq -e '. == {
-  protocol_version: 1,
+  protocol_version: 2,
   state: "synchronized",
   unmanaged: ["diverged", "removed", "unavailable"]
 }' "${test_root}/repositories-report.json" >/dev/null \

@@ -456,6 +456,8 @@ export interface Expectation {
   readonly hostname: string;
   /** The release factory.json pins. */
   readonly release: string;
+  /** The release this fffactory is: only the pinned one may apply. */
+  readonly running: string;
   /** SHA-256 of the host projection apply would send it (`domain/host-projection.ts`). */
   readonly configurationSha256: string;
   /** The accounts factory.json delivers to it (`deliveredAccounts`), never the worker's word. */
@@ -716,9 +718,12 @@ function uninspectedVerdict(
     case "client_missing":
       return connectionVerdict(inspection, expected.hostname);
     case "unsupported_protocol":
+      // An older worker is what apply brings forward, planning every change; only the pin may.
       return errorVerdict(
         `It speaks host protocol version ${inspection.version}; this fffactory speaks version ${HOST_PROTOCOL_VERSION}`,
-        `Use fffactory ${expected.release}, the release factory.json pins`,
+        inspection.version < HOST_PROTOCOL_VERSION && expected.running === expected.release
+          ? `Bring it to release ${expected.release} with \`fffactory apply\`, which plans every change for it`
+          : `Use fffactory ${expected.release}, the release factory.json pins`,
       );
     case "failed":
       return errorVerdict(

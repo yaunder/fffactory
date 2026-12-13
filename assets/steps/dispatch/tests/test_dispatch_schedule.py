@@ -16,10 +16,19 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "dispatch-schedule.sh"
-# The projection fffactory sends to stop dispatch on a worker, shared with the CLI side's
-# contract test (tests/host/protocol-contract.test.ts), which builds it byte for byte.
-STOP_PROJECTION = (Path(__file__).resolve().parents[4] / "tests" / "host" / "fixtures"
-                   / "dispatch-not-requested.json")
+# The projection a release before host protocol version 2 sent to stop dispatch on a worker,
+# the only version this reconciler reads; the CLI now sends version 2's, without `schedule` and
+# `lanes` (tests/host/fixtures/dispatch-not-requested.json), which nothing here reads.
+STOP_PROJECTION = """{
+  "protocol_version": 1,
+  "hostname": "test-host",
+  "requested": false,
+  "active": false,
+  "blockers": [],
+  "schedule": null,
+  "lanes": null
+}
+"""
 
 MOCK_PASEO = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -145,7 +154,7 @@ class DispatchScheduleTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIsNotNone(json.loads(self.state.read_text()))
 
-        self.projection.write_text(STOP_PROJECTION.read_text())
+        self.projection.write_text(STOP_PROJECTION)
         self.assertEqual(self.invoke("--check").returncode, 1)
         result = self.invoke("--apply")
         self.assertEqual(result.returncode, 0, result.stderr)

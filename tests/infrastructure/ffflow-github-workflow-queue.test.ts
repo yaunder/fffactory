@@ -12,15 +12,6 @@ import { ffflowGithubWorkflowQueue } from "../../src/infrastructure/ffflow-githu
 import { peer, TAG } from "../support/fake-workers";
 
 const HOSTNAME = "fff-abcd1234-builder-1";
-const SETTINGS = {
-  enabled: true,
-  cron: "*/15 * * * *",
-  timezone: "UTC",
-  provider: "claude",
-  model: "configured-model",
-  mode: "default",
-  cwd: "/home/factory",
-} as const;
 
 function address(): WorkerAddress {
   const resolution = resolveWorker([peer(HOSTNAME)], HOSTNAME, TAG);
@@ -49,7 +40,7 @@ function fakeTransport(...answers: HostCommandOutcome[]) {
 describe("the FFFlow/GitHub workflow-queue adapter", () => {
   test("uses the fixed activator adoption operation and accepts its versioned result", async () => {
     const result = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       state: "passed" as const,
       failed_repositories: [],
     };
@@ -64,7 +55,7 @@ describe("the FFFlow/GitHub workflow-queue adapter", () => {
 
   test("distinguishes adoption pending from an unreadable operation", async () => {
     const failed = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       state: "failed" as const,
       failed_repositories: ["product", "tools"],
     };
@@ -85,7 +76,7 @@ describe("the FFFlow/GitHub workflow-queue adapter", () => {
       ).kind,
     ).toBe("unknown");
     const passed = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       state: "passed" as const,
       failed_repositories: [],
     };
@@ -108,9 +99,9 @@ describe("the FFFlow/GitHub workflow-queue adapter", () => {
   });
 
   test("streams the authoritative projection and trusts active only when observed", async () => {
-    const desired = dispatchProjection(HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, true, []);
+    const desired = dispatchProjection(HOSTNAME, true, true, []);
     const observed = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       state: "active" as const,
       blockers: [] as const,
       changed: false,
@@ -129,9 +120,9 @@ describe("the FFFlow/GitHub workflow-queue adapter", () => {
   });
 
   test("a reconciliation command failure is failed, not pending", async () => {
-    const desired = dispatchProjection(HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, true, []);
+    const desired = dispatchProjection(HOSTNAME, true, true, []);
     const failed = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       state: "failed" as const,
       blockers: [],
       reason: "dispatch did not reconcile",
@@ -144,14 +135,14 @@ describe("the FFFlow/GitHub workflow-queue adapter", () => {
 
   test("inspection trusts a versioned state only when its exit status agrees", async () => {
     const active = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       state: "active" as const,
       blockers: [] as const,
       changed: false,
     };
     const { transport, calls } = fakeTransport(completed(1, dispatchInspectionJson(active)));
     expect(await ffflowGithubWorkflowQueue(transport).inspectDispatch(address())).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "unreadable",
     });
     expect(calls[0]?.command.join("\0")).toBe(

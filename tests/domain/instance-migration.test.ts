@@ -24,10 +24,18 @@ const DISPATCH = {
 };
 const DISABLED = { enabled: false, cron: "*/30 * * * *" };
 
-/** `DISPATCH` as the migration writes it: its interval, from its cron, right before the cron. */
-const { enabled: _enabled, ...SCHEDULE } = DISPATCH;
-const MIGRATED_DISPATCH = { enabled: true, interval: "15min", ...SCHEDULE };
-const MIGRATED_DISABLED = { enabled: false, interval: "30min", cron: "*/30 * * * *" };
+/**
+ * `DISPATCH` as the migration writes it: its interval, from its cron, in the cron's place, and
+ * neither its timezone nor its directory, which schema version 2 does not have.
+ */
+const MIGRATED_DISPATCH = {
+  enabled: true,
+  interval: "15min",
+  provider: "claude",
+  model: "claude-sonnet-5",
+  mode: "default",
+};
+const MIGRATED_DISABLED = { enabled: false, interval: "30min" };
 
 const host = (key: string, more: object = {}) => ({
   key,
@@ -253,6 +261,7 @@ describe("migrateToV2 (plan-apply §Upgrade, foreman §Placement)", () => {
     } as never);
     expect(migration).toEqual({
       foreman: "builder-2" as HostKey,
+      dispatch: { interval: "15min", dropped: ["timezone", "cwd"] },
       dropped: keys("builder-1", "builder-4"),
       lanes: keys("builder-1", "builder-2", "builder-3", "builder-4"),
       deduplicated: [],
@@ -266,6 +275,7 @@ describe("migrateToV2 (plan-apply §Upgrade, foreman §Placement)", () => {
     expect(instance.hosts).toEqual([migratedHost("builder-1"), migratedHost("builder-2")] as never);
     expect(migration).toEqual({
       foreman: "builder-2" as HostKey,
+      dispatch: { interval: "30min", dropped: [] },
       dropped: [],
       lanes: keys("builder-1", "builder-2"),
       deduplicated: [],
@@ -391,22 +401,34 @@ describe("the foreman's interval from schema 1's cron (plan-apply §From schema 
     expect(intervalFromCron(cron)).toBeUndefined();
   });
 
-  test("the foreman's dispatch gains the interval right before its cron, kept for now", () => {
-    const declared = { provider: "claude", cron: "*/15 * * * *", enabled: true, timezone: "UTC" };
-    const { instance } = migrated(v1Document(host("builder-1", { dispatch: declared })));
-    expect(instance.foreman?.dispatch).toEqual({ ...declared, interval: "15min" });
+  test("the foreman's dispatch takes the interval in its cron's place, its timezone and directory dropped", () => {
+    const declared = {
+      provider: "claude",
+      cron: "*/15 * * * *",
+      enabled: true,
+      timezone: "UTC",
+      cwd: "/home/factory",
+    };
+    const { instance, migration } = migrated(v1Document(host("builder-1", { dispatch: declared })));
+    expect(instance.foreman?.dispatch).toEqual({
+      provider: "claude",
+      interval: "15min",
+      enabled: true,
+    });
+    // The review says so: the interval its cron became, and the fields dropped, as declared.
+    expect(migration.dispatch).toEqual({ interval: "15min", dropped: ["timezone", "cwd"] });
     expect(Object.keys(instance.foreman?.dispatch ?? {})).toEqual([
       "provider",
       "interval",
-      "cron",
       "enabled",
-      "timezone",
     ]);
   });
 
-  test("a foreman's dispatch without a cron gains no interval", () => {
-    const { instance } = migrated(v1Document(host("builder-1", { dispatch: { enabled: false } })));
+  test("a foreman's dispatch without a cron gains no interval, and still loses its timezone and directory", () => {
+    const declared = { enabled: false, cwd: "/home/factory", timezone: "UTC" };
+    const { instance, migration } = migrated(v1Document(host("builder-1", { dispatch: declared })));
     expect(instance.foreman?.dispatch).toEqual({ enabled: false });
+    expect(migration.dispatch).toEqual({ dropped: ["timezone", "cwd"] });
   });
 
   test("a cron it cannot map refuses the migration, naming the foreman's host and the cron", () => {

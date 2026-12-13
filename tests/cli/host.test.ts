@@ -100,14 +100,14 @@ describe("fffactory host inspect", () => {
     expect(out).toContain("       fffactory host foreman serve");
     const dispatchRun = out.findIndex((line) => line.startsWith("  dispatch run "));
     expect(out[dispatchRun + 1]).toContain("each ready FFFlow epic and standalone issue");
-    expect(out[dispatchRun + 2]).toContain("on a worker placing its repository with a free slot");
+    expect(out[dispatchRun + 2]).toContain("launch settings on a worker placing its repository");
     expect(out[dispatchRun + 4]).toContain("FFFlow adoption of the foreman's configuration's");
   });
 });
 
 describe("fffactory host work (host protocol §work inspect)", () => {
   const document: WorkInspection = {
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: HOST,
     complete: true,
     repositories: [],
@@ -142,7 +142,7 @@ describe("fffactory host work (host protocol §work inspect)", () => {
 describe("fffactory host dispatch", () => {
   test("exposes only the versioned fixed adoption, reconcile and inspection operations", async () => {
     const pending = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       state: "pending" as const,
       blockers: ["github_credential" as const],
       changed: true,
@@ -150,13 +150,13 @@ describe("fffactory host dispatch", () => {
     const worker = fakeWorker(inspection(HOST), {
       isRoot: () => true,
       adoption: async () => ({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         failed_repositories: ["product"],
       }),
       reconcileDispatch: async () => pending,
       inspectDispatch: async () => ({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "active",
         blockers: [],
         changed: false,
@@ -166,7 +166,7 @@ describe("fffactory host dispatch", () => {
     expect(await run(["host", "dispatch", "adoption"], adoption.context)).toBe(2);
     expect(adoption.out).toEqual([
       dispatchAdoptionJson({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         failed_repositories: ["product"],
       }),
@@ -706,7 +706,7 @@ describe("fffactory host collect (host protocol §collect)", () => {
 
 describe("fffactory host repositories", () => {
   test("reads the persisted result without root", async () => {
-    const result = { protocol_version: 1 as const, state: "synchronized" as const, unmanaged: [] };
+    const result = { protocol_version: 2 as const, state: "synchronized" as const, unmanaged: [] };
     const { context, out } = harness(
       new MemoryInstanceStore(),
       {},
@@ -718,7 +718,7 @@ describe("fffactory host repositories", () => {
 
   test("applies only through the worker endpoint and reports an unresolved result", async () => {
     const result = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       state: "unresolved" as const,
       unmanaged: ["github.com/yaunder/old"],
     };
@@ -741,7 +741,7 @@ const AGENTS: readonly Agent[] = [
 function applied(state: "succeeded" | "failed"): HostApplyResult {
   const steps = pendingSteps().map((step) => ({ ...step, status: "succeeded" as const }));
   return {
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: HOST,
     state,
     release: "0.3.0",
@@ -770,7 +770,7 @@ describe("fffactory host apply (host protocol §apply)", () => {
 
   test("exits 1 with the document when the install failed or was refused", async () => {
     const refusal: HostApplyResult = {
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: HOST,
       state: "refused",
       reason: "not_root",
@@ -978,7 +978,7 @@ describe("fffactory host foreman tick (host protocol §foreman tick)", () => {
 
 describe("fffactory host foreman inspect (host protocol §foreman inspect)", () => {
   const INSPECTED: ForemanInspection = {
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: HOST,
     service: "active",
     configuration: { state: "read" },

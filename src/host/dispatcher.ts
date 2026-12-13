@@ -105,10 +105,9 @@ export const DISPATCH_LOCK = `${FACTORY_HOME}/.local/state/fffactory/dispatch.lo
 const ROOT_ENV = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" };
 const FACTORY_ENV = [`HOME=${FACTORY_HOME}`, `PATH=${RUNTIME_PATH}`, "LANG=C.UTF-8"] as const;
 
-/** The process the dispatcher runs in: the environment and directory it was started with. */
+/** The process the dispatcher runs in: the environment it was started with. */
 export interface DispatchCaller {
   readonly environment: Readonly<Record<string, string>>;
-  readonly cwd: () => string;
 }
 
 /** How one run of the dispatcher ended. */
@@ -751,21 +750,14 @@ async function repositoryTick(tick: Tick, repository: DispatchRepository) {
   for (const issue of ascending(work.issues)) await issueTick(tick, reads, issue);
 }
 
-/** The active projection's schedule for `host`, from the declared directory; or a failure. */
-async function activeDispatch(system: ApplySystem, caller: DispatchCaller, host: string) {
+/** Whether the persisted projection is this host's, requested and active; a failure otherwise. */
+async function activeDispatch(system: ApplySystem, host: string): Promise<void> {
   const parsed = parseDispatchProjection(
     await readFile(join(system.root, DISPATCH_PROJECTION_PATH), "utf8"),
   );
   if (!parsed.ok) throw new Error("invalid dispatch projection");
-  // Its lanes are left unread: each target's are the foreman's configuration's.
-  // TODO(re-evaluate when phase 6 removes the dispatch projection's trigger): drop lanes from the dispatch projection
-  const { hostname, requested, active, schedule } = parsed.projection;
+  const { hostname, requested, active } = parsed.projection;
   if (hostname !== host || !requested || !active) throw new Error(NOT_ACTIVE);
-  // The parser refuses a requested projection without it; this only narrows the type.
-  if (schedule === null) throw new Error("dispatch schedule settings are missing");
-  if ((await resolved(caller.cwd())) !== (await resolved(join(system.root, schedule.cwd))))
-    throw new Error(`run from the declared dispatch directory: ${schedule.cwd}`);
-  return { schedule };
 }
 
 /**
@@ -864,8 +856,8 @@ async function tickAcross(
 }
 
 /**
- * `host dispatch run`'s tick: the foreman's configuration, the active projection's schedule for
- * its launch settings, run from its declared directory; a held lock fails it.
+ * `host dispatch run`'s tick: the foreman's configuration, with its launch settings, and the
+ * active projection, from any directory; a held lock fails it.
  */
 async function dispatchTick(
   system: ApplySystem,
@@ -874,10 +866,11 @@ async function dispatchTick(
 ): Promise<TargetsDispatchSummary> {
   const host = hostOf(system);
   const configuration = await foremanConfiguration(system, host);
-  const { schedule } = await activeDispatch(system, caller, host);
+  await activeDispatch(system, host);
+  const launch = launchSettings(configuration);
   const held = await dispatchLocks(system);
   if (held === undefined) throw new Error(LOCK_HELD);
-  return tickAcross(system, caller, ports, { host, configuration, launch: schedule }, held);
+  return tickAcross(system, caller, ports, { host, configuration, launch }, held);
 }
 
 /**

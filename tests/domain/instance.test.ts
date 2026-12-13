@@ -60,12 +60,9 @@ function withLanes(lanes: unknown): Record<string, unknown> {
 const DISPATCH = {
   enabled: true,
   interval: "15min",
-  cron: "*/15 * * * *",
-  timezone: "UTC",
   provider: "claude",
   model: "claude-sonnet-5",
   mode: "default",
-  cwd: "/home/factory",
 };
 
 /** The complete document with its foreman placed on `host`, dispatching with `dispatch`. */
@@ -206,9 +203,7 @@ describe("parseFactoryInstance", () => {
     ["foreman.host", { hosts: [{ key: "a" }], foreman: { host: "A" } }],
     ["foreman.dispatch", { hosts: [{ key: "a" }], foreman: { host: "a", dispatch: true } }],
     ["foreman.dispatch.enabled", { foreman: { host: "a", dispatch: { enabled: "yes" } } }],
-    ["foreman.dispatch.cron", { foreman: { host: "a", dispatch: { cron: " " } } }],
-    ["foreman.dispatch.cwd", { foreman: { host: "a", dispatch: { cwd: "home/factory" } } }],
-    ["foreman.dispatch.cwd", { foreman: { host: "a", dispatch: { cwd: "/bad\npath" } } }],
+    ["foreman.dispatch.provider", { foreman: { host: "a", dispatch: { provider: " " } } }],
     ["repositories[0].remote", { repositories: [{ key: "r", remote: "git@github.com:a/b" }] }],
   ])("rejects an invalid %s", (path, fields) => {
     const paths = issuesFor({ schema_version: 2, ...fields }).map((issue) => issue.path);
@@ -935,16 +930,23 @@ describe("assessCompleteness", () => {
     ]);
   });
 
-  test("an enabled dispatch declaration requires every real schedule input", () => {
+  test("an enabled dispatch declaration requires its interval and every launch setting", () => {
     const report = assessCompleteness(parsed(withForeman("builder-1", { enabled: true })));
     expect(report.missing).toEqual([
       "foreman.dispatch.interval",
-      "foreman.dispatch.cron",
-      "foreman.dispatch.timezone",
       "foreman.dispatch.provider",
       "foreman.dispatch.model",
       "foreman.dispatch.mode",
-      "foreman.dispatch.cwd",
+    ]);
+  });
+
+  test.each([
+    ["cron", "*/15 * * * *"],
+    ["timezone", "UTC"],
+    ["cwd", "/home/factory"],
+  ])("refuses foreman.dispatch.%s, the Paseo schedule's, as an unknown field", (field, value) => {
+    expect(issuesFor(withForeman("builder-1", { ...DISPATCH, [field]: value }))).toEqual([
+      { path: `foreman.dispatch.${field}`, message: "is not a recognized field" },
     ]);
   });
 });

@@ -187,7 +187,7 @@ describe("the plan's workers and review (plan-apply §Layer mapping)", () => {
     const dispatch = workers.map((worker) => ({
       ...worker,
       requested: false,
-      schedule: null,
+      launch: null,
       lanes: null,
     }));
     const changes = [change(HOST, ["create"])];
@@ -206,8 +206,8 @@ describe("the plan's workers and review (plan-apply §Layer mapping)", () => {
       controlPlane,
       // Each worker's dispatch stage registers the repositories factory.json places on it (#135).
       dispatch: [
-        { ...builder1, requested: false, schedule: null, lanes: null, registers: 2 },
-        { ...builder2, requested: false, schedule: null, lanes: null, registers: 0 },
+        { ...builder1, requested: false, launch: null, lanes: null, registers: 2 },
+        { ...builder2, requested: false, launch: null, lanes: null, registers: 0 },
       ],
       stopped,
     });
@@ -243,20 +243,17 @@ describe("the plan's workers and review (plan-apply §Layer mapping)", () => {
     const FACTORY = "fff-abcd1234" as FactoryId;
     const settings = {
       enabled: true,
-      cron: "*/15 * * * *",
-      timezone: "UTC",
+      interval: "15min",
       provider: "claude",
       model: "configured-model",
       mode: "default",
-      cwd: "/home/factory",
     };
-    const { enabled: _enabled, ...schedule } = settings;
     const hosts = [
       { key: "builder-1" as HostKey, lanes: { epic: 1, issue: 1 } },
       { key: "builder-2" as HostKey, lanes: { epic: 2, issue: 0 } },
     ];
 
-    test("the foreman's host with its schedule and lanes; every other host not requested", () => {
+    test("the foreman's host with its launch settings and lanes; every other host not requested", () => {
       const instance = {
         schema_version: 2 as const,
         hosts,
@@ -267,14 +264,14 @@ describe("the plan's workers and review (plan-apply §Layer mapping)", () => {
           key: "builder-1",
           hostname: "fff-abcd1234-builder-1",
           requested: false,
-          schedule: null,
+          launch: null,
           lanes: null,
         },
         {
           key: "builder-2",
           hostname: "fff-abcd1234-builder-2",
           requested: true,
-          schedule,
+          launch: { provider: "claude", model: "configured-model", mode: "default" },
           lanes: { epic: 2, issue: 0 },
         },
       ]);
@@ -653,26 +650,19 @@ describe("saved plans", () => {
     ).toBeUndefined();
   });
 
-  test("round-trips requested and disabled dispatch without accepting incomplete schedules or lanes", () => {
+  test("round-trips requested and disabled dispatch without accepting incomplete launch settings or lanes", () => {
     const requested = {
       key: "builder-1" as HostKey,
       hostname: "fff-abcd1234-builder-1",
       requested: true,
-      schedule: {
-        cron: "*/15 * * * *",
-        timezone: "UTC",
-        provider: "codex",
-        model: "configured-model",
-        mode: "workspace-write",
-        cwd: "/home/factory",
-      },
+      launch: { provider: "codex", model: "configured-model", mode: "workspace-write" },
       lanes: { epic: 2, issue: 0 },
     };
     const disabled = {
       key: "builder-2" as HostKey,
       hostname: "fff-abcd1234-builder-2",
       requested: false,
-      schedule: null,
+      launch: null,
       lanes: null,
     };
     const plan: SavedFactoryPlan = { ...SAVED, dispatch: [requested, disabled] };
@@ -682,11 +672,17 @@ describe("saved plans", () => {
       { ...requested, key: "NOT A KEY" },
       { ...requested, hostname: "another-worker" },
       { ...requested, requested: "yes" },
-      { ...disabled, schedule: requested.schedule },
-      { ...requested, schedule: null },
-      { ...requested, schedule: { ...requested.schedule, model: 42 } },
-      { ...requested, schedule: { ...requested.schedule, cwd: "relative/path" } },
-      { ...requested, schedule: { ...requested.schedule, cwd: "/home/factory\nelsewhere" } },
+      { ...disabled, launch: requested.launch },
+      { ...requested, launch: null },
+      { ...requested, launch: { ...requested.launch, model: 42 } },
+      { ...requested, launch: { provider: "codex", model: "configured-model" } },
+      { ...requested, launch: { ...requested.launch, mode: "default\nelsewhere" } },
+      // A record a release before host protocol version 2 saved, its schedule in place of these.
+      {
+        ...requested,
+        launch: undefined,
+        schedule: { cron: "*/15 * * * *", timezone: "UTC", ...requested.launch, cwd: "/home" },
+      },
       { ...disabled, lanes: requested.lanes },
       { ...requested, lanes: null },
       { ...requested, lanes: undefined },

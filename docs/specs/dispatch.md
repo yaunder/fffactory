@@ -131,39 +131,38 @@ dispatch to inactive, keeping it off. Tested in `tests/host/dispatch.test.ts`
 and `tests/host/systemd-trigger.test.ts` (the order asserted: schedule and
 skill removed, then the timer enabled).
 
-The projection the foreman's host is sent, active or pending, carries its
-slots beside its schedule: `lanes`, the host's own `hosts[].lanes`
-([host protocol §The dispatch projection document](host-protocol.md#the-dispatch-projection-document));
-every other host is sent the not-requested projection, `lanes: null`, whatever
-its own. A change of the foreman's host's lanes alone changes only this
-projection: the plan shows a dispatch change, the worker's host projection and
-Paseo unchanged, and the reconcile persists the new projection, the trigger
-matching as it was. The plan's Dispatch row shows them after the launch
-settings, `lanes epic 2 and issue 1`
+The projection the foreman's host is sent, active or pending, carries the
+request and its gates alone
+([host protocol §The dispatch projection document](host-protocol.md#the-dispatch-projection-document)):
+the tick's interval and launch settings are the foreman's configuration's, and
+each target's slots its targets' ([Capacity](#capacity)). Every other host is
+sent the not-requested projection. A change of a host's lanes alone changes no
+dispatch projection: the plan shows the foreman's host's host projection
+changed, Paseo unchanged, and the reconcile finds the projection it persisted
+and the trigger matching. The plan's Dispatch row shows the foreman's host's
+lanes after the launch settings, `lanes epic 2 and issue 1`
 ([plan and apply §Plan](plan-apply.md#plan)).
 
-The dispatcher reads its projection with the same strict parser, so a
-projection an earlier release persisted, without `lanes`, fails its tick
+The tick reads its projection with the same strict parser, so a projection a
+release before host protocol version 2 persisted, carrying `schedule` and
+`lanes` ([#220](https://github.com/yaunder/fffactory/issues/220)), fails it
 (`invalid dispatch projection`), reading no epic or issue and launching
 nothing, until the dispatch stage persists the new one: never read as a
-default. It no longer counts by them: each target's slots are the foreman's
-configuration's ([Capacity](#capacity)), and the projection's `lanes` are left
-unread (`TODO(re-evaluate when phase 6 removes the dispatch projection's
-trigger): drop lanes from the dispatch projection`).
+default. The timer is enabled only by that reconcile, so no foreman tick runs
+before it.
 
-Tested in `tests/domain/dispatch-projection.test.ts` (the lanes built from the
-host's, after the schedule; the parser refusing them missing, out of range,
-with another key, or disagreeing with the request), `tests/domain/plan.test.ts`
-(the planned dispatch carrying the foreman's host's lanes, and a saved plan's),
-`tests/application/apply-dispatch.test.ts` (the projection sent with them, none
-when not requested, a lane-only change differing in its lanes alone),
-`tests/application/apply-factory-pipeline.test.ts` (the foreman's host sent its
-lanes and every other host none; a lane-only change planning no Paseo change,
-the host projection unchanged), `tests/host/dispatch.test.ts` (reconcile
-persisting it, the trigger matching unchanged),
+Tested in `tests/domain/dispatch-projection.test.ts` (the projection's state
+alone; the parser refusing one carrying `schedule` or `lanes`, and version 1's),
+`tests/domain/plan.test.ts` (the planned dispatch carrying the foreman's host's
+launch settings and lanes, and a saved plan's),
+`tests/application/apply-dispatch.test.ts` (the projection sent the request and
+gates alone, the not-requested one when not requested),
+`tests/application/apply-factory-pipeline.test.ts` (the foreman's host sent the
+active projection and every other host the not-requested one; a lane-only
+change planning no Paseo change, the dispatch projection unchanged),
 `tests/host/protocol-contract.test.ts` (`dispatch-active.json`, both sides),
-`tests/host/dispatcher.test.ts` (a projection without lanes failing the tick
-with nothing launched) and `tests/cli/presentation/plan.test.ts` (the Dispatch
+`tests/host/dispatcher.test.ts` (a version-1 projection failing the tick with
+nothing launched) and `tests/cli/presentation/plan.test.ts` (the Dispatch
 row's lanes).
 
 Each worker's dispatch outcome is one of:
@@ -220,23 +219,20 @@ adoption, and sends the worker nothing else.
 The projection can only be built as not requested. The parser accepts no
 `active` projection without a request, and a requested inactive projection must
 name a blocker, which stopping is not: so it is `requested: false`,
-`active: false`, no blockers, no schedule and no lanes, whatever factory.json
-requests.
+`active: false` and no blockers, whatever factory.json requests.
 The CLI builds `tests/host/fixtures/dispatch-not-requested.json` byte for byte
 (`tests/host/protocol-contract.test.ts`); the worker's endpoint
 (`tests/host/dispatch.test.ts`, over a fake trigger and over the worker's own
-trigger selection, the timer disabled) and the schedule reconciler
-(`test_dispatch_schedule.py`) take that very file and stop dispatch:
+trigger selection, the timer disabled) takes that very file and stops
+dispatch:
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "requested": false,
   "active": false,
-  "blockers": [],
-  "schedule": null,
-  "lanes": null
+  "blockers": []
 }
 ```
 
@@ -346,9 +342,8 @@ reads and launches `src/host/dispatcher.ts`. Two entry points run the one
 tick: `host foreman tick`
 ([host protocol §foreman tick](host-protocol.md#foreman-tick)), which the
 foreman's tick timer runs once `dispatch reconcile` enables it ([foreman §The
-tick](foreman.md#the-tick): no working directory check,
-launch settings from the foreman's configuration, its gates and a held lock
-skipping it, each tick recorded), and `host dispatch run`
+tick](foreman.md#the-tick): its gates and a held lock skipping it, each tick
+recorded), and `host dispatch run`
 ([host protocol §dispatch run](host-protocol.md#dispatch-run)), which the
 dispatch skill ran from the Paseo schedule and which nothing starts since the
 cutover, until it is removed
@@ -366,16 +361,16 @@ dispatch run`'s. In order, it:
    does one placing the foreman on another host, its own target's hostname not
    this host's (its hostname up to the first dot): `the foreman's
    configuration is for another host`. It reads no repository manifest and no
-   host configuration.
+   host configuration. Its launch settings are the configuration's `provider`,
+   `model` and `mode`, one lacking failing the tick (`the foreman's dispatch
+   settings lack model and mode`), never a default.
 2. Reads the persisted dispatch projection, which must be for its host,
-   requested and active (`dispatch is not active for this host`), for its
-   schedule, and refuses to run from any directory but the schedule's
-   declared one (`run from the declared dispatch directory: DIR`). The
-   projection's `lanes` is left unread: each target's slots are the
-   configuration's ([Capacity](#capacity)) (`TODO(re-evaluate when phase 6
-   removes the dispatch projection's trigger): drop lanes from the dispatch
-   projection`). The parser still refuses a requested projection without
-   them (`invalid dispatch projection`).
+   requested and active (`dispatch is not active for this host`); one that is
+   not the protocol's, a version-1 projection an earlier release persisted
+   among them, fails the tick (`invalid dispatch projection`). It runs from any
+   directory: the projection carries no schedule or lanes since host protocol
+   version 2 ([#220](https://github.com/yaunder/fffactory/issues/220)), and
+   each target's slots are the configuration's ([Capacity](#capacity)).
 3. Takes the dispatch lock ([dispatch trigger §The trigger's contract](dispatch-trigger.md#the-triggers-contract)),
    `/home/factory/.local/state/fffactory/dispatch.lock`, in the `factory`
    account's own state directory whatever the backend, created if missing,
@@ -447,7 +442,7 @@ dispatch run`'s. In order, it:
    answered (`origin/BRANCH`), the branch `dispatch/epic-N-STAMP`, the
    `/fff:work-epic N` invocation, which tells the agent to create `epic/N`
    from `origin/BRANCH` in "this fresh worktree" (`workEpicInvocation`), and
-   the schedule's provider, model and mode. The run takes its slot on that
+   the configuration's provider, model and mode. The run takes its slot on that
    target (`takeSlot`) before the next choice. Once the run started, and only
    then, it posts the epic's [pickup comment](#the-pickup-comment), naming
    that target. A run the target did not start skips the epic for this tick,
@@ -545,8 +540,8 @@ started skipping its work with no other target tried, its slot still taken,
 so the next item never fills that lane past its slots; a rejecting port's
 error never reaching a reason; the marker naming the target; and the failures
 of a tick (the foreman's configuration missing, invalid or another host's, the
-projection pending, without lanes or another worker's, the wrong directory)
-and output that is not UTF-8.
+projection pending, of protocol version 1 or another worker's) and output that
+is not UTF-8; launching with the configuration's settings.
 `tests/domain/dispatch-policy.test.ts` covers the rules (a standalone issue's
 eligibility, its readiness's dependencies, its branch and invocation, the
 summary's `issue: N`, the preparation and launch skip words),
@@ -622,10 +617,8 @@ host's `hosts[].lanes` in factory.json
 ([instance configuration](instance-configuration.md#document-schema-version-2)),
 which reach the dispatcher only through the foreman's configuration
 ([foreman §Its configuration](foreman.md#its-configuration)): never a default
-in the worker. The dispatch projection's `lanes` ([Activation](#activation))
-is still written, and left unread (`TODO(re-evaluate when phase 6 removes the
-dispatch projection's trigger): drop lanes from the dispatch projection`).
-With `"epic": 2` on a host, applied, the dispatcher runs two epics at once
+in the worker; the dispatch projection carries none
+([Activation](#activation)). With `"epic": 2` on a host, applied, the dispatcher runs two epics at once
 there. A lane with 0 slots keeps that target off that kind of work: it
 launches nothing there, and work placed nowhere else is skipped with the full
 lane's words below, the summary's `cap` showing the 0.
@@ -665,8 +658,7 @@ counting only in its own lane and one without a lane in none) and
 slot or not; each target's runs read once, for every lane and the duplicate
 check; with `"epic": 2` in the configuration, two ready epics launched in one
 tick, a third skipped with `host cap reached` and the next tick finding both
-slots taken, `cap` showing the configured slots; the projection's lanes left
-unread; a lane with 0 slots launching nothing, `cap` showing it; a busy run
+slots taken, `cap` showing the configured slots; a lane with 0 slots launching nothing, `cap` showing it; a busy run
 without a lane filling none, a busy run in the `issue` lane leaving the `epic`
 lane free, and a run launched before lanes still holding its epic; the
 summary per target; the agents of `tests/host/fixtures/activity-agents.json`,
@@ -875,7 +867,7 @@ exits 2.
 
 Tested in `tests/application/apply-dispatch.test.ts` (every gate, skipped and
 stopped workers, and the registration each reconciled outcome carries, none
-from an older worker or a schedule that did not reconcile, the gap a failed
+from a document without it or a schedule that did not reconcile, the gap a failed
 checkout leaves, and a failed outcome's next actions) and `tests/application/verify-factory.test.ts` (each verdict,
 skips and stopped workers, and a registration gap leaving a worker not ready
 with its dispatch verdict unchanged).

@@ -19,8 +19,9 @@ Rules:
 - Run systems tools through the injected `ProcessRunner` with a fixed environment and a
   timeout, by absolute path where a worker has one. The one exception is the dispatcher
   (`dispatcher.ts`), which runs `gh`, `git` and the release's repository programs in the
-  environment and directory it was started with (`DispatchCaller`), as the Python dispatcher
-  did; its skip reasons carry a command's error, as that one's did.
+  environment it was started with (`DispatchCaller`, that environment alone: no directory since
+  the dispatch settings lost `cwd`), as the Python dispatcher did; its skip reasons carry a
+  command's error, as that one's did.
 - `factory`'s PATH with its own tools first, as Paseo's agents have it, is
   `domain/readiness.ts`'s `RUNTIME_PATH` wherever a command or unit is given it (`AS_FACTORY`,
   the dispatcher's, Paseo's adapters', the foreman's tick service), never a copy; the shell
@@ -68,9 +69,9 @@ Rules:
   it, stripped (`toolText`), and tells a skippable refusal (`DispatchError`) from what fails the
   tick. It reads the foreman's configuration (`foreman-read.ts`'s `readForemanConfiguration`,
   missing, invalid or placing the foreman on another host a failure) for its factory ID, its
-  repositories and its targets with their lanes, never the host's manifest, host configuration
-  or the dispatch projection's `lanes` (left unread, its TODO), the projection read only for its
-  schedule, active, and the declared directory. It holds `DISPATCH_LOCK`, in `factory`'s own
+  repositories and its targets with their lanes, never the host's manifest or host configuration, and its
+  launch settings from it too, the dispatch projection read only for being this host's and
+  active, from any directory. It holds `DISPATCH_LOCK`, in `factory`'s own
   state directory, from before it reads the targets to its end, and, while Paseo's home is
   there, the Python dispatcher's lock the adapter names (`RETIRED_DISPATCH_LOCK`, its TODO), so a
   Python tick an upgrade overtook still excludes it. It reads every target's runs once through
@@ -103,8 +104,7 @@ Rules:
 - `host foreman tick` (`runForemanTick`, `docs/specs/foreman.md` §The tick) runs the same tick
   (`tickAcross`, never a copy) as `factory` from the tick's service, never through the activator,
   refusing root in the command and here, where it records nothing. It differs from `dispatch run`
-  only where the spec says: no working-directory check, the launch settings from the foreman's
-  configuration (none lacking, never defaulted), and its gates legitimately unmet (the
+  only where the spec says: its gates legitimately unmet (the
   configuration missing or another host's; the projection missing or not active for this host)
   and a held dispatch lock `skipped` (`NotToTick`), never failed; either document there but
   unreadable or invalid is a defect, `failed`, never skipped. Every tick, dispatched, skipped or

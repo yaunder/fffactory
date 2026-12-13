@@ -227,7 +227,7 @@ async function status(args: readonly string[], context: CliContext): Promise<num
       controlPlane: context.controlPlane,
       sha256: sha256Text,
     },
-    { instance: loaded.instance, credentials },
+    { instance: loaded.instance, credentials, running: context.release },
   );
   // Interrupted, its tools were stopped: a report would show that, not the factory. fffactory
   // exits with the signal's status.

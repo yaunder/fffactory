@@ -85,12 +85,9 @@ export interface DispatchSettings {
   readonly enabled?: boolean;
   /** The foreman's tick cadence, a systemd time span (`isDispatchInterval`). */
   readonly interval?: string;
-  readonly cron?: string;
-  readonly timezone?: string;
   readonly provider?: string;
   readonly model?: string;
   readonly mode?: string;
-  readonly cwd?: string;
 }
 
 /**
@@ -264,19 +261,9 @@ const INTERVAL_MESSAGE =
 const DISPATCH_FIELD_RULES: Readonly<Record<keyof DispatchSettings, Rule>> = {
   enabled: boolean,
   interval: text(isDispatchInterval, INTERVAL_MESSAGE),
-  cron: nonEmptyText,
-  timezone: nonEmptyText,
   provider: nonEmptyText,
   model: nonEmptyText,
   mode: nonEmptyText,
-  cwd: text(
-    (value) =>
-      value.startsWith("/") &&
-      !value.includes("\0") &&
-      !value.includes("\r") &&
-      !value.includes("\n"),
-    "must be an absolute path",
-  ),
 };
 
 /** The dispatch settings' fields, in factory.json's order: the rule's own. */
@@ -286,14 +273,26 @@ const DISPATCH_FIELDS = Object.keys(DISPATCH_FIELD_RULES);
 const dispatchRule = object(DISPATCH_FIELD_RULES);
 
 /**
- * Schema version 1's `hosts[].dispatch` rule: the dispatch settings' without `interval`, which
- * version 1 never had; the migration derives it from `cron`.
+ * Schema version 1's `hosts[].dispatch` rule, in its order: no `interval`, which the migration
+ * derives from `cron`, and the Paseo schedule's `cron`, `timezone` and `cwd`, which version 2
+ * does not have.
  */
-export const schemaVersion1DispatchRule = object(
-  Object.fromEntries(
-    Object.entries(DISPATCH_FIELD_RULES).filter(([field]) => field !== "interval"),
+export const schemaVersion1DispatchRule = object({
+  enabled: DISPATCH_FIELD_RULES.enabled,
+  cron: nonEmptyText,
+  timezone: nonEmptyText,
+  provider: DISPATCH_FIELD_RULES.provider,
+  model: DISPATCH_FIELD_RULES.model,
+  mode: DISPATCH_FIELD_RULES.mode,
+  cwd: text(
+    (value) =>
+      value.startsWith("/") &&
+      !value.includes("\0") &&
+      !value.includes("\r") &&
+      !value.includes("\n"),
+    "must be an absolute path",
   ),
-);
+});
 
 /** `settings` with only the fields factory.json's rule declares, in their order: the canonical form. */
 export function canonicalDispatchSettings(settings: DispatchSettings): DispatchSettings {
@@ -770,11 +769,11 @@ function missingHostFields(hosts: readonly Host[] | undefined): MissingField[] {
   );
 }
 
-/** Enabled dispatch needs its interval and every schedule input: no runtime default is ever applied. */
+/** Enabled dispatch needs its interval and every launch setting: no runtime default is ever applied. */
 function missingDispatchFields(foreman: Foreman | undefined): MissingField[] {
   const dispatch = foreman?.dispatch;
   if (dispatch?.enabled !== true) return [];
-  const fields = ["interval", "cron", "timezone", "provider", "model", "mode", "cwd"] as const;
+  const fields = ["interval", "provider", "model", "mode"] as const;
   return fields
     .filter((field) => dispatch[field] === undefined)
     .map((field) => ({ path: fieldPath("foreman.dispatch", field) }));

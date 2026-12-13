@@ -11,58 +11,40 @@ import {
   parseDispatchInspection,
   parseDispatchProjection,
 } from "../../src/domain/dispatch-projection";
+import { HOST_PROTOCOL_VERSION } from "../../src/domain/host-protocol";
 
 const HOSTNAME = "fff-abcd1234-builder-1";
-const SETTINGS = {
-  enabled: true,
-  cron: "*/15 * * * *",
-  timezone: "America/Chicago",
-  provider: "codex",
-  model: "configured-model",
-  mode: "default",
-  cwd: "/home/factory",
-} as const;
-const LANES = { epic: 2, issue: 0 } as const;
 
 describe("the versioned dispatch host protocol", () => {
-  test("round-trips the complete authoritative schedule as canonical JSON", () => {
-    const projection = dispatchProjection(HOSTNAME, SETTINGS, LANES, true, []);
+  test("round-trips a requested, active projection as canonical JSON, its state alone", () => {
+    const projection = dispatchProjection(HOSTNAME, true, true, []);
+    expect(projection).toEqual({
+      protocol_version: HOST_PROTOCOL_VERSION,
+      hostname: HOSTNAME,
+      requested: true,
+      active: true,
+      blockers: [],
+    });
     expect(parseDispatchProjection(dispatchProjectionJson(projection))).toEqual({
       ok: true,
       projection,
     });
-    expect(projection.schedule).toEqual({
-      cron: "*/15 * * * *",
-      timezone: "America/Chicago",
-      provider: "codex",
-      model: "configured-model",
-      mode: "default",
-      cwd: "/home/factory",
-    });
   });
 
-  test("represents disabled dispatch only as an unblocked absent schedule", () => {
-    const projection = dispatchProjection(HOSTNAME, undefined, LANES, false, []);
-    expect(projection).toMatchObject({
-      requested: false,
-      active: false,
-      blockers: [],
-      schedule: null,
-      lanes: null,
-    });
+  test("represents disabled dispatch only as unrequested and unblocked", () => {
+    const projection = dispatchProjection(HOSTNAME, false, false, []);
+    expect(projection).toMatchObject({ requested: false, active: false, blockers: [] });
     expect(parseDispatchProjection(dispatchProjectionJson(projection)).ok).toBe(true);
   });
 
   test("stops dispatch on one host with the not-requested projection the parser accepts", () => {
     const projection = notRequestedDispatchProjection(HOSTNAME);
     expect(projection).toEqual({
-      protocol_version: 1,
+      protocol_version: HOST_PROTOCOL_VERSION,
       hostname: HOSTNAME,
       requested: false,
       active: false,
       blockers: [],
-      schedule: null,
-      lanes: null,
     });
     expect(parseDispatchProjection(dispatchProjectionJson(projection))).toEqual({
       ok: true,
@@ -71,21 +53,15 @@ describe("the versioned dispatch host protocol", () => {
     // The very document apply sends a host factory.json requests no dispatch on, so a host
     // already reconciled that way finds it unchanged.
     expect(dispatchProjectionJson(projection)).toBe(
-      dispatchProjectionJson(dispatchProjection(HOSTNAME, undefined, LANES, false, [])),
+      dispatchProjectionJson(dispatchProjection(HOSTNAME, false, false, [])),
     );
   });
 
-  test("refuses incomplete, contradictory, and noncanonical desired state", () => {
-    expect(() =>
-      dispatchProjection(HOSTNAME, { enabled: true, cron: "* * * * *" }, LANES, false, [
-        "worker_release",
-      ]),
-    ).toThrow("incomplete");
-    expect(() => dispatchProjection(HOSTNAME, SETTINGS, LANES, true, ["worker_release"])).toThrow(
-      "unblocked",
-    );
+  test("refuses contradictory and noncanonical desired state", () => {
+    expect(() => dispatchProjection(HOSTNAME, true, true, ["worker_release"])).toThrow("unblocked");
+    expect(() => dispatchProjection(HOSTNAME, false, true, [])).toThrow("unblocked");
 
-    const pending = dispatchProjection(HOSTNAME, SETTINGS, LANES, false, ["worker_release"]);
+    const pending = dispatchProjection(HOSTNAME, true, false, ["worker_release"]);
     const contradictory = { ...pending, blockers: [] };
     expect(parseDispatchProjection(dispatchProjectionJson(contradictory))).toEqual({
       ok: false,
@@ -99,7 +75,7 @@ describe("the versioned dispatch host protocol", () => {
 
   test("reads only coherent observations and adoption results", () => {
     const active = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       state: "active" as const,
       blockers: [] as const,
       changed: false,
@@ -107,28 +83,28 @@ describe("the versioned dispatch host protocol", () => {
     expect(parseDispatchInspection(JSON.stringify(active))).toEqual(active);
     expect(
       parseDispatchInspection(
-        JSON.stringify({ protocol_version: 1, state: "pending", blockers: [], changed: false }),
+        JSON.stringify({ protocol_version: 2, state: "pending", blockers: [], changed: false }),
       ),
     ).toBeUndefined();
     expect(
-      parseDispatchAdoption('{"protocol_version":1,"state":"passed","failed_repositories":[]}'),
-    ).toEqual({ protocol_version: 1, state: "passed", failed_repositories: [] });
+      parseDispatchAdoption('{"protocol_version":2,"state":"passed","failed_repositories":[]}'),
+    ).toEqual({ protocol_version: 2, state: "passed", failed_repositories: [] });
     expect(
       parseDispatchAdoption(
-        '{"protocol_version":1,"state":"failed","failed_repositories":["product","tools"]}',
+        '{"protocol_version":2,"state":"failed","failed_repositories":["product","tools"]}',
       ),
-    ).toEqual({ protocol_version: 1, state: "failed", failed_repositories: ["product", "tools"] });
-    expect(parseDispatchAdoption('{"protocol_version":2,"state":"passed"}')).toBeUndefined();
+    ).toEqual({ protocol_version: 2, state: "failed", failed_repositories: ["product", "tools"] });
+    expect(parseDispatchAdoption('{"protocol_version":3,"state":"passed"}')).toBeUndefined();
   });
 
   test("reads an adoption result without names, as a release before them printed it, naming none", () => {
-    expect(parseDispatchAdoption('{"protocol_version":1,"state":"passed"}')).toEqual({
-      protocol_version: 1,
+    expect(parseDispatchAdoption('{"protocol_version":2,"state":"passed"}')).toEqual({
+      protocol_version: 2,
       state: "passed",
       failed_repositories: [],
     });
-    expect(parseDispatchAdoption('{"protocol_version":1,"state":"failed"}')).toEqual({
-      protocol_version: 1,
+    expect(parseDispatchAdoption('{"protocol_version":2,"state":"failed"}')).toEqual({
+      protocol_version: 2,
       state: "failed",
       failed_repositories: [],
     });
@@ -142,25 +118,25 @@ describe("the versioned dispatch host protocol", () => {
     ["a name twice", { state: "failed", failed_repositories: ["product", "product"] }],
   ])("refuses an adoption result with %s", (_name, fields) => {
     expect(
-      parseDispatchAdoption(JSON.stringify({ protocol_version: 1, ...fields })),
+      parseDispatchAdoption(JSON.stringify({ protocol_version: 2, ...fields })),
     ).toBeUndefined();
   });
 
   test("binds each observed state to its host-command exit status", () => {
     expect(
-      dispatchAdoptionExitCode({ protocol_version: 1, state: "passed", failed_repositories: [] }),
+      dispatchAdoptionExitCode({ protocol_version: 2, state: "passed", failed_repositories: [] }),
     ).toBe(0);
     expect(
       dispatchAdoptionExitCode({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         failed_repositories: ["product"],
       }),
     ).toBe(2);
-    expect(dispatchInspectionExitCode({ protocol_version: 1, state: "none" })).toBe(2);
+    expect(dispatchInspectionExitCode({ protocol_version: 2, state: "none" })).toBe(2);
     expect(
       dispatchInspectionExitCode({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         blockers: [],
         reason: "drift",
@@ -171,11 +147,11 @@ describe("the versioned dispatch host protocol", () => {
   test("reads a failed one only with fffactory's words for its reason: printable, one line, bounded", () => {
     const failed = (reason: unknown) =>
       parseDispatchInspection(
-        JSON.stringify({ protocol_version: 1, state: "failed", blockers: [], reason }),
+        JSON.stringify({ protocol_version: 2, state: "failed", blockers: [], reason }),
       );
     const bounded = "x".repeat(400);
     expect(failed(bounded)).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "failed",
       blockers: [],
       reason: bounded,
@@ -194,91 +170,42 @@ describe("the versioned dispatch host protocol", () => {
   });
 });
 
-describe("the projection's lanes (host protocol §The dispatch projection, dispatch §Activation)", () => {
-  const active = dispatchProjection(HOSTNAME, SETTINGS, LANES, true, []);
+describe("what the projection no longer carries (host protocol §The dispatch projection document)", () => {
   const text = (document: Record<string, unknown>) => `${JSON.stringify(document, null, 2)}\n`;
-
-  test("a requested projection carries the host's lanes, after its schedule, epic then issue", () => {
-    expect(active.lanes).toEqual({ epic: 2, issue: 0 });
-    const json = dispatchProjectionJson(
-      dispatchProjection(HOSTNAME, SETTINGS, { issue: 0, epic: 2 }, true, []),
-    );
-    expect(Object.keys(JSON.parse(json))).toEqual([
-      "protocol_version",
-      "hostname",
-      "requested",
-      "active",
-      "blockers",
-      "schedule",
-      "lanes",
-    ]);
-    expect(Object.keys(JSON.parse(json).lanes)).toEqual(["epic", "issue"]);
-    expect(parseDispatchProjection(json)).toEqual({ ok: true, projection: active });
-  });
-
-  test("a projection not requested carries none, whatever lanes the host has", () => {
-    expect(dispatchProjection(HOSTNAME, undefined, LANES, false, []).lanes).toBeNull();
-    expect(
-      dispatchProjection(HOSTNAME, { ...SETTINGS, enabled: false }, LANES, false, []).lanes,
-    ).toBeNull();
-    expect(dispatchProjection(HOSTNAME, undefined, undefined, false, []).lanes).toBeNull();
-  });
-
-  test("requested dispatch without lanes is refused: completeness requires them, never a default", () => {
-    expect(() => dispatchProjection(HOSTNAME, SETTINGS, undefined, true, [])).toThrow(
-      "requested dispatch has no lanes",
-    );
-  });
-
-  test("the parser refuses a requested projection without lanes, as an earlier release persisted it", () => {
-    const { lanes: _lanes, ...earlier } = active;
-    expect(parseDispatchProjection(text(earlier))).toEqual({
-      ok: false,
-      reason: "the dispatch projection has invalid settings",
-    });
-    const { lanes: _none, ...stopped } = notRequestedDispatchProjection(HOSTNAME);
-    expect(parseDispatchProjection(text(stopped))).toEqual({
-      ok: false,
-      reason: "the dispatch projection has invalid settings",
-    });
-  });
-
-  test("the parser refuses lanes that disagree with the request", () => {
-    expect(parseDispatchProjection(text({ ...active, lanes: null }))).toEqual({
-      ok: false,
-      reason: "requested dispatch and its lanes disagree",
-    });
-    expect(
-      parseDispatchProjection(text({ ...notRequestedDispatchProjection(HOSTNAME), lanes: LANES })),
-    ).toEqual({ ok: false, reason: "requested dispatch and its lanes disagree" });
-  });
+  const SCHEDULE = {
+    cron: "*/15 * * * *",
+    timezone: "UTC",
+    provider: "codex",
+    model: "configured-model",
+    mode: "default",
+    cwd: "/home/factory",
+  };
 
   test.each([
-    ["epic above 16", { epic: 17, issue: 1 }],
-    ["issue below 0", { epic: 1, issue: -1 }],
-    ["a fraction", { epic: 1.5, issue: 1 }],
-    ["a string", { epic: "1", issue: 1 }],
-    ["a missing lane", { epic: 1 }],
-    ["another lane", { epic: 1, issue: 1, review: 1 }],
-    ["an array", [1, 1]],
-  ])("the parser refuses lanes with %s", (_name, lanes) => {
-    expect(parseDispatchProjection(text({ ...active, lanes }))).toEqual({
-      ok: false,
-      reason: "the dispatch projection has invalid settings",
-    });
-  });
+    ["a requested", dispatchProjection(HOSTNAME, true, true, []), SCHEDULE, { epic: 1, issue: 1 }],
+    ["a not-requested", notRequestedDispatchProjection(HOSTNAME), null, null],
+  ])(
+    "the parser refuses %s projection carrying protocol version 1's schedule or lanes",
+    (_name, projection, schedule, lanes) => {
+      for (const extra of [{ schedule }, { lanes }, { schedule, lanes }])
+        expect(parseDispatchProjection(text({ ...projection, ...extra }))).toEqual({
+          ok: false,
+          reason: "the dispatch projection is not canonical",
+        });
+    },
+  );
 
-  test("the bounds are factory.json's: 0 and 16 are accepted", () => {
-    for (const lanes of [
-      { epic: 0, issue: 16 },
-      { epic: 16, issue: 0 },
-    ]) {
-      const projection = dispatchProjection(HOSTNAME, SETTINGS, lanes, true, []);
-      expect(parseDispatchProjection(dispatchProjectionJson(projection))).toEqual({
-        ok: true,
-        projection,
-      });
-    }
+  test("the parser refuses protocol version 1's projection, schedule and lanes and all", () => {
+    const earlier = {
+      ...dispatchProjection(HOSTNAME, true, true, []),
+      protocol_version: 1,
+      schedule: SCHEDULE,
+      lanes: { epic: 1, issue: 1 },
+    };
+    expect(parseDispatchProjection(text(earlier))).toEqual({
+      ok: false,
+      reason: "the dispatch projection uses another protocol version",
+    });
   });
 });
 
@@ -298,10 +225,10 @@ describe("the inspection's repository registration (host protocol, dispatch §Re
 
   test("is the last key, the registration's own document, on every reconciled or failed state", () => {
     const inspections: DispatchInspection[] = [
-      { protocol_version: 1, state: "active", blockers: [], changed: false },
-      { protocol_version: 1, state: "pending", blockers: ["worker_release"], changed: true },
-      { protocol_version: 1, state: "not_requested", blockers: [], changed: true },
-      { protocol_version: 1, state: "failed", blockers: [], reason: "drift" },
+      { protocol_version: 2, state: "active", blockers: [], changed: false },
+      { protocol_version: 2, state: "pending", blockers: ["worker_release"], changed: true },
+      { protocol_version: 2, state: "not_requested", blockers: [], changed: true },
+      { protocol_version: 2, state: "failed", blockers: [], reason: "drift" },
     ];
     for (const inspection of inspections) {
       // Built out of order: the serializer, not the object, fixes the order.
@@ -328,15 +255,15 @@ describe("the inspection's repository registration (host protocol, dispatch §Re
     }
   });
 
-  test("absent, as an older worker's, the inspection parses with none", () => {
-    const older = { protocol_version: 1, state: "active", blockers: [], changed: true };
+  test("absent, a document without the field, the inspection parses with none", () => {
+    const older = { protocol_version: 2, state: "active", blockers: [], changed: true };
     const parsed = parseDispatchInspection(JSON.stringify(older));
     expect(parsed).toEqual(older as DispatchInspection);
     expect(parsed !== undefined && "repository_registration" in parsed).toBe(false);
   });
 
   test("malformed, it is dropped and never invalidates the inspection", () => {
-    const inspection = { protocol_version: 1, state: "active", blockers: [], changed: true };
+    const inspection = { protocol_version: 2, state: "active", blockers: [], changed: true };
     const parsed = parseDispatchInspection(
       JSON.stringify({ ...inspection, repository_registration: { backend: "herdr" } }),
     );

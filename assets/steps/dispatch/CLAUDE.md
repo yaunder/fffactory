@@ -33,7 +33,7 @@ reconciler and its test name Paseo's behavior here: the skill stays backend-neut
 - `tests/test_dispatch_schedule.py` is the Python test of the reconciler, run in CI
   (`.github/workflows/repository-checks.yml`), never by `bun test`; Python stays in CI for it
   and the control-plane step tests. Keep it green from here; it resolves the reconciler one
-  directory up, and reads the checkout's `tests/host/fixtures/dispatch-not-requested.json`, the
-  projection the CLI sends to stop dispatch, so it runs only from a checkout.
+  directory up, and stops dispatch with host protocol version 1's not-requested projection, the
+  only version the reconciler reads (the CLI sends version 2's since #220).
 - The reconciler is ported to TypeScript only when it is changed for another reason (D3).
   Until then, change it and its test together.

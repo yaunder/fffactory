@@ -55,12 +55,9 @@ const valid: Record<string, unknown>[] = [
       dispatch: {
         enabled: true,
         interval: "1h 30min",
-        cron: "* * * * *",
-        timezone: "UTC",
         provider: "codex",
         model: "configured",
         mode: "default",
-        cwd: "/srv/factory work",
       },
     },
   },
@@ -126,7 +123,12 @@ const invalid: Record<string, unknown>[] = [
   { schema_version: 2, hosts: [{ key: "a" }], foreman: { host: "a", lanes: 1 } },
   { schema_version: 2, hosts: [{ key: "a" }], foreman: { host: "a", dispatch: true } },
   { schema_version: 2, hosts: [{ key: "a" }], foreman: { host: "a", dispatch: { enabled: 1 } } },
-  { schema_version: 2, hosts: [{ key: "a" }], foreman: { host: "a", dispatch: { cron: " " } } },
+  // Schema 2's dispatch never had the Paseo schedule's cron, timezone or directory.
+  ...[{ cron: "*/15 * * * *" }, { timezone: "UTC" }, { cwd: "/home/factory" }].map((field) => ({
+    schema_version: 2,
+    hosts: [{ key: "a" }],
+    foreman: { host: "a", dispatch: { enabled: false, ...field } },
+  })),
   // The span's grammar; its bounds, 1min to 24h, are the domain's alone.
   ...["15m", "15 min", "1h30min", "1h  30min", " 15min", "015min", "1.5h", "15", ""].map(
     (interval) => ({
@@ -145,7 +147,6 @@ const invalid: Record<string, unknown>[] = [
   { schema_version: 2, hosts: [{ key: "a", interactive_logins: "github" }] },
   { schema_version: 2, hosts: [{ key: "a", interactive_logins: ["gitlab"] }] },
   { schema_version: 2, hosts: [{ key: "a", interactive_logins: ["github", "github"] }] },
-  { schema_version: 2, hosts: [{ key: "a" }], foreman: { host: "a", dispatch: { cwd: "home" } } },
   { schema_version: 2, log_archive: {} },
   { schema_version: 2, log_archive: true },
   { schema_version: 2, log_archive: { enabled: "true" } },

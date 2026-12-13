@@ -1,19 +1,7 @@
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "requested": true,
   "active": true,
-  "blockers": [],
-  "schedule": {
-    "cron": "*/17 * * * *",
-    "timezone": "America/Chicago",
-    "provider": "codex",
-    "model": "configured-model",
-    "mode": "default",
-    "cwd": "/home/factory"
-  },
-  "lanes": {
-    "epic": 2,
-    "issue": 1
-  }
+  "blockers": []
 }

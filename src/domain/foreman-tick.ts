@@ -253,8 +253,9 @@ function readTimer(value: unknown): TickTimer {
 }
 
 /**
- * The tick as the inspection carries it; undefined when it is absent, as from a release before
- * it, or malformed, so it never invalidates the inspection carrying it.
+ * The tick as the inspection carries it; undefined when it is absent, as from a release before it
+ * (unreachable since version 2: the TODO at `HOST_PROTOCOL_VERSION`), or malformed, so it never
+ * invalidates the inspection carrying it.
  */
 export function readInspectedTick(value: unknown): InspectedTick | undefined {
   try {

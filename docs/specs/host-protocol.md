@@ -164,52 +164,40 @@ root-owned release. `adoption` runs the dispatcher's adoption check in process
 ([dispatch §Adoption across targets](dispatch.md#adoption-across-targets)): for
 each repository the foreman's configuration (`/etc/fffactory/foreman.json`)
 carries, placed on any target, the active release's FFFlow checker, dropped to
-`factory`; it does not launch work. It answers `{"protocol_version": 1,
+`factory`; it does not launch work. It answers `{"protocol_version": 2,
 "state": "passed" | "failed", "failed_repositories": [...]}`, the keys of the
 repositories that did not pass in the configuration's order, exit 0 when
 passed and 2 when failed; `failed_repositories` is an addition, read as none
 from a release before it. The configuration missing, invalid or another
 host's is an error, exit 1. `reconcile` reads the
 canonical desired dispatch projection from standard input. An active projection
-installs the skill, and removes the Python dispatcher a release before
+removes the Python dispatcher a release before
 [#142](https://github.com/yaunder/fffactory/issues/142) installed at
 `/usr/local/bin/factory-dispatch`; every projection persists the desired and observed
 documents and reconciles the worker's
-[dispatch trigger](dispatch-trigger.md#the-dispatchtrigger-interface), which
-drops to `factory`; a not-requested projection removes the schedule, which is
-also how fffactory stops dispatch outside apply
+[dispatch trigger](dispatch-trigger.md#the-dispatchtrigger-interface), the
+foreman's tick timer, removing any legacy schedule and skill; a not-requested
+projection disables the timer, which is also how fffactory stops dispatch
+outside apply
 ([dispatch §Stopping dispatch](dispatch.md#stopping-dispatch)). `inspect` reads
-that result and checks the real schedule through the trigger, without changing
-it. Exit 2 means a
+that result and checks the real trigger, without changing it. Exit 2 means a
 genuine adoption/readiness pending state; malformed input or reconciliation
 failure exits 1. See [dispatch](dispatch.md).
 
 #### The dispatch projection document
 
 `reconcile` reads, and persists at `/var/lib/fffactory/dispatch.json` for the
-dispatcher, the dispatch projection (`DispatchProjection`,
+foreman's tick, the dispatch projection (`DispatchProjection`,
 `src/domain/dispatch-projection.ts`), as `tests/host/fixtures/dispatch-active.json`
 shows for the foreman's host:
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "requested": true,
   "active": true,
-  "blockers": [],
-  "schedule": {
-    "cron": "*/17 * * * *",
-    "timezone": "America/Chicago",
-    "provider": "codex",
-    "model": "configured-model",
-    "mode": "default",
-    "cwd": "/home/factory"
-  },
-  "lanes": {
-    "epic": 2,
-    "issue": 1
-  }
+  "blockers": []
 }
 ```
 
@@ -219,19 +207,20 @@ shows for the foreman's host:
 | `requested` | factory.json requests dispatch here: true on the [foreman](foreman.md#placement)'s host alone, while its dispatch is enabled. |
 | `active` | Every [dispatch gate](dispatch.md#gate-matrix) passed; only when requested. |
 | `blockers` | The gates keeping requested dispatch inactive; at least one when requested and inactive, none otherwise. |
-| `schedule` | The trigger's schedule (`cron`, `timezone`, `provider`, `model`, `mode`, `cwd`, every one a non-empty string, `cwd` absolute) when requested; `null` otherwise. |
-| `lanes` | The host's slots per lane, its `hosts[].lanes` ([instance configuration](instance-configuration.md#document-schema-version-2)): exactly `epic` and `issue`, each an integer 0 to 16, when requested; `null` otherwise ([dispatch §Capacity](dispatch.md#capacity)). |
 
-The keys come in that order, `epic` before `issue`, two-space indented with a
-final newline, and the parser takes only that canonical text: a missing,
-malformed or out-of-range field, `schedule` or `lanes` present without a
-request or `null` with one, or any other spelling of the same document is
-refused, and `reconcile` persists nothing and asks the trigger nothing (`invalid
-dispatch projection`). Adding `lanes` keeps protocol version 1: the CLI and the
-worker ship together, and apply's dispatch stage runs after the workers stage
-installed the release. A projection an earlier release persisted, without
-`lanes`, fails the dispatcher's tick, launching nothing, until the dispatch
-stage persists the new one ([dispatch §Activation](dispatch.md#activation)).
+The keys come in that order, two-space indented with a final newline, and the
+parser takes only that canonical text: a missing or malformed field, any other
+field, or any other spelling of the same document is refused, and `reconcile`
+persists nothing and asks the trigger nothing (`invalid dispatch projection`).
+The tick's interval and launch settings are the foreman's configuration's
+([foreman §Its configuration](foreman.md#its-configuration)), and every
+target's lanes its targets'. Protocol version 1's projection also carried
+`schedule` (the Paseo schedule's `cron`, `timezone`, `provider`, `model`,
+`mode` and `cwd`) and `lanes`; version 2 removed both
+([#220](https://github.com/yaunder/fffactory/issues/220),
+[Versioning](#versioning)). A projection a release before it persisted fails
+the foreman's tick, launching nothing, until the dispatch stage persists the
+new one ([dispatch §Activation](dispatch.md#activation)).
 The not-requested projection, `tests/host/fixtures/dispatch-not-requested.json`,
 is shown in [dispatch §Stopping dispatch](dispatch.md#stopping-dispatch).
 
@@ -243,7 +232,7 @@ as `tests/host/fixtures/dispatch-registered.json` shows:
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "state": "active",
   "blockers": [],
   "changed": true,
@@ -273,8 +262,8 @@ as `tests/host/fixtures/dispatch-registered.json` shows:
 
 The keys come in that order. Adding `repository_registration` keeps protocol
 version 1 ([Versioning](#versioning)): the CLI ignores fields it does not know,
-and `tests/host/fixtures/dispatch-before-registration.json`, an older worker's
-answer, still reads. The `WorkflowQueue` adapter returns the parsed document,
+and `tests/host/fixtures/dispatch-before-registration.json`, a document
+without it, still reads. The `WorkflowQueue` adapter returns the parsed document,
 registration included, from `reconcileDispatch`.
 
 Terminate reads a worker's current work through one more, read-only, fixed
@@ -305,13 +294,58 @@ foreman serve` ([foreman serve](#foreman-serve)).
 ## Versioning
 
 Every document carries `protocol_version`, the protocol's major version,
-currently `1`. Adding a field keeps it, and readers ignore fields they do not
+currently `2`. Adding a field keeps it, and readers ignore fields they do not
 know. Removing, renaming or redefining a field, or adding a state value, needs
 a new major version. The CLI rejects any other major version
 (`unsupported_protocol`) before reading anything else, and names the fix: use
 the release factory.json pins. The apply and verify documents and `installation`
 first ship with E2's worker install stage, so they are part of version 1; no earlier release
 sent them.
+
+Version 2 ([#220](https://github.com/yaunder/fffactory/issues/220)) removed
+the dispatch projection's `schedule` and `lanes`
+([The dispatch projection document](#the-dispatch-projection-document)), so
+every document moved to it, each otherwise as version 1 had it. The CLI and
+the worker's release ship together, and a worker speaks the version of the
+release it runs. A release speaking version 2 brings a worker still on an
+earlier one forward in one apply, before any version-2 document reaches that
+release:
+
+- Its plan reads the worker's version-1 `host inspect` as
+  `unavailable:unsupported_protocol` and plans every control-plane change, as
+  for a worker it cannot inspect
+  ([control plane §Planned state](control-plane.md#planned-state)).
+- Apply still reads its agents before uploading, by its own release's
+  `host control-plane activity`, which reads no standard input, accepting that
+  release's version-1 [activity document](#the-activity-document) for the
+  pre-activation deferral alone: busy or unknown agents defer the install
+  ([control plane §Pre-activation deferral](control-plane.md#pre-activation-deferral)).
+- The workers stage uploads the running release's bundle and runs the
+  activator with that bundle's digest, which runs the bundle's own `host apply`
+  ([worker bootstrap §Activator](worker-bootstrap.md#activator)), never the
+  active release's: the host projection on its standard input is the first
+  version-2 document the worker is sent, and the new release answers it.
+- Every later stage, the repositories, control-plane and dispatch stages and
+  the verification, reaches the release that installed. A worker the deferral
+  leaves on its earlier release is sent nothing by those stages, not even the
+  repository stage's manifest, since that release's sync answers in version 1;
+  the verification reports its release left as is.
+- Until the dispatch stage removes the legacy schedule, it may still start the
+  earlier release's dispatcher, which reads the new release's documents. A
+  version-1 reader refuses them: the Python dispatcher of a release before
+  [#142](https://github.com/yaunder/fffactory/issues/142), 0.0.9's, fails its
+  tick at [agents](#agents)' version-2 document before it launches anything,
+  so no tick of the old path dispatches past the install.
+
+Status shows a worker still on an earlier release as speaking its version
+until apply installs the new one, and, run by the pinned release, names that
+apply as its next action ([status §Workers](status.md#workers)). Tested in `tests/application/upgrade.test.ts`
+(a version-1 worker through `fffactory upgrade`: planned for every change, the
+plan's and apply's inspections, its activity read and the upload the only
+commands before the activator, given the running release's digest, whose `host
+apply` answers; every later stage after it; busy or unreadable activity
+deferring the install) and `tests/bootstrap/activator.test.sh` (an older
+active release, the new bundle's `host apply` run).
 
 ## inspect
 
@@ -342,11 +376,11 @@ The hostname is the OS hostname, and the architecture the machine hardware
 name (`uname -m`). A value that is not a short token of letters, digits, `.`,
 `_` and `-` is reported as `unknown`.
 
-### Document, protocol version 1
+### Document, protocol version 2
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "release": { "state": "active", "version": "0.3.0", "sha256": "<64 hex digits>" },
   "configuration": { "state": "present", "sha256": "<64 hex digits>" },
@@ -425,7 +459,7 @@ on standard input and kept as `/var/lib/fffactory/host.json`:
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "factory_id": "fff-aaaa1111",
   "host_key": "builder-1",
   "hostname": "fff-aaaa1111-builder-1",
@@ -444,12 +478,9 @@ on standard input and kept as `/var/lib/fffactory/host.json`:
     "dispatch": {
       "enabled": true,
       "interval": "15min",
-      "cron": "*/15 * * * *",
-      "timezone": "UTC",
       "provider": "claude",
       "model": "claude-sonnet-5",
-      "mode": "default",
-      "cwd": "/home/factory"
+      "mode": "default"
     },
     "repositories": [
       {
@@ -1126,13 +1157,13 @@ This step runs inside `host apply`'s existing lock; no new mutating CLI is expos
 Tests: `tests/host/plugins.test.ts`, the native step cases in
 `tests/host/apply.test.ts`, and `tests/host/verify.test.ts`.
 
-### Document, protocol version 1
+### Document, protocol version 2
 
 `host apply` prints its record, which is also what it keeps:
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "state": "failed",
   "release": "0.3.0",
@@ -1191,11 +1222,11 @@ credentials, so they need root: `host apply` runs them in process after its
 steps, since only the activator gives root, and `host verify` run without root
 refuses (exit 1). They change nothing and never echo what a tool printed.
 
-### Document, protocol version 1
+### Document, protocol version 2
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "verified_at": "2026-09-30T12:09:00.000Z",
   "checks": [
@@ -1384,11 +1415,11 @@ archive section's own and never makes the work inspection incomplete: a backlog
 is reported, never judged, and never refuses a removal (S2). No source's name
 or content reaches the document, only counts and the checkpoint's last success.
 
-### Document, protocol version 1
+### Document, protocol version 2
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "complete": true,
   "repositories": [
@@ -1484,7 +1515,7 @@ error.
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "activity": { "kind": "active", "count": 1 },
   "agents": [
     { "id": "4f1c2a9e-0b7d-4c3e-9a51-6d2e8f0b1c3a", "state": "needs_input", "dispatched": true },
@@ -1515,10 +1546,21 @@ activity unknown and the worker to be replaced
 | --- | --- |
 | Exit 0 and a valid document | its `agents`, or, when `null`, unknown for its `activity`'s reason |
 | Exit 0 and a valid document without `agents` | unknown and outdated: "its release predates fffactory's agent states" |
-| Exit 0 and output that is not a valid document, or another major version | unknown: "Paseo activity returned invalid data" |
+| Exit 0 and a valid document of another major version | unknown: "Paseo activity answered in host protocol version N, not 2" |
+| Exit 0 and output that is not a valid document | unknown: "Paseo activity returned invalid data" |
 | Any other exit status, and every other transport outcome | unknown: "Paseo activity could not be read" |
 
 Unknown fails safe as busy does ([control plane §Pre-activation deferral](control-plane.md#pre-activation-deferral)).
+An action document of another major version fails the action the same way:
+"Paseo reload answered in host protocol version N, not 2".
+
+Before activation alone, apply reads a worker on a release speaking version 1
+by the same command and the same table, a version-1 document its valid one and
+any other version, version 2 among them, `not 1`
+(`ControlPlane.versionOneAgents`, `parseVersionOneActivity`): version 2 changed
+no field of this document. Tested in
+`tests/infrastructure/paseo-control-plane.test.ts` and
+`tests/domain/control-plane.test.ts`.
 
 ## dispatch run
 
@@ -1527,12 +1569,14 @@ Unknown fails safe as busy does ([control plane §Pre-activation deferral](contr
 ```
 
 The foreman's dispatcher ([dispatch §The dispatcher](dispatch.md#the-dispatcher)):
-the dispatch skill runs it on the foreman's host as `factory`, from the declared
-dispatch directory, with the active release's executable, and not through the
+the dispatch skill of a release before the cutover ran it on the foreman's host
+as `factory`, with the active release's executable, and not through the
 activator, so a tick never waits on the host-operation lock and needs no root;
-the operator's fffactory never runs it. Its output is the dispatcher's, not a
-versioned protocol document: the agent running the skill prints it to its
-timeline.
+nothing starts it since, and the operator's fffactory never runs it. Since host
+protocol version 2 it runs from any directory with the foreman's
+configuration's launch settings, as `host foreman tick` does. Its output is the
+dispatcher's, not a versioned protocol document: the agent running the skill
+printed it to its timeline.
 
 | Run | Exit and output |
 | --- | --- |
@@ -1771,11 +1815,11 @@ reaches each target's execution backend over the tailnet as the foreman's
 service does is not yet proven on a live host; its tests run no AWS CLI and
 reach no tailnet. The first apply with a foreman placed is the first to run it.
 
-### Document, protocol version 1
+### Document, protocol version 2
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "service": "active",
   "configuration": { "state": "read" },
@@ -1846,8 +1890,8 @@ still read), `tests/cli/host.test.ts` (the command, its refusals), and the share
 `foreman-unconfigured.json` (no tick yet, the timer as the foreman step leaves
 it) in `tests/host/protocol-contract.test.ts`, produced by the worker side byte
 for byte and read back by the CLI side over the transport, and
-`foreman-before-tick.json`, an older worker's without `tick`, read by the CLI
-side only.
+`foreman-before-tick.json`, a document without `tick`, read by the CLI side
+only.
 
 ## Layer mapping
 
@@ -1951,11 +1995,11 @@ the command the foreman sends (the fixed executable and arguments with
 `tests/host/fixtures/dispatch-not-requested.json`, the projection that stops
 dispatch ([dispatch §Stopping dispatch](dispatch.md#stopping-dispatch)): the
 CLI side builds it byte for byte, and the worker side parses it without loss.
-So is `tests/host/fixtures/dispatch-active.json`, the foreman's host's requested
-projection with its lanes ([The dispatch projection
-document](#the-dispatch-projection-document)); the worker's `dispatch reconcile`
-persists it in place of one differing only in its lanes
-(`tests/host/dispatch.test.ts`).
+So is `tests/host/fixtures/dispatch-active.json`, the foreman's host's requested,
+active projection ([The dispatch projection
+document](#the-dispatch-projection-document));
+`tests/domain/dispatch-projection.test.ts` refuses one carrying `schedule` or
+`lanes`, and version 1's.
 So is `tests/host/fixtures/projection-log-archive.json`, the host projection of
 a factory with the log archive: the CLI side projects it byte for byte, and the
 worker side parses it without loss and `host inspect` reports its control-plane
@@ -1975,8 +2019,8 @@ its repository registration, goes the first way: the worker's `dispatch
 reconcile` produces it byte for byte from a scripted schedule and Paseo, and the
 CLI reads it back without loss, and over the transport through the
 `WorkflowQueue` into the reconcile's inspection;
-`dispatch-before-registration.json`, an older worker's answer without it, is
-read by the CLI side only, as no registration.
+`dispatch-before-registration.json`, a document without it, is read by the CLI
+side only, as no registration.
 `tests/host/apply.test.ts` runs
 `host apply` over real bash stand-in steps in a temporary worker: the order in
 one process, each step's result recorded before the next, the logs streamed as

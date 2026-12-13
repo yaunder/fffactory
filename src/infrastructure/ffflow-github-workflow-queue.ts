@@ -15,7 +15,7 @@ import {
   parseDispatchInspection,
   type DispatchProjection,
 } from "../domain/dispatch-projection";
-import { remoteCommand, WORKER_PATHS } from "../domain/host-protocol";
+import { HOST_PROTOCOL_VERSION, remoteCommand, WORKER_PATHS } from "../domain/host-protocol";
 import type { WorkerAddress } from "../domain/tailnet";
 
 export const WORKFLOW_TIMEOUT_MS = 15 * 60_000;
@@ -81,11 +81,12 @@ export function ffflowGithubWorkflowQueue(transport: HostTransport): WorkflowQue
     },
     async inspectDispatch(worker): Promise<DispatchInspection> {
       const outcome = await run(worker, INSPECT_DISPATCH_COMMAND);
-      if (outcome.kind !== "completed") return { protocol_version: 1, state: "unreadable" };
+      if (outcome.kind !== "completed")
+        return { protocol_version: HOST_PROTOCOL_VERSION, state: "unreadable" };
       const inspection = parseDispatchInspection(outcome.stdout);
       return inspection !== undefined && outcome.exitCode === dispatchInspectionExitCode(inspection)
         ? inspection
-        : { protocol_version: 1, state: "unreadable" };
+        : { protocol_version: HOST_PROTOCOL_VERSION, state: "unreadable" };
     },
   };
 }

@@ -7,13 +7,12 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   contract.
   `protocol-contract.test.ts` runs every fixture through both sides: the worker side must
   produce it byte for byte; the CLI side must parse it and serialize it back unchanged.
-  `work-before-archive.json`, an older worker's work inspection without `archive`, is read by
-  the CLI side only: the worker side no longer produces it.
+  `work-before-archive.json`, a work inspection without `archive`, is read by the CLI side
+  only: the worker side no longer produces it.
   `dispatch-not-requested.json`, the projection that stops dispatch, goes the other way: the
   CLI side builds it byte for byte, the worker side parses it unchanged, and `dispatch.test.ts`
-  and the reconciler's Python test (`assets/steps/dispatch/tests/`) remove the schedule for it.
-  `dispatch-active.json`, the foreman's host's requested projection with its lanes, goes the
-  same way, and `dispatch.test.ts` reconciles it in place of one differing only in its lanes.
+  stops dispatch for it. `dispatch-active.json`, the foreman's host's requested, active
+  projection, goes the same way. Every fixture speaks host protocol version 2.
   `projection-log-archive.json`, a host projection carrying the log archive, goes the same way:
   the CLI side projects it byte for byte, the worker side parses it unchanged, and `host
   inspect` reports its control-plane part's digest apart. `projection-foreman.json`, the
@@ -24,12 +23,14 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   (one target readable and one unknown, a dispatched tick and its timer enabled; the
   configuration missing, no tick yet and the timer as the foreman step leaves it), are produced
   by the worker side over fake targets, a written `last-tick.json` and the scripted `systemctl`,
-  and read back by the CLI side over the transport. `foreman-before-tick.json`, an older
-  worker's without `tick`, is read by the CLI side only.
+  and read back by the CLI side over the transport. `foreman-before-tick.json`, a document
+  without `tick`, is read by the CLI side only.
   `dispatch-registered.json` is a reconcile's inspection with its repository registration:
   `dispatch reconcile` produces it from a scripted timer and Paseo, and the CLI reads it,
-  also through the `WorkflowQueue`; `dispatch-before-registration.json`, an older worker's
-  without it, is read by the CLI side only.
+  also through the `WorkflowQueue`; `dispatch-before-registration.json`, a document
+  without it, is read by the CLI side only. Every release before version 2 speaks version 1,
+  which the CLI refuses first, so these three stand for no worker that answers today
+  (`TODO(re-evaluate when the release after 0.1.0 ships)` at `HOST_PROTOCOL_VERSION`).
   `activity-agents.json` is also what `host agents` prints, and the dispatcher's test
   (`dispatcher.test.ts`) gives its agents as a target's runs for the capacity check.
   Change a document, its fixture and the CLI-side parser together.
@@ -141,7 +142,7 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   from a checkout arranged for it (one case's repository program wrapped to push to the remote
   after `--apply`), and the same refusal as the tick's target answers for the same checkout.
   `dispatch.test.ts` covers the activator's adoption over a scripted runner. The foreman's
-  tick (`runForemanTick`) runs over the same world, from any directory, its record read back
+  tick (`runForemanTick`) runs over the same world, its record read back
   from the temporary root's `LAST_TICK` by its own reader.
 - `systemd-trigger.test.ts` runs the systemd trigger over a scripted `/usr/bin/systemctl` whose
   `enable --now`, `disable --now` and `stop` change the timer it reports, a fake `LegacySchedule`

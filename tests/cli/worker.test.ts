@@ -698,7 +698,7 @@ describe("fffactory worker terminate --keep (worker-lifecycle §Terminate (keep)
 
   test("never prints what a worker put in its answer", async () => {
     const hostile = JSON.stringify({
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: HOSTNAME,
       complete: true,
       repositories: [

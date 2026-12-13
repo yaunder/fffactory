@@ -108,7 +108,7 @@ describe("host verify's software checks (readiness §Verification)", () => {
   test("a healthy worker passes every check", async () => {
     const { verification } = await verify();
     expect(verification).toMatchObject({
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: WORKER_HOSTNAME,
       verified_at: NOW.toISOString(),
     });
@@ -292,6 +292,7 @@ describe("host verify's enrollment (readiness §Enrollment)", () => {
     const expected = {
       hostname: WORKER_HOSTNAME,
       release: "0.3.0",
+      running: "0.3.0",
       configurationSha256: CONFIGURATION_SHA256,
       delivered: [],
     };

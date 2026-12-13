@@ -88,7 +88,7 @@ const STUCK: TargetStuck[] = [
 
 const STATUS: DispatchStatus = {
   host: BUILDER,
-  dispatch: { enabled: true, interval: "15min", cron: "*/15 * * * *", provider: "claude" },
+  dispatch: { enabled: true, interval: "15min", provider: "claude" },
   tick: {
     last: {
       state: "recorded",
@@ -374,7 +374,7 @@ function configuredTarget(key: HostKey): ConfiguredTarget {
 }
 
 const CONFIGURATION: ForemanConfiguration = {
-  protocol_version: 1,
+  protocol_version: 2,
   factory_id: FACTORY,
   host_key: BUILDER,
   dispatch: { enabled: false },

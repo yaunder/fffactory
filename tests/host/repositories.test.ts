@@ -41,13 +41,13 @@ describe("host repositories", () => {
       return {
         kind: "exited",
         exitCode: 0,
-        stdout: '{"protocol_version":1,"state":"synchronized","unmanaged":["legacy/product"]}\n',
+        stdout: '{"protocol_version":2,"state":"synchronized","unmanaged":["legacy/product"]}\n',
         stderr: "",
       };
     };
     const endpoint = workerRepositories(repositorySystem(run));
     expect(await endpoint.reconcileRepositories()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "synchronized",
       unmanaged: ["legacy/product"],
     });
@@ -69,12 +69,12 @@ describe("host repositories", () => {
       "--json",
     ]);
     expect(JSON.parse(await readFile(join(root, REPOSITORY_RESULT_PATH), "utf8"))).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "synchronized",
       unmanaged: ["legacy/product"],
     });
     expect(await endpoint.inspectRepositories()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "synchronized",
       unmanaged: ["legacy/product"],
     });
@@ -89,13 +89,13 @@ describe("host repositories", () => {
 
   test("distinguishes an absent result from one that cannot be trusted", async () => {
     const endpoint = workerRepositories(repositorySystem(async () => ({ kind: "not_found" })));
-    expect(await endpoint.inspectRepositories()).toEqual({ protocol_version: 1, state: "none" });
+    expect(await endpoint.inspectRepositories()).toEqual({ protocol_version: 2, state: "none" });
 
     const result = join(root, REPOSITORY_RESULT_PATH);
     await mkdir(join(result, ".."), { recursive: true });
     await writeFile(result, "not json");
     expect(await endpoint.inspectRepositories()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "unreadable",
     });
   });
@@ -115,7 +115,7 @@ describe("host repositories", () => {
       {
         kind: "exited" as const,
         exitCode: 0,
-        stdout: '{"protocol_version":1,"state":"none"}',
+        stdout: '{"protocol_version":2,"state":"none"}',
         stderr: "",
       },
       "no completed result",
@@ -124,7 +124,7 @@ describe("host repositories", () => {
       {
         kind: "exited" as const,
         exitCode: 0,
-        stdout: '{"protocol_version":1,"state":"unresolved","unmanaged":[]}',
+        stdout: '{"protocol_version":2,"state":"unresolved","unmanaged":[]}',
         stderr: "",
       },
       "exit status disagrees",

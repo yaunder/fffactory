@@ -68,18 +68,15 @@ const BUILDER = target("builder-1", 2, 1, ["tools", "product"]);
 const SPARE = target("spare-1", 1, 0);
 
 const CONFIGURATION: ForemanConfiguration = {
-  protocol_version: 1,
+  protocol_version: 2,
   factory_id: FACTORY,
   host_key: "builder-1" as HostKey,
   dispatch: {
     enabled: true,
     interval: "15min",
-    cron: "*/15 * * * *",
-    timezone: "UTC",
     provider: "claude",
     model: "claude-sonnet-5",
     mode: "default",
-    cwd: "/home/factory",
   },
   repositories: [repository("product"), repository("tools")],
   targets: [BUILDER, SPARE],
@@ -321,15 +318,15 @@ describe("the foreman's configuration (foreman §Reading the factory)", () => {
   });
 
   test("another protocol version is refused", () => {
-    expect(invalid((d) => (d.protocol_version = 2))).toEqual({
+    expect(invalid((d) => (d.protocol_version = 3))).toEqual({
       ok: false,
       kind: "unsupported_version",
-      version: 2,
+      version: 3,
     });
   });
 
   test("an invalid one is described without quoting its values", () => {
-    const parsed = invalid((d) => (d.dispatch = { cron: "secret-looking-value", enabled: 3 }));
+    const parsed = invalid((d) => (d.dispatch = { provider: "secret-looking-value", enabled: 3 }));
     expect(parsed.ok).toBe(false);
     if (!parsed.ok && parsed.kind === "invalid") expect(parsed.problem).not.toContain("secret");
   });
@@ -429,8 +426,6 @@ describe("dispatch status (foreman §Reading the factory)", () => {
       dispatch: {
         enabled: true,
         interval: "15min",
-        cron: "*/15 * * * *",
-        timezone: "UTC",
         provider: "claude",
         model: "claude-sonnet-5",
       },
@@ -531,7 +526,7 @@ describe("where the foreman listens (foreman §The MCP surface)", () => {
 });
 
 const INSPECTION: ForemanInspection = {
-  protocol_version: 1,
+  protocol_version: 2,
   hostname: `${FACTORY}-builder-1`,
   service: "active",
   configuration: { state: "read" },
@@ -626,11 +621,11 @@ describe("the foreman's inspection (host protocol §foreman inspect)", () => {
       ok: true,
       document: INSPECTION,
     });
-    const other = { ...JSON.parse(foremanInspectionJson(INSPECTION)), protocol_version: 2 };
+    const other = { ...JSON.parse(foremanInspectionJson(INSPECTION)), protocol_version: 3 };
     expect(parseForemanInspection(JSON.stringify(other))).toEqual({
       ok: false,
       kind: "unsupported_version",
-      version: 2,
+      version: 3,
     });
   });
 

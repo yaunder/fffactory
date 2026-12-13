@@ -31,7 +31,7 @@ describe("the composed worker endpoint", () => {
     const endpoint = workerEndpoint(
       worker,
       workerCollection(localCollectionSystem("0.3.0" as Release, root)),
-      { environment: {}, cwd: () => root },
+      { environment: {} },
     );
 
     const results = await Promise.allSettled([

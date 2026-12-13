@@ -30,7 +30,7 @@ function transport(answer: HostCommandOutcome) {
 describe("dispatch inspection", () => {
   test("accepts a versioned inspection only when its exit status agrees", async () => {
     const inspection = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       state: "pending" as const,
       blockers: ["github_credential" as const],
       changed: false,
@@ -52,7 +52,7 @@ describe("dispatch inspection", () => {
       kind: "completed" as const,
       exitCode: 0,
       stdout: dispatchInspectionJson({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "pending",
         blockers: ["paseo_health"],
         changed: false,
@@ -60,7 +60,7 @@ describe("dispatch inspection", () => {
     },
   ])("fails closed for an untrusted host answer", async (answer) => {
     expect(await inspectDispatch(transport(answer).fake, address())).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "unreadable",
     });
   });

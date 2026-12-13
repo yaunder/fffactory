@@ -1285,6 +1285,7 @@ async function readiness(
   return inspectionVerdict(inspection, {
     hostname: power.worker.hostname,
     release: power.pinned,
+    running: power.request.release,
     configurationSha256: hostProjectionSha256(
       projectHost(power.request.instance, power.factoryId, power.pinned, power.host),
       deps.sha256,

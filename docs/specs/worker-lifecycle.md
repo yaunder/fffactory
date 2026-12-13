@@ -622,6 +622,15 @@ Before stopping a running worker, stop inspects it over the host protocol:
    action is the replacement apply names
    ([control plane §Pre-activation deferral](control-plane.md#pre-activation-deferral)),
    then `Or pass --force to stop it uninspected.`
+   A worker still on a release speaking an earlier
+   [host protocol version](host-protocol.md#versioning), such as one apply
+   deferred on 0.0.9, answers its activity in that version, which these gates
+   do not read (only apply's pre-activation deferral does): it is refused as
+   unreadable, `HOSTNAME could not be inspected for busy agents: Paseo activity
+   answered in host protocol version 1, not 2`, with the unreadable activity's
+   next action, and terminate, which inspects it as stop does, refuses it the
+   same way; `fffactory status` names the apply that brings it forward, and
+   `--force` stops or terminates it uninspected.
 
 `--force` skips both: the worker is not inspected, and `--force: the worker is
 not inspected for busy agents.` says so. It never skips the account check,

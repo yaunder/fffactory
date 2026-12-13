@@ -250,7 +250,7 @@ function repositoryRows(plans: readonly PlannedRepositories[], stopped: readonly
 }
 
 /**
- * The placed repositories the dispatch stage registers, before its schedule action; nothing for
+ * The placed repositories the dispatch stage registers, before its trigger action; nothing for
  * a worker placing none, whose registration asks the backend nothing. Worded for Paseo, the one
  * execution backend a worker selects.
  */
@@ -263,7 +263,7 @@ function registration(registers: number): string {
     : `register ${registers} placed repositories as Paseo projects; `;
 }
 
-/** The requested host's slots per lane, beside its schedule: validated integers, never data. */
+/** The requested host's slots per lane, beside its launch settings: validated integers, never data. */
 function lanesShown(lanes: ReviewedDispatch["lanes"]): string[] {
   return lanes === null ? [] : [`, lanes epic ${lanes.epic} and issue ${lanes.issue}`];
 }
@@ -271,18 +271,17 @@ function lanesShown(lanes: ReviewedDispatch["lanes"]): string[] {
 /**
  * What dispatch reconcile does on the worker (`docs/specs/dispatch.md` §Activation): the legacy
  * Paseo schedule and skill removed, then the foreman's tick enabled, launching with the settings
- * shown, or any stopped, worded for a host that never carries it too. The schedule's cron,
- * timezone and directory are no longer read.
+ * shown, or any stopped, worded for a host that never carries it too.
  */
-function dispatchChange({ requested, schedule, lanes, registers }: ReviewedDispatch): Inline {
+function dispatchChange({ requested, launch, lanes, registers }: ReviewedDispatch): Inline {
   const registering = registration(registers);
-  if (!requested || schedule === null)
+  if (!requested || launch === null)
     return `${registering}stop any foreman's tick; remove any legacy dispatch schedule and skill`;
   return [
     `${registering}remove any legacy dispatch schedule and skill, then enable the foreman's tick with `,
-    verbatim(`${schedule.provider}/${schedule.model}`),
+    verbatim(`${launch.provider}/${launch.model}`),
     ", mode ",
-    verbatim(schedule.mode),
+    verbatim(launch.mode),
     ...lanesShown(lanes),
   ];
 }
@@ -336,6 +335,34 @@ function foremanValue({ foreman, dropped }: SchemaMigration): Inline {
   ];
 }
 
+/**
+ * The interval the foreman's schema-1 cron became, in its place, or none, and the dispatch fields
+ * schema version 2 does not have that it declared, dropped; no row without a foreman, or for one
+ * with neither.
+ */
+function intervalRows({ foreman, dispatch }: SchemaMigration): Row[] {
+  if (foreman === undefined || dispatch === undefined) return [];
+  const { interval, dropped } = dispatch;
+  if (interval === undefined && dropped.length === 0) return [];
+  const source: Inline =
+    interval === undefined
+      ? ["none: ", verbatim(foreman), "'s hosts[].dispatch has no cron"]
+      : [
+          verbatim(interval),
+          ", from ",
+          verbatim(foreman),
+          "'s hosts[].dispatch.cron, in its place",
+        ];
+  const gone: Inline =
+    dropped.length === 0
+      ? []
+      : [
+          `; its ${dropped.join(" and ")} dropped: schema version 2 `,
+          dropped.length === 1 ? "does not have it" : "has neither",
+        ];
+  return [{ label: "Interval", value: [...source, ...gone] }];
+}
+
 /** The hosts a schema-1 factory.json's migration gives one slot per lane, when it has any. */
 function lanesRows({ lanes }: SchemaMigration): Row[] {
   if (lanes.length === 0) return [];
@@ -354,7 +381,8 @@ function lanesRows({ lanes }: SchemaMigration): Row[] {
 
 /**
  * An upgrade's migration of a schema-1 factory.json, approved with the pin move: the schema
- * version and where its text is kept, the foreman, the lanes every host is given, and any
+ * version and where its text is kept, the foreman and the interval its cron became, the lanes
+ * every host is given, and any
  * repeated placement placed once.
  */
 function migrationRows(migration: SchemaMigration, instancePath: string): Row[] {
@@ -368,6 +396,7 @@ function migrationRows(migration: SchemaMigration, instancePath: string): Row[] 
       ],
     },
     { label: "Foreman", value: foremanValue(migration) },
+    ...intervalRows(migration),
     ...lanesRows(migration),
     ...(deduplicated.length === 0
       ? []

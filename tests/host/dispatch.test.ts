@@ -51,16 +51,12 @@ afterEach(async () => {
 
 const SETTINGS = {
   enabled: true,
-  cron: "*/17 * * * *",
-  timezone: "America/Chicago",
+  interval: "15min",
   provider: "codex",
   model: "configured-model",
   mode: "default",
-  cwd: "/home/factory",
 } as const;
-const PROJECTION = dispatchProjectionJson(
-  dispatchProjection(WORKER_HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, true, []),
-);
+const PROJECTION = dispatchProjectionJson(dispatchProjection(WORKER_HOSTNAME, true, true, []));
 /** Each command of the trigger's within the schedule's timeout. */
 const TIMEOUT_MS = 15 * 60_000;
 
@@ -106,7 +102,7 @@ function endpoint(
 const NONE_PLACED = { backend: "paseo", changed: false, checkouts: [] } as const;
 
 const PENDING = dispatchProjectionJson(
-  dispatchProjection(WORKER_HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, false, ["ffflow_adoption"]),
+  dispatchProjection(WORKER_HOSTNAME, true, false, ["ffflow_adoption"]),
 );
 const STOP = () => readFile(join(import.meta.dir, "fixtures/dispatch-not-requested.json"), "utf8");
 
@@ -215,7 +211,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
       };
       const result = await endpoint(run, await input()).reconcileDispatch();
       expect(result).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         ...expected,
         changed: true,
         repository_registration: registration,
@@ -285,7 +281,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
       if (argv.includes(AUTH()) && argv.includes("project")) throw new Error("spawn failed");
       return scripted.run(argv, timeout, options);
     };
-    const dispatch = { protocol_version: 1, state: "active", blockers: [], changed: true };
+    const dispatch = { protocol_version: 2, state: "active", blockers: [], changed: true };
     expect(await endpoint(run).reconcileDispatch()).toEqual(dispatch as never);
     expect(JSON.parse(await readFile(join(root, DISPATCH_RESULT_PATH), "utf8"))).toEqual(dispatch);
     expect(await readFile(join(root, DISPATCH_PROJECTION_PATH), "utf8")).toBe(PROJECTION);
@@ -322,7 +318,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
 
     expect(strip(failed)).toEqual(strip(registered));
     expect(strip(failed)).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "active",
       blockers: [],
       changed: true,
@@ -395,7 +391,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
       else await mkdir(join(root, REPOSITORY_MANIFEST_PATH));
       const { run, paseo } = worker([]);
       expect(await endpoint(run).reconcileDispatch()).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "active",
         blockers: [],
         changed: true,
@@ -418,7 +414,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
 
   test("an older stored result without it still parses, with no registration", async () => {
     const older = {
-      protocol_version: 1,
+      protocol_version: 2,
       state: "pending",
       blockers: ["ffflow_adoption"],
       changed: true,
@@ -442,7 +438,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
     };
     const failing = endpoint(run);
     const failure = {
-      protocol_version: 1,
+      protocol_version: 2,
       state: "failed",
       blockers: [],
       reason: "dispatch trigger differs from its recorded state: the trigger differs",
@@ -453,7 +449,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
         "repository_registration" in reconciled ? reconciled.repository_registration : undefined,
     } as never);
 
-    const older = { protocol_version: 1, state: "active", blockers: [], changed: true };
+    const older = { protocol_version: 2, state: "active", blockers: [], changed: true };
     await writeFile(join(root, DISPATCH_RESULT_PATH), `${JSON.stringify(older, null, 2)}\n`);
     const inspected = await failing.inspectDispatch();
     expect(inspected).toEqual(failure as never);
@@ -471,7 +467,7 @@ describe("the worker dispatch endpoint", () => {
   test("reconciles the trigger and persists active, installing no skill", async () => {
     const result = await endpoint(quiet).reconcileDispatch();
     expect(result).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "active",
       blockers: [],
       changed: true,
@@ -501,7 +497,7 @@ describe("the worker dispatch endpoint", () => {
     await dispatch.reconcileDispatch();
     trigger.calls.length = 0;
     expect(await dispatch.reconcileDispatch()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "active",
       blockers: [],
       changed: false,
@@ -513,34 +509,8 @@ describe("the worker dispatch endpoint", () => {
   test("a changed projection reconciles the trigger without inspecting it first", async () => {
     await endpoint(quiet).reconcileDispatch();
     trigger.calls.length = 0;
-    const changed = dispatchProjectionJson(
-      dispatchProjection(
-        WORKER_HOSTNAME,
-        { ...SETTINGS, cron: "*/5 * * * *" },
-        { epic: 1, issue: 1 },
-        true,
-        [],
-      ),
-    );
-    expect((await endpoint(quiet, changed).reconcileDispatch()).state).toBe("active");
-    expect(trigger.calls).toEqual([{ method: "reconcile", projection: parsed(changed) }]);
-  });
-
-  test("a lane-only change persists the new projection; the trigger, its schedule unchanged, matches", async () => {
-    await endpoint(quiet).reconcileDispatch();
-    const relaned = await readFile(join(import.meta.dir, "fixtures/dispatch-active.json"), "utf8");
-    expect(parsed(relaned)).toEqual({ ...ACTIVE, lanes: { epic: 2, issue: 1 } });
-    trigger.calls.length = 0;
-    expect((await endpoint(quiet, relaned).reconcileDispatch()).state).toBe("active");
-    expect(await readFile(join(root, DISPATCH_PROJECTION_PATH), "utf8")).toBe(relaned);
-    // The same schedule: the trigger keeps its identity, and the rerun finds it matching.
-    expect(await trigger.trigger.inspect()).toEqual({ state: "active", identity: "schedule-1" });
-    trigger.calls.length = 0;
-    expect(await endpoint(quiet, relaned).reconcileDispatch()).toMatchObject({
-      state: "active",
-      changed: false,
-    });
-    expect(trigger.calls).toEqual([{ method: "inspect" }]);
+    expect((await endpoint(quiet, PENDING).reconcileDispatch()).state).toBe("pending");
+    expect(trigger.calls).toEqual([{ method: "reconcile", projection: parsed(PENDING) }]);
   });
 
   test.each([
@@ -553,7 +523,7 @@ describe("the worker dispatch endpoint", () => {
       trigger.calls.length = 0;
       trigger.answers.inspect = inspection;
       expect(await endpoint(quiet).reconcileDispatch()).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "active",
         blockers: [],
         changed: true,
@@ -593,7 +563,7 @@ describe("the worker dispatch endpoint", () => {
       trigger.answers.inspect = inspection;
 
       expect(await dispatch.inspectDispatch()).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         blockers: [],
         reason: `dispatch trigger differs from its recorded state: ${inspection.reason}`,
@@ -618,7 +588,7 @@ describe("the worker dispatch endpoint", () => {
   test("pending dispatch deactivates its trigger without installing invocable assets", async () => {
     const result = await endpoint(quiet, PENDING).reconcileDispatch();
     expect(result).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "pending",
       blockers: ["ffflow_adoption"],
       changed: true,
@@ -638,7 +608,7 @@ describe("the worker dispatch endpoint", () => {
     trigger.calls.length = 0;
 
     expect(await endpoint(quiet, stop).reconcileDispatch()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "not_requested",
       blockers: [],
       changed: true,
@@ -648,7 +618,7 @@ describe("the worker dispatch endpoint", () => {
     expect(trigger.calls).toEqual([{ method: "reconcile", projection: parsed(stop) }]);
     expect(await readFile(join(root, DISPATCH_PROJECTION_PATH), "utf8")).toBe(stop);
     expect(await endpoint(quiet, stop).inspectDispatch()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "not_requested",
       blockers: [],
       changed: false,
@@ -657,7 +627,7 @@ describe("the worker dispatch endpoint", () => {
 
     trigger.calls.length = 0;
     expect(await endpoint(quiet, stop).reconcileDispatch()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "not_requested",
       blockers: [],
       changed: false,
@@ -666,7 +636,7 @@ describe("the worker dispatch endpoint", () => {
     expect(trigger.calls).toEqual([{ method: "inspect" }]);
 
     expect(await endpoint(quiet).reconcileDispatch()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "active",
       blockers: [],
       changed: true,
@@ -686,7 +656,7 @@ describe("the worker dispatch endpoint", () => {
     async (_name, inspection) => {
       trigger.answers.reconcile = inspection;
       expect(await endpoint(quiet).reconcileDispatch()).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         blockers: [],
         reason: `dispatch trigger did not reconcile: ${inspection.reason}`,
@@ -714,7 +684,7 @@ describe("the worker dispatch endpoint", () => {
       true,
       () => new Date(0),
     ).adoption();
-    expect(result).toEqual({ protocol_version: 1, state: "failed", failed_repositories: ["beta"] });
+    expect(result).toEqual({ protocol_version: 2, state: "failed", failed_repositories: ["beta"] });
     const check = join(
       root,
       WORKER_PATHS.activeRelease,
@@ -760,7 +730,7 @@ describe("the worker dispatch endpoint", () => {
       stdout: "",
       stderr: "",
     })).adoption();
-    expect(passing).toEqual({ protocol_version: 1, state: "passed", failed_repositories: [] });
+    expect(passing).toEqual({ protocol_version: 2, state: "passed", failed_repositories: [] });
   });
 
   test("a foreman whose factory places no repository passes adoption, checking nothing", async () => {
@@ -770,7 +740,7 @@ describe("the worker dispatch endpoint", () => {
       calls.push([...argv]);
       return { kind: "exited", exitCode: 0, stdout: "", stderr: "" };
     }).adoption();
-    expect(result).toEqual({ protocol_version: 1, state: "passed", failed_repositories: [] });
+    expect(result).toEqual({ protocol_version: 2, state: "passed", failed_repositories: [] });
     expect(calls).toEqual([]);
   });
 
@@ -797,7 +767,7 @@ describe("the worker dispatch endpoint", () => {
         : { kind: "exited", exitCode: 0, stdout: "", stderr: "" },
     ).adoption();
     expect(result).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "failed",
       failed_repositories: ["alpha"],
     });
@@ -818,7 +788,7 @@ describe("the worker dispatch endpoint", () => {
       () => new Date(now),
     ).adoption();
     expect(timeouts).toEqual([TIMEOUT_MS]);
-    expect(result).toEqual({ protocol_version: 1, state: "failed", failed_repositories: ["beta"] });
+    expect(result).toEqual({ protocol_version: 2, state: "failed", failed_repositories: ["beta"] });
   });
 
   test.each([
@@ -858,9 +828,7 @@ describe("the worker dispatch endpoint", () => {
     [
       "another worker's projection",
       dispatchProjectionJson(
-        dispatchProjection("fff-aaaa1111-builder-2", SETTINGS, { epic: 1, issue: 1 }, false, [
-          "ffflow_adoption",
-        ]),
+        dispatchProjection("fff-aaaa1111-builder-2", true, false, ["ffflow_adoption"]),
       ),
       ["ffflow_adoption"],
       "dispatch projection is for another worker",
@@ -869,7 +837,7 @@ describe("the worker dispatch endpoint", () => {
     "%s fails, persisting nothing and asking the trigger nothing",
     async (_name, input, blockers, reason) => {
       expect(await endpoint(quiet, input).reconcileDispatch()).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         blockers,
         reason,
@@ -1025,7 +993,7 @@ describe("the cutover through the worker's own trigger selection (dispatch §Act
     host.state.schedules.push({ id: "sched-9", name: "factory-dispatch" });
 
     expect(await production(host.run, PROJECTION).inspectDispatch()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "failed",
       blockers: [],
       reason:

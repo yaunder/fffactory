@@ -49,7 +49,7 @@ function configuredTarget(key: HostKey): ConfiguredTarget {
 }
 
 const CONFIGURATION: ForemanConfiguration = {
-  protocol_version: 1,
+  protocol_version: 2,
   factory_id: FACTORY,
   host_key: BUILDER,
   dispatch: { enabled: true },
@@ -141,7 +141,7 @@ describe("host foreman inspect (host protocol §foreman inspect)", () => {
       SEAMS,
     ).inspectForeman();
     expect(inspection).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: "fff-aaaa1111-builder-1",
       service: "active",
       configuration: { state: "read" },
@@ -191,7 +191,7 @@ describe("host foreman inspect (host protocol §foreman inspect)", () => {
         { ...SEAMS, targetOf },
       ).inspectForeman(),
     ).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: "fff-aaaa1111-builder-1",
       service: "failed",
       configuration: { state: "unreadable", reason },

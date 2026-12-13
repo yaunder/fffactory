@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { planControlPlane } from "../../src/application/plan-control-plane";
+import { observeControlPlane, planControlPlane } from "../../src/application/plan-control-plane";
 import type { ConfigurationState } from "../../src/domain/host-protocol";
 import {
   controlPlaneProjection,
@@ -151,6 +151,35 @@ describe("control-plane planning", () => {
       },
     ]);
   });
+
+  test.each([1, 3])(
+    "a worker answering in host protocol version %d plans every change, the version it answered in kept for apply's pre-activation deferral (§Pre-activation deferral)",
+    async (version) => {
+      const current = inspection(
+        HOSTNAME,
+        {
+          release: { state: "active", version: TARGET.release, sha256: ASSETS_SHA256 },
+          configuration: { state: "present", sha256: CONFIGURATION_SHA256 },
+        },
+        TARGET.release,
+      );
+      const { deps } = dependencies({
+        kind: "completed",
+        exitCode: 0,
+        stdout: JSON.stringify({ ...current, protocol_version: version }),
+      });
+      const observed = await observeControlPlane(deps, TARGET, TAG, INSTANCE, ASSETS_SHA256);
+      expect(observed.planned).toEqual([
+        {
+          key: HOST.key,
+          hostname: HOSTNAME,
+          observation: "unavailable:unsupported_protocol",
+          changes: ["paseo-package", "service-definition", "listen-address", "password"],
+        },
+      ]);
+      expect([...observed.otherProtocol]).toEqual([[HOST.key, version]]);
+    },
+  );
 
   test("a credential reference added to factory.json plans no Paseo change on a worker from before credentials (D3)", async () => {
     // A release from before credential references held no log archive either.

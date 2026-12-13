@@ -39,7 +39,10 @@ export type WorkerAgents =
  */
 export type AgentsObservation = WorkerAgents | { readonly kind: "outdated" };
 
-/** Why an outdated worker's agents are unknown. */
+/**
+ * Why an outdated worker's agents are unknown. Reachable only through the version-1 activity
+ * read before activation (the TODO at `HOST_PROTOCOL_VERSION`).
+ */
 export const OUTDATED_AGENTS = "its release predates fffactory's agent states";
 
 /**
@@ -228,13 +231,39 @@ export type ActivityParse =
 /**
  * Reads an activity document into the worker's agents, which alone the CLI decides from: the
  * `activity` field is checked, and read only for its reason when the agents could not be read.
- * An answer without `agents` is refused as `outdated`, never read by its count (D4).
+ * An answer without `agents` is refused as `outdated`, never read by its count (D4)
+ * (unreachable since version 2: the TODO at `HOST_PROTOCOL_VERSION`).
  */
 export function parseActivityDocument(text: string): ActivityParse {
-  const parsed = parseVersioned(text, (document) => {
-    const activity = readActivity(document.activity);
-    return document.agents === undefined ? undefined : readAgents(document.agents, activity);
-  });
+  return readActivityDocument(text, HOST_PROTOCOL_VERSION);
+}
+
+/**
+ * The host protocol version every release before 0.1.0 speaks, whose activity answer apply
+ * still reads before activating a newer release on such a worker, and for nothing else.
+ */
+export const VERSION_ONE = 1;
+
+/**
+ * Reads a version-1 activity answer, as a release before host protocol version 2 writes it, for
+ * the pre-activation deferral alone (`docs/specs/control-plane.md` §Pre-activation deferral).
+ * Version 2 changed no field of the activity document, so its `activity` and `agents` are read
+ * by the same rules; any other version is unsupported. Never a reason to send that worker a
+ * version-2 document.
+ */
+export function parseVersionOneActivity(text: string): ActivityParse {
+  return readActivityDocument(text, VERSION_ONE);
+}
+
+function readActivityDocument(text: string, version: number): ActivityParse {
+  const parsed = parseVersioned(
+    text,
+    (document) => {
+      const activity = readActivity(document.activity);
+      return document.agents === undefined ? undefined : readAgents(document.agents, activity);
+    },
+    version,
+  );
   if (!parsed.ok) return parsed;
   return parsed.document === undefined
     ? { ok: false, kind: "outdated" }

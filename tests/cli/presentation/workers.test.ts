@@ -27,7 +27,7 @@ function installed(
   delivered: readonly EnrollmentId[] = [],
 ): WorkerOutcome {
   const verification: Verification = {
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: "attacker",
     verified_at: "2026-09-30T12:00:00.000Z",
     checks: [],

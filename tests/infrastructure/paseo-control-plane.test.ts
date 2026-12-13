@@ -98,12 +98,85 @@ describe("the Paseo control-plane adapter", () => {
     });
   });
 
-  test("refuses an older worker's answer without the agent list as outdated, never its count", async () => {
+  test("refuses a document without the agent list as outdated, never its count", async () => {
     const older = fakeTransport(() =>
-      COMPLETED(0, JSON.stringify({ protocol_version: 1, activity: { kind: "idle" } })),
+      COMPLETED(0, JSON.stringify({ protocol_version: 2, activity: { kind: "idle" } })),
     );
     expect(await paseoControlPlane(older.transport).agents(address())).toEqual({
       kind: "outdated",
+    });
+  });
+
+  test("an answer in another host protocol version is unknown, naming that version", async () => {
+    const versionOne = fakeTransport(() =>
+      COMPLETED(0, JSON.stringify({ protocol_version: 1, activity: { kind: "idle" }, agents: [] })),
+    );
+    expect(await paseoControlPlane(versionOne.transport).agents(address())).toEqual({
+      kind: "unknown",
+      reason: "Paseo activity answered in host protocol version 1, not 2",
+    });
+  });
+
+  test("an action answered in another host protocol version names that version", async () => {
+    const versionOne = fakeTransport(() =>
+      COMPLETED(0, JSON.stringify({ protocol_version: 1, result: { kind: "done" } })),
+    );
+    expect(await paseoControlPlane(versionOne.transport).reload(address())).toEqual({
+      kind: "failed",
+      reason: "Paseo reload answered in host protocol version 1, not 2",
+    });
+  });
+
+  describe("a version-1 worker's agents, read before activation alone (control-plane §Pre-activation deferral)", () => {
+    const versionOne = (agents: unknown, activity: unknown = { kind: "active", count: 1 }) =>
+      JSON.stringify({ protocol_version: 1, activity, agents }, null, 2);
+
+    test("runs the same activity command, with nothing on its standard input, and reads its version-1 agents", async () => {
+      const agents = [{ id: "one", state: "working" as const, dispatched: true }];
+      const { transport, commands, inputs } = fakeTransport(() => COMPLETED(0, versionOne(agents)));
+      expect(await paseoControlPlane(transport).versionOneAgents(address())).toEqual({
+        kind: "listed",
+        agents,
+      });
+      expect(commands).toEqual([
+        [
+          "sudo",
+          "-n",
+          "/usr/local/libexec/fffactory-activate",
+          "control-plane",
+          "activity",
+        ] as unknown as RemoteCommand,
+      ]);
+      expect(inputs).toEqual([undefined]);
+    });
+
+    test("its answer without agents is outdated", async () => {
+      const older = fakeTransport(() =>
+        COMPLETED(0, JSON.stringify({ protocol_version: 1, activity: { kind: "idle" } })),
+      );
+      expect(await paseoControlPlane(older.transport).versionOneAgents(address())).toEqual({
+        kind: "outdated",
+      });
+    });
+
+    test("anything else is unknown: another version, invalid data, or no answer", async () => {
+      const versionTwo = fakeTransport(() =>
+        COMPLETED(0, activityJson({ kind: "listed", agents: [] })),
+      );
+      expect(await paseoControlPlane(versionTwo.transport).versionOneAgents(address())).toEqual({
+        kind: "unknown",
+        reason: "Paseo activity answered in host protocol version 2, not 1",
+      });
+      const garbled = fakeTransport(() => COMPLETED(0, "not json"));
+      expect(await paseoControlPlane(garbled.transport).versionOneAgents(address())).toEqual({
+        kind: "unknown",
+        reason: "Paseo activity returned invalid data",
+      });
+      const errored = fakeTransport(() => COMPLETED(1, ""));
+      expect(await paseoControlPlane(errored.transport).versionOneAgents(address())).toEqual({
+        kind: "unknown",
+        reason: "Paseo activity could not be read",
+      });
     });
   });
 

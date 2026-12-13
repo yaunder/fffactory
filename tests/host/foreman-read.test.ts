@@ -58,7 +58,7 @@ const UNREADABLE = target("unreadable-1");
 const EMPTY = target("empty-1");
 
 const CONFIGURATION: ForemanConfiguration = {
-  protocol_version: 1,
+  protocol_version: 2,
   factory_id: FACTORY,
   host_key: ANSWERED.key,
   dispatch: { enabled: false },
@@ -324,10 +324,10 @@ describe("the foreman's configuration (foreman §Reading the factory)", () => {
       ok: false,
       reason: "/etc/fffactory/foreman.json is invalid: dispatch is missing or malformed",
     });
-    document.protocol_version = 2;
+    document.protocol_version = 3;
     expect(await readForemanConfiguration(await worker(JSON.stringify(document)))).toEqual({
       ok: false,
-      reason: "/etc/fffactory/foreman.json is invalid: protocol version 2 is not supported",
+      reason: "/etc/fffactory/foreman.json is invalid: protocol version 3 is not supported",
     });
   });
 });

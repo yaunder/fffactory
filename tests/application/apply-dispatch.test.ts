@@ -10,7 +10,12 @@ import {
   registrationGap,
 } from "../../src/application/apply-dispatch";
 import type { WorkflowAdoption, WorkflowQueue } from "../../src/application/workflow-queue";
-import type { DispatchInspection, DispatchProjection } from "../../src/domain/dispatch-projection";
+import {
+  type DispatchInspection,
+  type DispatchProjection,
+  dispatchProjection,
+  notRequestedDispatchProjection,
+} from "../../src/domain/dispatch-projection";
 import { DISPATCH_GATES, type DispatchGate } from "../../src/domain/dispatch-readiness";
 import type { HostKey } from "../../src/domain/instance";
 import { describeNextAction, enrollmentNextAction } from "../../src/domain/readiness";
@@ -26,12 +31,10 @@ const HOSTNAME = "fff-abcd1234-builder-1";
 const WORKER: WorkerIdentity = { key: "builder-1" as HostKey, hostname: HOSTNAME };
 const SETTINGS = {
   enabled: true,
-  cron: "*/15 * * * *",
-  timezone: "UTC",
+  interval: "15min",
   provider: "claude",
   model: "configured-model",
   mode: "default",
-  cwd: "/home/factory",
 } as const;
 
 function address(): WorkerAddress {
@@ -46,7 +49,6 @@ function worker(overrides: Partial<GatedDispatchWorker> = {}): GatedDispatchWork
     worker: WORKER,
     address: address(),
     settings: SETTINGS,
-    lanes: { epic: 1, issue: 1 },
     releaseHealthy: true,
     githubCredential: "enrolled",
     githubDelivered: false,
@@ -70,11 +72,11 @@ function inspectionFor(
   changed: boolean,
 ): DispatchInspection {
   if (!projection.requested)
-    return { protocol_version: 1 as const, state: "not_requested" as const, blockers: [], changed };
+    return { protocol_version: 2 as const, state: "not_requested" as const, blockers: [], changed };
   return projection.active
-    ? { protocol_version: 1 as const, state: "active" as const, blockers: [], changed }
+    ? { protocol_version: 2 as const, state: "active" as const, blockers: [], changed }
     : {
-        protocol_version: 1 as const,
+        protocol_version: 2 as const,
         state: "pending" as const,
         blockers: projection.blockers,
         changed,
@@ -119,7 +121,7 @@ function fakeQueue(
             },
           };
     },
-    inspectDispatch: async () => ({ protocol_version: 1, state: "none" }),
+    inspectDispatch: async () => ({ protocol_version: 2, state: "none" }),
   };
   return { queue, calls, sent };
 }
@@ -240,7 +242,7 @@ describe("the dispatch stage (dispatch §Requested versus active)", () => {
     [
       worker(),
       {
-        protocol_version: 1 as const,
+        protocol_version: 2 as const,
         state: "pending" as const,
         blockers: [] as const,
         changed: true,
@@ -249,7 +251,7 @@ describe("the dispatch stage (dispatch §Requested versus active)", () => {
     [
       worker({ settings: undefined }),
       {
-        protocol_version: 1 as const,
+        protocol_version: 2 as const,
         state: "active" as const,
         blockers: [] as const,
         changed: true,
@@ -331,39 +333,29 @@ const UNREGISTERED = repositoryRegistration("paseo", [
   { path: DOCS, state: "failed", reason: "listing Paseo's projects exited with status 1" },
 ]);
 
-describe("the projection's lanes (dispatch §Activation, §Capacity)", () => {
-  test("the foreman's host is sent a projection with its lanes, every gate passing or not", async () => {
+describe("the projection carries the request alone (host protocol §The dispatch projection document)", () => {
+  test("the foreman's host is sent its request and gates, never its launch settings or lanes", async () => {
     const { queue, sent } = fakeQueue();
     await run(
       [
-        worker({ lanes: { epic: 2, issue: 0 } }),
+        worker(),
         worker({
           worker: { key: "builder-2" as HostKey, hostname: "fff-abcd1234-builder-2" },
-          lanes: { epic: 3, issue: 1 },
           releaseHealthy: false,
         }),
       ],
       queue,
     );
-    expect(sent.map(({ active, lanes }) => [active, lanes])).toEqual([
-      [true, { epic: 2, issue: 0 }],
-      [false, { epic: 3, issue: 1 }],
+    expect(sent).toEqual([
+      dispatchProjection(HOSTNAME, true, true, []),
+      dispatchProjection("fff-abcd1234-builder-2", true, false, ["worker_release"]),
     ]);
   });
 
-  test("a host dispatch is not requested on is sent the not-requested projection, without lanes", async () => {
+  test("a host dispatch is not requested on is sent the not-requested projection", async () => {
     const { queue, sent } = fakeQueue();
-    await run([worker({ settings: undefined, lanes: { epic: 2, issue: 1 } })], queue);
-    expect(sent.map(({ requested, lanes }) => [requested, lanes])).toEqual([[false, null]]);
-  });
-
-  test("a lane-only change reconciles dispatch alone: the projection differs only in its lanes", async () => {
-    const { queue, sent, calls } = fakeQueue();
-    await run([worker({ lanes: { epic: 1, issue: 1 } })], queue);
-    await run([worker({ lanes: { epic: 2, issue: 1 } })], queue);
-    const [before, after] = sent;
-    expect(after).toEqual({ ...before, lanes: { epic: 2, issue: 1 } } as DispatchProjection);
-    expect(calls.reconcile).toEqual([{ active: true }, { active: true }]);
+    await run([worker({ settings: undefined })], queue);
+    expect(sent).toEqual([notRequestedDispatchProjection(HOSTNAME)]);
   });
 });
 
@@ -382,7 +374,7 @@ describe("the dispatch stage's repository registration (dispatch §Repository re
     },
   );
 
-  test("an older worker's inspection without one carries none", async () => {
+  test("an inspection without one carries none", async () => {
     const { queue } = fakeQueue();
     const { outcomes } = await run([worker({ settings: undefined })], queue);
     expect(outcomes[0]).toEqual({ ...WORKER, kind: "not_requested" });

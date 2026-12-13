@@ -76,13 +76,15 @@ earlier document.
 | `hosts[].interactive_logins[]` | Accounts kept on a human's login on this host, each at most once: `github`, `openai`, `anthropic`. See [API credentials](#api-credentials). |
 | `foreman` | Optional; the factory's one foreman. Absent, dispatch is requested on no host. See [foreman §Placement](foreman.md#placement). |
 | `foreman.host` | Required inside `foreman`: the key of a host `hosts[]` declares, where the foreman is placed and dispatch is requested, placing repositories or none ([A host that runs only the foreman](#a-host-that-runs-only-the-foreman)). Removing that host with [`fffactory worker terminate KEY`](worker-lifecycle.md#the-foremans-host) removes `foreman` with it. |
-| `foreman.dispatch` | Desired dispatch settings: `enabled` (boolean), `interval` (see below), `cron`, `timezone`, `provider`, `model`, `mode` (non-blank strings), and `cwd` (absolute path). When enabled, `interval` and every schedule field are required; no runtime default is applied. |
+| `foreman.dispatch` | Desired dispatch settings: `enabled` (boolean), `interval` (see below), and the launch settings `provider`, `model` and `mode` (non-blank strings). When enabled, every one is required; no runtime default is applied. Any other field is refused as unrecognized, the Paseo schedule's `cron`, `timezone` and `cwd` among them, which schema version 1 had ([#220](https://github.com/yaunder/fffactory/issues/220)). |
 | `foreman.dispatch.interval` | The foreman's tick cadence, a systemd time span written verbatim into its tick timer: one or more `<integer><unit>` components, one space apart, each integer without a leading zero, units `s`, `min` and `h` only (systemd's canonical spellings; `m`, `sec`, `minutes` and the rest are refused), totalling 1min to 24h. For example `15min`, `1h`, `1h 30min`. The JSON Schema's pattern holds the grammar; only validation holds the bounds. |
 
 ### Schema version 1
 
 Schema version 1 declared dispatch per host, `hosts[].dispatch`, with the
-settings `foreman.dispatch` holds but `interval`, and had no `hosts[].lanes`; version 2 is
+settings `foreman.dispatch` holds but `interval`, and the Paseo schedule's
+`cron`, `timezone` and `cwd` (an absolute path) beside them, and had no
+`hosts[].lanes`; version 2 is
 otherwise version 1, save that a host may place a repository only once. This
 release reads only version 2.
 Every command but `fffactory upgrade` refuses a version-1 document before
@@ -100,7 +102,8 @@ move, under one approval: the host whose `dispatch.enabled` is true, or the one
 host declaring `dispatch`, becomes the foreman, several hosts declaring it are
 refused, naming them, the foreman's `interval` is derived from its `cron`
 (`*/N * * * *` becomes `Nmin`, `* * * * *` becomes `1min`, any other cron
-refused, naming it), a repository a host placed more than once is placed once,
+refused, naming it) and takes the cron's place, its `timezone` and `cwd`
+dropped, a repository a host placed more than once is placed once,
 every host is given `"lanes": { "epic": 1, "issue": 1 }`, the slots dispatch
 had, so a complete version-1 document migrates to a complete version-2 one,
 and the version-1 text is kept, create-only, as `<factory.json>.schema-1.bak`
@@ -446,14 +449,16 @@ pass the same selection and the factory Region.
 
 Tests: `tests/domain/instance.test.ts` (the schema-1 refusal, the foreman,
 `foreman.dispatch.interval`'s grammar, units and bounds, and required with
-`enabled`, duplicate placement, `hosts[].lanes`' bounds, keys and completeness, a
+`enabled` beside the launch settings, `cron`, `timezone` and `cwd` refused as
+unrecognized, duplicate placement, `hosts[].lanes`' bounds, keys and completeness, a
 foreman's host placing no repositories complete and delivered the GitHub
 credential),
 `tests/domain/instance-schema.test.ts` (JSON Schema agrees with the domain),
 `tests/domain/instance-migration.test.ts` (schema version 1 refuses
 `hosts[].lanes` and `hosts[].dispatch.interval`, and its migration gives every
-host one slot per lane and the foreman its interval from its cron, refusing a
-cron of any other form, the migrated document complete), `tests/application/plan-factory.test.ts` and
+host one slot per lane and the foreman its interval in its cron's place,
+dropping its timezone and directory, refusing a cron of any other form, the
+migrated document complete), `tests/application/plan-factory.test.ts` and
 `tests/cli/plan-apply.test.ts` (plan and apply refuse a host without `lanes`,
 naming `hosts[i].lanes`), `tests/domain/host-removal.test.ts` (a removed
 host's lanes go with its entry), `tests/cli/schema-version.test.ts`

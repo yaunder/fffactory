@@ -326,8 +326,8 @@ function repositoriesAnswer(
 ): HostCommandOutcome {
   const inspected =
     state === "synchronized" || state === "unresolved"
-      ? { protocol_version: 1 as const, state, unmanaged }
-      : { protocol_version: 1 as const, state };
+      ? { protocol_version: 2 as const, state, unmanaged }
+      : { protocol_version: 2 as const, state };
   return {
     kind: "completed",
     exitCode: state === "unresolved" || state === "unreadable" ? 1 : 0,
@@ -338,7 +338,7 @@ function repositoriesAnswer(
 /**
  * `host work inspect`'s answer for `hostname`: its checkouts and worktrees as `repositories`
  * (none by default), inspected to the end unless `complete` says otherwise, and the log
- * archive's backlog as `archive` (none, as an older worker answers, unless given).
+ * archive's backlog as `archive` (none, a document without the field, unless given).
  */
 export function workAnswer(
   hostname: string,
@@ -617,7 +617,7 @@ export function fakeWorker(
     verify: async () => {
       throw new Error("host verify was not expected");
     },
-    inspectRepositories: async () => ({ protocol_version: 1, state: "none" }),
+    inspectRepositories: async () => ({ protocol_version: 2, state: "none" }),
     reconcileRepositories: async () => {
       throw new Error("host repositories --apply was not expected");
     },
@@ -626,14 +626,14 @@ export function fakeWorker(
     install: async () => ({ kind: "done" }),
     reload: async () => ({ kind: "done" }),
     restart: async () => ({ kind: "done" }),
-    adoption: async () => ({ protocol_version: 1, state: "passed", failed_repositories: [] }),
+    adoption: async () => ({ protocol_version: 2, state: "passed", failed_repositories: [] }),
     reconcileDispatch: async () => ({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "not_requested",
       blockers: [],
       changed: false,
     }),
-    inspectDispatch: async () => ({ protocol_version: 1, state: "none" }),
+    inspectDispatch: async () => ({ protocol_version: 2, state: "none" }),
     runDispatch: async () => {
       throw new Error("host dispatch run was not expected");
     },

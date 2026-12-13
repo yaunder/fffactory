@@ -124,9 +124,10 @@ export interface WorkInspection {
   readonly complete: boolean;
   readonly repositories: readonly RepositoryWork[];
   /**
-   * The log archive's backlog, never part of `complete`: a removal reports it, never refuses
-   * over it. Absent from a worker whose release predates it, and when the worker's section is
-   * malformed: either way the backlog reads unknown.
+   * The log archive's backlog, never part of `complete`: a removal reports it, never refuses over
+   * it. Absent from a worker whose release predates it (unreachable since version 2: the TODO at
+   * `HOST_PROTOCOL_VERSION`), and when the worker's section is malformed: either way the backlog
+   * reads unknown.
    */
   readonly archive?: WorkArchive;
 }

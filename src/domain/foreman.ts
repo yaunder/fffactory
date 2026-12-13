@@ -215,8 +215,6 @@ export type TargetLanes =
 export interface ShownDispatch {
   readonly enabled: boolean;
   readonly interval?: string;
-  readonly cron?: string;
-  readonly timezone?: string;
   readonly provider?: string;
   readonly model?: string;
 }
@@ -283,14 +281,12 @@ export function dispatchStatus(
   reads: readonly TargetRead[],
   tick: ForemanTick,
 ): DispatchStatus {
-  const { enabled, interval, cron, timezone, provider, model } = configuration.dispatch;
+  const { enabled, interval, provider, model } = configuration.dispatch;
   return {
     host: configuration.host_key,
     dispatch: {
       enabled: enabled === true,
       ...(interval === undefined ? {} : { interval }),
-      ...(cron === undefined ? {} : { cron }),
-      ...(timezone === undefined ? {} : { timezone }),
       ...(provider === undefined ? {} : { provider }),
       ...(model === undefined ? {} : { model }),
     },
@@ -356,11 +352,11 @@ export type InspectedConfiguration =
   | { readonly state: "unreadable"; readonly reason: string };
 
 /**
- * `host foreman inspect`'s document: the host it ran on, the foreman's service state, every
- * target its configuration names, read through the foreman's own reads, and its tick, without
- * its summary or reason. `targets` is null exactly when the configuration was not read, so an
- * unconfigured foreman never reads as one with none. `tick` is absent from a release before it,
- * and read as absent when malformed.
+ * `host foreman inspect`'s document: the host it ran on, the foreman's service state, every target
+ * its configuration names, read through the foreman's own reads, and its tick, without its summary
+ * or reason. `targets` is null exactly when the configuration was not read, so an unconfigured
+ * foreman never reads as one with none. `tick` is absent from a release before it (unreachable
+ * since version 2: the TODO at `HOST_PROTOCOL_VERSION`), and read as absent when malformed.
  */
 export interface ForemanInspection {
   readonly protocol_version: typeof HOST_PROTOCOL_VERSION;

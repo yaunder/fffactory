@@ -24,8 +24,30 @@ import {
   schemaVersion1DispatchRule,
 } from "./instance";
 
-/** Schema version 1's dispatch settings: version 2's without `interval`, which it never had. */
-export type DispatchSettingsV1 = Omit<DispatchSettings, "interval">;
+/**
+ * Schema version 1's dispatch settings: version 2's without `interval`, which it never had, and
+ * with the Paseo schedule's `cron`, `timezone` and `cwd`, which version 2 does not have.
+ */
+export interface DispatchSettingsV1 extends Omit<DispatchSettings, "interval"> {
+  readonly cron?: string;
+  readonly timezone?: string;
+  readonly cwd?: string;
+}
+
+/** Schema version 1's dispatch fields schema version 2 does not have; `cron` becomes `interval`. */
+const DROPPED_DISPATCH_FIELDS = ["timezone", "cwd"] as const;
+export type DroppedDispatchField = (typeof DROPPED_DISPATCH_FIELDS)[number];
+
+/**
+ * What the foreman's schema-1 dispatch settings became, as the review shows it: the interval its
+ * `cron` gave, in the cron's place, none without a cron, and those of its `timezone` and `cwd` it
+ * declared, dropped, in that order.
+ */
+export interface MigratedDispatch {
+  /** A dispatch interval (`isDispatchInterval`), whose format cannot hold a secret. */
+  readonly interval?: string;
+  readonly dropped: readonly DroppedDispatchField[];
+}
 
 /** A schema-1 host: a schema-2 host without lanes that may declare its own dispatch settings. */
 export interface HostV1 extends Omit<Host, "lanes"> {
@@ -92,6 +114,8 @@ export interface RepeatedPlacement {
 export interface SchemaMigration {
   /** The host whose dispatch settings became the foreman's; absent when no host declared any. */
   readonly foreman?: HostKey;
+  /** What the foreman's dispatch settings became; present exactly when `foreman` is. */
+  readonly dispatch?: MigratedDispatch;
   /** Every other host that declared dispatch settings, none of them enabled: dropped. */
   readonly dropped: readonly HostKey[];
   /** The hosts given `MIGRATED_LANES`: every host, in order. */
@@ -161,23 +185,27 @@ export function unmappableCron(host: HostKey, cron?: string): string {
 
 /**
  * The foreman's dispatch settings as schema version 2 has them, by own entries: its `interval`,
- * from its `cron`, right before the cron, which stays for now; none without a cron. Undefined
- * when the cron has no interval.
+ * from its `cron`, in the cron's place, none without a cron, and its `timezone` and `cwd`
+ * dropped. Undefined when the cron has no interval.
  */
 function migratedDispatch(dispatch: DispatchSettingsV1): DispatchSettings | undefined {
-  if (dispatch.cron === undefined) return Object.fromEntries(Object.entries(dispatch));
-  const interval = intervalFromCron(dispatch.cron);
-  if (interval === undefined) return undefined;
+  const interval = dispatch.cron === undefined ? undefined : intervalFromCron(dispatch.cron);
+  if (dispatch.cron !== undefined && interval === undefined) return undefined;
   return Object.fromEntries(
-    Object.entries(dispatch).flatMap(([field, value]): [string, unknown][] =>
-      field === "cron"
-        ? [
-            ["interval", interval],
-            [field, value],
-          ]
-        : [[field, value]],
-    ),
+    Object.entries(dispatch).flatMap(([field, value]): [string, unknown][] => {
+      if (field === "cron") return [["interval", interval]];
+      return (DROPPED_DISPATCH_FIELDS as readonly string[]).includes(field) ? [] : [[field, value]];
+    }),
   );
+}
+
+/** What the review shows of the foreman's migrated dispatch settings. */
+function migratedDispatchShown(foreman: Foreman, declared: DispatchSettingsV1): MigratedDispatch {
+  const interval = foreman.dispatch?.interval;
+  return {
+    ...(interval === undefined ? {} : { interval }),
+    dropped: DROPPED_DISPATCH_FIELDS.filter((field) => declared[field] !== undefined),
+  };
 }
 
 /** The host whose dispatch settings the foreman takes, or the hosts that make it ambiguous. */
@@ -257,6 +285,7 @@ export function migrateToV2(v1: FactoryInstanceV1): MigrationToV2 {
   const placed = migratedForeman(picked.host);
   if ("kind" in placed) return placed;
   const { foreman } = placed;
+  const declared = picked.host?.dispatch;
   const migrated = hosts.map(migratedHost);
   const entries = Object.entries(v1).map(([field, value]): [string, unknown] => {
     if (field === "schema_version") return [field, SCHEMA_VERSION];
@@ -270,7 +299,9 @@ export function migrateToV2(v1: FactoryInstanceV1): MigrationToV2 {
     kind: "migrated",
     instance,
     migration: {
-      ...(foreman === undefined ? {} : { foreman: foreman.host }),
+      ...(foreman === undefined || declared === undefined
+        ? {}
+        : { foreman: foreman.host, dispatch: migratedDispatchShown(foreman, declared) }),
       dropped: hosts
         .filter((host) => host.dispatch !== undefined && host.key !== foreman?.host)
         .map((host) => host.key),

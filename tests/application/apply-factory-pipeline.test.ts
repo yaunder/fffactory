@@ -20,7 +20,11 @@ import {
 import type { HostInspection } from "../../src/domain/host-protocol";
 import type { FactoryInstance, HostKey, SecretReference } from "../../src/domain/instance";
 import type { PlanReview } from "../../src/domain/plan";
-import type { DispatchProjection } from "../../src/domain/dispatch-projection";
+import {
+  type DispatchProjection,
+  dispatchProjection,
+  notRequestedDispatchProjection,
+} from "../../src/domain/dispatch-projection";
 import { OUTDATED_AGENTS } from "../../src/domain/control-plane";
 import { replaceOutdatedWorker } from "../../src/domain/worker-lifecycle";
 import { sha256Text } from "../../src/infrastructure/release-tarball";
@@ -617,11 +621,9 @@ describe("apply's full pipeline (dispatch §Requested versus active, §End-to-en
       ["builder-1", "not_requested"],
       ["builder-2", "active"],
     ]);
-    expect(
-      projections.map((p) => [p.hostname, p.requested, p.active, p.schedule?.cwd, p.lanes]),
-    ).toEqual([
-      [B1, false, false, undefined, null],
-      [B2, true, true, "/home/factory", { epic: 2, issue: 0 }],
+    expect(projections).toEqual([
+      notRequestedDispatchProjection(B1),
+      dispatchProjection(B2, true, true, []),
     ]);
   });
 
@@ -773,7 +775,7 @@ describe("a lane change on the foreman's host (dispatch §Capacity, foreman §Pl
 
     // 2. Applied, the host projection the workers stage sends differs from the one held only in
     // its foreman targets' lanes (foreman §What the foreman is told), never its control-plane
-    // part; the dispatch projection changes in its lanes alone.
+    // part; the dispatch projection, which carries no lanes, is the same.
     const second = await applyFactory(deps, { ...request, instance: relaned });
     if (second.kind !== "applied") throw new Error(`expected applied, got ${second.kind}`);
     expect(second.dispatch?.map((d) => d.kind)).toEqual(["active"]);
@@ -797,8 +799,7 @@ describe("a lane change on the foreman's host (dispatch §Capacity, foreman §Pl
       },
     });
     const [before, after] = projections;
-    expect(before?.lanes).toEqual({ epic: 1, issue: 1 });
-    expect(after).toEqual({ ...before, lanes: { epic: 2, issue: 1 } } as DispatchProjection);
+    expect(after).toEqual(before as DispatchProjection);
   });
 });
 
@@ -847,7 +848,7 @@ describe("a password-bearing host (host protocol §The host projection, #132)", 
         controlPlane: undefined,
         sha256: sha256Text,
       },
-      { instance: PASSWORD_BEARING, credentials: request.credentials },
+      { instance: PASSWORD_BEARING, credentials: request.credentials, running: request.release },
     );
     if (status.kind !== "report") throw new Error(`expected a report, got ${status.kind}`);
     expect(status.report.workers).toMatchObject([
@@ -924,7 +925,7 @@ describe("a host delivered credential references (control plane §Planned state,
           controlPlane: undefined,
           sha256: sha256Text,
         },
-        { instance: judged, credentials: request.credentials },
+        { instance: judged, credentials: request.credentials, running: request.release },
       );
       if (report.kind !== "report") throw new Error(`expected a report, got ${report.kind}`);
       return report.report.workers[0];
@@ -969,7 +970,7 @@ describe("a factory with the log archive (host protocol §The host projection, w
           controlPlane: undefined,
           sha256: sha256Text,
         },
-        { instance: judged, credentials: request.credentials },
+        { instance: judged, credentials: request.credentials, running: request.release },
       );
       if (report.kind !== "report") throw new Error(`expected a report, got ${report.kind}`);
       return report.report.workers[0];

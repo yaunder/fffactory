@@ -60,7 +60,7 @@ const SYNCHRONIZED: RepositoryObservation = {
 
 /**
  * The work inspection of a worker whose one checkout holds `untracked` untracked files, and the
- * archive's backlog as it reports it (`archive`; none from an older worker).
+ * archive's backlog as it reports it (`archive`; none from a document without the field).
  */
 function work(untracked: number, archive?: WorkArchive): WorkObservation {
   return {
@@ -431,7 +431,7 @@ describe("each worker's unarchived evidence (worker-lifecycle §Inspect)", () =>
         ...inspected(FINISHED),
         work: { kind: "unknown", reason: "no answer", unsupported: false },
       },
-      // An older worker's work inspection says nothing of the archive.
+      // A work inspection without the field says nothing of the archive.
       inspected(FINISHED),
     ];
     for (const observed of uninspectable) {

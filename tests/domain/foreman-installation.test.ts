@@ -92,7 +92,7 @@ const PLACED: FactoryInstance = {
       model: "claude-sonnet-5",
       interval: "15min",
       enabled: true,
-      cron: "*/15 * * * *",
+      mode: "default",
     },
   },
 };
@@ -264,14 +264,14 @@ describe("the foreman's configuration from the host projection (host protocol §
     expect(configured).toEqual({
       kind: "configured",
       configuration: {
-        protocol_version: 1,
+        protocol_version: 2,
         factory_id: FACTORY_ID,
         host_key: "builder-2" as HostKey,
         dispatch: {
           enabled: true,
           interval: "15min",
-          cron: "*/15 * * * *",
           model: "claude-sonnet-5",
+          mode: "default",
         },
         repositories: [PRODUCT],
         targets: [
@@ -296,8 +296,8 @@ describe("the foreman's configuration from the host projection (host protocol §
     expect(Object.keys(configured.configuration.dispatch)).toEqual([
       "enabled",
       "interval",
-      "cron",
       "model",
+      "mode",
     ]);
     // What the step writes, the foreman reads back exactly.
     const text = foremanConfigurationText(configured.configuration);

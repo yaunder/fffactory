@@ -25,7 +25,7 @@ import { ENROLLMENTS, type Verification } from "../../src/domain/readiness";
 const HOST = "fff-aaaa1111-builder-1";
 
 const VERIFIED: Verification = {
-  protocol_version: 1,
+  protocol_version: 2,
   hostname: HOST,
   verified_at: "2026-09-30T12:10:00.000Z",
   checks: [{ id: "toolchain", status: "passed", summary: "Every tool runs" }],
@@ -42,7 +42,7 @@ function allSucceeded() {
 
 function record(overrides: Partial<HostApplyRecord> = {}): HostApplyRecord {
   return {
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: HOST,
     state: "succeeded",
     release: "0.3.0",
@@ -128,7 +128,7 @@ describe("the host apply document", () => {
         failure: "host apply failed while making release 0.3.0 active (EISDIR)",
       }),
       {
-        protocol_version: 1 as const,
+        protocol_version: 2 as const,
         hostname: HOST,
         state: "refused" as const,
         reason: "bootstrap_incomplete" as const,
@@ -192,7 +192,7 @@ describe("the host apply document", () => {
   test("an install still running is a refusal of its own", () => {
     expect(REFUSALS).toContain("busy");
     const busy = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       hostname: HOST,
       state: "refused" as const,
       reason: "busy" as const,
@@ -261,9 +261,9 @@ describe("reading the activator's answer", () => {
       kind: "no_result",
       reason: "host apply's answer is not a host apply document: the output is not JSON",
     });
-    expect(readActivation(0, JSON.stringify({ protocol_version: 2 }))).toEqual({
+    expect(readActivation(0, JSON.stringify({ protocol_version: 1 }))).toEqual({
       kind: "no_result",
-      reason: "host apply answered in host protocol version 2; this fffactory speaks version 1",
+      reason: "host apply answered in host protocol version 1; this fffactory speaks version 2",
     });
   });
 });

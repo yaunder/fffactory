@@ -184,7 +184,7 @@ describe("the motivating run (plan-apply §Apply)", () => {
     ],
     repositories: [{ key: KEY, hostname: HOST, placed: [] }],
     dispatch: [
-      { key: KEY, hostname: HOST, requested: false, schedule: null, lanes: null, registers: 0 },
+      { key: KEY, hostname: HOST, requested: false, launch: null, lanes: null, registers: 0 },
     ],
     stopped: [],
   };

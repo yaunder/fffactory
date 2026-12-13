@@ -69,7 +69,7 @@ describe("fffactory plan (plan-apply §Plan)", () => {
           },
         ],
         // The review counts the repositories registered; the saved record binds factory.json.
-        dispatch: [{ ...BUILDER_1, requested: false, schedule: null, lanes: null, registers: 0 }],
+        dispatch: [{ ...BUILDER_1, requested: false, launch: null, lanes: null, registers: 0 }],
         stopped: [],
       },
       saved: {
@@ -101,7 +101,7 @@ describe("fffactory plan (plan-apply §Plan)", () => {
             key: "builder-1" as HostKey,
             hostname: "fff-abcd1234-builder-1",
             requested: false,
-            schedule: null,
+            launch: null,
             lanes: null,
           },
         ],
@@ -157,7 +157,7 @@ describe("fffactory plan (plan-apply §Plan)", () => {
             changes: ["paseo-package", "service-definition", "listen-address", "password"],
           },
         ],
-        dispatch: [{ ...BUILDER_1, requested: false, schedule: null, lanes: null }],
+        dispatch: [{ ...BUILDER_1, requested: false, launch: null, lanes: null }],
         stopped: [],
       },
       saved: { changes: [] },

@@ -1,5 +1,5 @@
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "factory_id": "fff-aaaa1111",
   "host_key": "builder-1",
   "hostname": "fff-aaaa1111-builder-1",
@@ -9,12 +9,9 @@
     "dispatch": {
       "enabled": true,
       "interval": "15min",
-      "cron": "*/15 * * * *",
-      "timezone": "UTC",
       "provider": "claude",
       "model": "claude-sonnet-5",
-      "mode": "default",
-      "cwd": "/home/factory"
+      "mode": "default"
     },
     "repositories": [
       {

@@ -159,7 +159,6 @@ await interrupts.run(
               (entry): entry is [string, string] => entry[1] !== undefined,
             ),
           ),
-          cwd: () => process.cwd(),
         },
       ),
       interrupted: interrupts.interrupted,

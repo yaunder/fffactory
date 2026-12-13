@@ -107,10 +107,10 @@ recording every call and the secret each `open` got, and `fake-secrets.ts`'s
 `fakeSecretStore` reading the admin client by its ARN. Status's `host foreman inspect` answers
 through `fakeTransport`: `statusAnswers` answers it as a shell that cannot find it unless a test
 gives `foremanInspectionAnswer`'s document, each target readable or unknown with its reason, and
-its tick, `DORMANT_TICK` unless a test gives another, or none (`null`) as an older worker answers.
+its tick, `DORMANT_TICK` unless a test gives another, or none (`null`), a document without the tick.
 Terminate's work inspection answers through the same scripted transport: `statusAnswers` answers
 it, by default with no work, or
-with `workAnswer`'s document (without the log archive's backlog, as an older worker answers,
+with `workAnswer`'s document (without the log archive's backlog, a document without the field,
 unless a test gives one) or any outcome a test gives. `worker inspect` runs terminate's
 inspection over the same fakes, and a test asserts it took no lock and asked EC2 and the admin
 client nothing. Terminate's and teardown's records are compared with `worker inspect`'s
@@ -164,7 +164,8 @@ requires (`paseoPasswordArn`, builder-1's `PASEO_PASSWORD_ARN`), unless given an
 given another, or `null` for none. The control-plane and dispatch stages run against
 `support/fake-control-plane.ts`: a `ControlPlane` answering health and the worker's agents as
 given (`agentsIn` lists one agent in each state named, `{ kind: "outdated" }` stands for a
-worker on a release from before agent states), and a `WorkflowQueue` that counts adoption checks and records every projection
+worker on a release from before agent states), a version-1 worker's agents as `agents` unless
+given apart, and a `WorkflowQueue` that counts adoption checks and records every projection
 reconciled, so a test can assert a skipped worker was sent nothing. Stopping dispatch runs
 the real `WorkflowQueue` adapter over `fakeTransport`, the worker answering with
 `dispatchAnswer`. Nothing sleeps for

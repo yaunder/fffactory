@@ -30,7 +30,7 @@ const RELEASE = "0.3.0";
 
 function record(overrides: Partial<HostApplyRecord> = {}): HostApplyRecord {
   return {
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: HOST,
     state: "succeeded",
     release: "0.3.0",
@@ -108,7 +108,7 @@ describe("an install attempt's outcome (plan-apply §The workers stage)", () => 
     const refusal = (reason: "bootstrap_incomplete" | "other_host", message: string) =>
       outcomeOf(WORKER, RELEASE, {
         kind: "result",
-        result: { protocol_version: 1, hostname: HOST, state: "refused", reason, message },
+        result: { protocol_version: 2, hostname: HOST, state: "refused", reason, message },
       });
     const waiting = refusal("bootstrap_incomplete", "Bootstrap has not finished on this worker");
     expect(waiting).toEqual({
@@ -159,7 +159,7 @@ describe("an install attempt's outcome (plan-apply §The workers stage)", () => 
     const refused = outcomeOf(WORKER, RELEASE, {
       kind: "result",
       result: {
-        protocol_version: 1,
+        protocol_version: 2,
         hostname: "fff-aaaa1111-builder-2",
         state: "refused",
         reason: "bootstrap_incomplete",
@@ -188,7 +188,7 @@ describe("an install attempt's outcome (plan-apply §The workers stage)", () => 
     const busy = outcomeOf(WORKER, RELEASE, {
       kind: "result",
       result: {
-        protocol_version: 1,
+        protocol_version: 2,
         hostname: HOST,
         state: "refused",
         reason: "busy",
@@ -261,7 +261,7 @@ describe("a worker's first boot (plan-apply §Waiting for a new worker)", () => 
   const refused = (reason: "bootstrap_incomplete" | "busy", hostname = HOST) => ({
     kind: "result" as const,
     result: {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       hostname,
       state: "refused" as const,
       reason,

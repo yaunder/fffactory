@@ -162,12 +162,9 @@ describe("removing the foreman's host (worker-lifecycle §Terminate (remove), fo
   const DISPATCH = {
     enabled: true,
     interval: "15min",
-    cron: "*/15 * * * *",
-    timezone: "UTC",
     provider: "claude",
     model: "claude-sonnet-5",
     mode: "default",
-    cwd: "/home/factory",
   };
 
   /** A complete factory whose hosts are `keys`, the foreman placed on `foremanHost`. */

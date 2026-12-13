@@ -86,6 +86,24 @@ agents are `finished`, `failed` or `stopped` gets its maintenance, and the
 restart that follows ends no turn. Busy or unknown activity defers that worker:
 there is no upload, activation, Paseo install or restart, and the worker
 remains on its complete current release. Unknown fails safe exactly like busy.
+
+A worker on a release from before [host protocol version 2](host-protocol.md#versioning)
+answers its inspection in version 1, which the plan observes as
+`unavailable:unsupported_protocol` and plans every change for. Its agents are
+still read before uploading: apply asks its own release, by the same
+`host control-plane activity`, which reads no standard input, and accepts that
+release's version-1 activity document, read-only, for this decision alone
+(`parseVersionOneActivity`, `ControlPlane.versionOneAgents`). Nothing in
+version 2 is sent to it first. Its agents are judged by the same rule: busy
+defers, an answer that cannot be read is unknown and defers like busy, and
+idle lets the workers stage install the new release, whose own activity the
+control-plane stage then reads before any restart. A worker answering in a
+newer version than this release's is not asked: its activity is unknown, `its
+release speaks a newer host protocol version`, and its maintenance deferred
+like any unknown one's, which fails safe (unreachable while the pin only moves
+forward). Tested in `tests/application/upgrade.test.ts` (a version-1 worker
+idle, busy, unreadable or from before agent states, and a version-3 one) and
+`tests/infrastructure/paseo-control-plane.test.ts`.
 The words are `maintenanceDeferral`'s (`src/domain/change-classification.ts`),
 whichever stage defers:
 
@@ -97,9 +115,17 @@ whichever stage defers:
 
 The workers stage skips the worker, `Paseo maintenance is deferred while
 agents may be busy`, with the deferral's own next action, so apply names it
-once. The dispatch stage sends the worker nothing, leaving its schedule as it
+once. The dispatch stage sends the worker nothing, leaving its trigger as it
 is ([dispatch §Skipped workers](dispatch.md#skipped-workers)), and the
 verification reports its release left as is, never absent: apply exits 2.
+A worker deferred while its release speaks another host protocol version is
+sent nothing by the repository stage either, since that release's sync would
+make its changes and then answer in a version this release cannot read: it is
+`skipped`, `Its release speaks host protocol version 1, not this release's 2:
+its repositories are synchronized once apply installs RELEASE`
+(`otherProtocolRepositories`, `src/domain/repository-placement.ts`), with the
+deferral's own next action, said once. A deferred worker speaking this
+release's version is synchronized by its current release as usual.
 A later apply that finds it idle plans from the old live state and completes
 the change.
 

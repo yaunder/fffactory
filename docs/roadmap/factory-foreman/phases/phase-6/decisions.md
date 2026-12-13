@@ -110,6 +110,16 @@ Settled upstream (not reopened here):
        versioning rule.
      - keep the fields written and unread: `schedule` describes fields schema 2 no longer has.
    Confidence: medium (the 0.0.9 → candidate path is proven only by test until acceptance).
+   Refined in task 5 (#220), after review: the busy-agent guard holds on that path. Before the
+     bump apply read a 0.0.9 worker's agents before uploading; after it, an
+     `unsupported_protocol` worker was installed unread. Apply now still reads the agents of a
+     worker whose inspection answered in an older version, by the same `host control-plane
+     activity` (0.0.9's reads no standard input), and accepts its version-1 activity document,
+     read-only, for the pre-activation deferral alone (`ControlPlane.versionOneAgents`,
+     `parseVersionOneActivity`): busy defers, unknown fails safe like busy, idle installs. A
+     newer version's worker is not asked. Rejected: reading no activity (the guard bypassed on
+     the very upgrade that restarts Paseo and Claude Code); accepting version 1 everywhere (an
+     exception to the versioning rule beyond this one read-only decision).
 
 ✓ Where the tick's result is visible
    Chose: each tick writes `last-tick.json` (started, finished, outcome, its JSON summary)

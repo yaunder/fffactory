@@ -7,9 +7,23 @@ import { isSha256 } from "./release-assets";
 /**
  * The protocol's major version. Adding a field keeps it, and readers ignore fields they do
  * not know; removing, renaming or redefining a field, or adding a state, needs a new one.
- * The CLI rejects any other major version.
+ * The CLI rejects any other major version. Version 2 removed the dispatch projection's
+ * `schedule` and `lanes` (#220).
  */
-export const HOST_PROTOCOL_VERSION = 1;
+export const HOST_PROTOCOL_VERSION = 2;
+// TODO(re-evaluate when the release after 0.1.0 ships): drop the pre-version-2 absent-field
+// tolerances. Every release before version 2 speaks version 1, which the CLI refuses before
+// reading anything, so none of these fires: an absent `repository_registration`
+// (dispatch-projection.ts, apply-dispatch.ts), `failed_repositories` (dispatch-projection.ts),
+// `tick` (foreman.ts, foreman-tick.ts), `archive` (work-inspection.ts), and a version-2
+// activity answer without `agents` (control-plane.ts). The outdated-agents path (`OUTDATED_AGENTS`,
+// `replaceOutdatedWorker`) is reachable only through the version-1 activity read before
+// activation (`parseVersionOneActivity`), never from the stop, terminate or inspect gates; drop
+// it with that read once no supported upgrade starts from a version-1 release. Those gates read
+// a worker still on a version-1 release (one apply deferred on 0.0.9) with the version-2 parser
+// alone, so its activity is unknown and they refuse it without `--force`
+// (`docs/specs/worker-lifecycle.md` §Gates): accepted, as `fffactory status` names the apply
+// that brings it forward.
 
 /** A malformed document; its message names the field, never its value. */
 export class Invalid extends Error {
@@ -80,9 +94,14 @@ export type DocumentParse<T> =
 
 /**
  * Reads a versioned document. One of another major version is rejected before anything else
- * is read; fields this version does not know are ignored by `read`.
+ * is read; fields this version does not know are ignored by `read`. Only the version-1
+ * activity reader (`parseVersionOneActivity`) asks for a version other than this one.
  */
-export function parseVersioned<T>(text: string, read: (document: Fields) => T): DocumentParse<T> {
+export function parseVersioned<T>(
+  text: string,
+  read: (document: Fields) => T,
+  version: number = HOST_PROTOCOL_VERSION,
+): DocumentParse<T> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -91,10 +110,10 @@ export function parseVersioned<T>(text: string, read: (document: Fields) => T): 
   }
   try {
     const document = record(parsed, "the document");
-    const version = document.protocol_version;
-    if (!Number.isSafeInteger(version)) throw new Invalid("protocol_version must be an integer");
-    if (version !== HOST_PROTOCOL_VERSION)
-      return { ok: false, kind: "unsupported_version", version: version as number };
+    const spoken = document.protocol_version;
+    if (!Number.isSafeInteger(spoken)) throw new Invalid("protocol_version must be an integer");
+    if (spoken !== version)
+      return { ok: false, kind: "unsupported_version", version: spoken as number };
     return { ok: true, document: read(document) };
   } catch (error) {
     if (error instanceof Invalid) return { ok: false, kind: "invalid", problem: error.message };

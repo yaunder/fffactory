@@ -27,7 +27,7 @@ function address(): WorkerAddress {
 }
 
 const reconciled = (changed: boolean): DispatchInspection => ({
-  protocol_version: 1,
+  protocol_version: 2,
   state: "not_requested",
   blockers: [],
   changed,
@@ -71,7 +71,7 @@ describe("stopping dispatch on a worker", () => {
     {
       case: "a schedule that did not reconcile",
       answer: dispatchAnswer({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         blockers: [],
         reason: "dispatch did not reconcile",
@@ -86,7 +86,7 @@ describe("stopping dispatch on a worker", () => {
     {
       case: "a worker reporting dispatch still active",
       answer: dispatchAnswer({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "active",
         blockers: [],
         changed: false,
@@ -96,7 +96,7 @@ describe("stopping dispatch on a worker", () => {
     {
       case: "a worker reporting dispatch pending",
       answer: dispatchAnswer({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "pending",
         blockers: ["paseo_health"],
         changed: true,

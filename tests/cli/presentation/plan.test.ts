@@ -105,7 +105,7 @@ function staged(workers: readonly PlannedWorker[], fields: Partial<FactoryPlanRe
     dispatch: workers.map((worker) => ({
       ...worker,
       requested: false,
-      schedule: null,
+      launch: null,
       lanes: null,
       registers: 0,
     })),
@@ -238,7 +238,7 @@ describe("the plan section (plan-apply §Plan)", () => {
     ]);
   });
 
-  test("an unchanged control plane and a requested dispatch schedule with its lanes are shown as planned", () => {
+  test("an unchanged control plane and a requested dispatch with its launch settings and lanes are shown as planned", () => {
     const shown = staged([BUILDER_1], {
       controlPlane: [{ ...BUILDER_1, observation: "{}", changes: [] }],
       dispatch: [
@@ -246,14 +246,7 @@ describe("the plan section (plan-apply §Plan)", () => {
           ...BUILDER_1,
           requested: true,
           registers: 0,
-          schedule: {
-            cron: "*/15 * * * *",
-            timezone: "UTC",
-            provider: "codex",
-            model: "configured-model",
-            mode: "workspace-write",
-            cwd: "/home/factory",
-          },
+          launch: { provider: "codex", model: "configured-model", mode: "workspace-write" },
           lanes: { epic: 2, issue: 0 },
         },
       ],
@@ -283,7 +276,7 @@ describe("the plan section (plan-apply §Plan)", () => {
     "a worker placing %d repositories has the Dispatch row name their registration",
     (registers, row) => {
       const shown = staged([BUILDER_1], {
-        dispatch: [{ ...BUILDER_1, requested: false, schedule: null, lanes: null, registers }],
+        dispatch: [{ ...BUILDER_1, requested: false, launch: null, lanes: null, registers }],
       });
       expect(plain(planSection(shown, {})).at(-2)).toBe(`    ~ builder-1   ${row}`);
     },
@@ -307,6 +300,7 @@ describe("the plan section (plan-apply §Plan)", () => {
       pinMove: pinMove("0.2.0", release("0.3.0")),
       migration: {
         foreman: "builder-1" as HostKey,
+        dispatch: { interval: "15min", dropped: ["timezone", "cwd"] },
         dropped: ["builder-2", "builder-3"] as HostKey[],
         lanes: ["builder-1", "builder-2", "builder-3"] as HostKey[],
         deduplicated: [
@@ -315,7 +309,7 @@ describe("the plan section (plan-apply §Plan)", () => {
         ],
       },
     });
-    expect(plain(planSection(shown, {})).slice(0, 10)).toEqual([
+    expect(plain(planSection(shown, {})).slice(0, 11)).toEqual([
       PLAN,
       "  Factory     Test factory (fff-abcd1234)",
       "  Account     123456789012 · eu-west-2",
@@ -323,10 +317,51 @@ describe("the plan section (plan-apply §Plan)", () => {
       "  Pin         factory.json's release pin moves from 0.2.0 to 0.3.0, written once you approve this plan, before anything is applied",
       "  Schema      factory.json moves from schema version 1 to 2 with the pin, its schema-1 text kept first as /work/.fffactory/factory.json.schema-1.bak",
       "  Foreman     placed on builder-1, from its hosts[].dispatch; dispatch settings dropped, none enabled, from builder-2, builder-3",
+      "  Interval    15min, from builder-1's hosts[].dispatch.cron, in its place; its timezone and cwd dropped: schema version 2 has neither",
       "  Lanes       one slot per lane, epic 1 and issue 1, written on builder-1, builder-2, builder-3: the slots dispatch had",
       "  Placement   builder-1 places product once; builder-2 places app, tools once: schema version 2 refuses a repeated placement",
       "",
     ]);
+  });
+
+  test.each([
+    [
+      { interval: "30min", dropped: [] },
+      "  Interval   30min, from builder-1's hosts[].dispatch.cron, in its place",
+    ],
+    [
+      { dropped: ["cwd"] },
+      "  Interval   none: builder-1's hosts[].dispatch has no cron; its cwd dropped: schema version 2 does not have it",
+    ],
+  ] as const)(
+    "the foreman's interval row names its cron's interval, or none, and only the fields dropped %#",
+    (dispatch, row) => {
+      const shown = review({
+        pinMove: pinMove("0.2.0", release("0.3.0")),
+        migration: {
+          foreman: "builder-1" as HostKey,
+          dispatch: { ...dispatch, dropped: [...dispatch.dropped] },
+          dropped: [],
+          lanes: ["builder-1"] as HostKey[],
+          deduplicated: [],
+        },
+      });
+      expect(plain(planSection(shown, {}))).toContain(row);
+    },
+  );
+
+  test("a foreman with neither a cron nor a field dropped shows no interval row", () => {
+    const shown = review({
+      pinMove: pinMove("0.2.0", release("0.3.0")),
+      migration: {
+        foreman: "builder-1" as HostKey,
+        dispatch: { dropped: [] },
+        dropped: [],
+        lanes: ["builder-1"] as HostKey[],
+        deduplicated: [],
+      },
+    });
+    expect(plain(planSection(shown, {})).some((line) => line.includes("Interval"))).toBe(false);
   });
 
   test("a schema-1 factory.json with no host declaring dispatch migrates with no foreman, its hosts still given lanes", () => {
@@ -399,14 +434,7 @@ describe("data in the plan is shown verbatim (cli output §Layout blocks)", () =
         ...BUILDER_1,
         requested: true,
         registers: 0,
-        schedule: {
-          cron: "*/15 * * * *",
-          timezone: "UTC",
-          provider: "codex",
-          model: "a`model",
-          mode: "workspace-write",
-          cwd: ODD,
-        },
+        launch: { provider: "codex", model: "a`model", mode: "workspace-write" },
         lanes: { epic: 1, issue: 1 },
       },
     ],

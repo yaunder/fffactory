@@ -202,10 +202,13 @@ fake trigger (`tests/support/fake-dispatch-trigger.ts`) in
 The schedule reconciler (`dispatch-schedule.sh`) ships in the release assets
 (`assets/steps/dispatch/`) beside the dispatch skill. It reconciles
 the one factory-owned schedule from the projection, as the unprivileged
-`factory` account, refusing to run as root. The projection contains every
-schedule input: cron, timezone, provider, model, mode and absolute working
-directory. An enabled declaration missing any input is incomplete; nothing is
-defaulted.
+`factory` account, refusing to run as root. It reads only host protocol
+version 1's projection, whose `schedule` carried every schedule input: cron,
+timezone, provider, model, mode and absolute working directory; version 2's,
+which carries none ([#220](https://github.com/yaunder/fffactory/issues/220)),
+it refuses as invalid. Nothing runs it since the cutover; it goes with the
+dispatch skill ([#221](https://github.com/yaunder/fffactory/issues/221)). An
+enabled declaration missing any input is incomplete; nothing is defaulted.
 
 The reconciler finds the schedule by its `factory-dispatch` name, fails on more
 than one, and changes it in place, keeping its ID and run history: any

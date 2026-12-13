@@ -77,7 +77,7 @@ Status goes as far as it can and stops at the first thing that blocks it:
 | SSH | `host_key_mismatch` | not ready | Do not bypass it: check the device in the admin console. |
 | SSH | `client_missing` | not ready | Install OpenSSH (`fffactory doctor` checks it). |
 | Inspect | `no_release` | not ready | No release is installed; install the pinned release with `fffactory apply`. |
-| Inspect | `unsupported_protocol` | error | Use the fffactory release factory.json pins. |
+| Inspect | `unsupported_protocol` | error | For a worker speaking an older host protocol version, when this fffactory is the release factory.json pins: bring it to that release with `fffactory apply`, which plans every change for it ([host protocol §Versioning](host-protocol.md#versioning)). Otherwise, a newer version or another fffactory: use the fffactory release factory.json pins. |
 | Inspect | `failed` | error | If it fails again, run the inspect command with `tailscale ssh fffactory-admin@<hostname>` to see why, never plain `ssh`, which would ask to trust an unknown host key. |
 | Inspect | A document | [readiness](#readiness) | |
 
@@ -396,7 +396,8 @@ Tests: `tests/domain/status.test.ts` (every finding and its order, a drifted
 configuration, every install record state, a running one that may still be
 going, a failure outside the steps, enrollment pending with each account's
 steps named for the resolved hostname, Paseo clients never counted, every
-uninspected outcome, the machine and tailnet stages, a stopped machine's own
+uninspected outcome (an older protocol's worker brought forward by the pinned
+release's apply), the machine and tailnet stages, a stopped machine's own
 verdict, the workers stopped and those stopped or stopping, the inventory
 checks, the report's status and a stopped worker keeping it ready, the
 foreman inspected, its configuration not read, not inspected, why its host was

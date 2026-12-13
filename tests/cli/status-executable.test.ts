@@ -71,7 +71,7 @@ async function standIns(
     answer = "",
     repositoryAnswer = "",
     dispatchAnswer = dispatchInspectionJson({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "not_requested",
       blockers: [],
       changed: false,
@@ -247,7 +247,7 @@ describe("fffactory status executable", () => {
         ),
       ),
       repositoryAnswer: repositoryInspectionJson({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "synchronized",
         unmanaged: [],
       }),
@@ -256,7 +256,7 @@ describe("fffactory status executable", () => {
         agents: [{ id: "a7e3", state: "finished", dispatched: true }],
       }),
       foremanAnswer: foremanInspectionJson({
-        protocol_version: 1,
+        protocol_version: 2,
         hostname: WORKER,
         service: "active",
         configuration: { state: "read" },

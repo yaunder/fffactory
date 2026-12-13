@@ -38,20 +38,8 @@ afterEach(async () => {
 
 const TIMEOUT_MS = 15 * 60_000;
 const SYSTEMCTL_ENV = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C.UTF-8" };
-const SETTINGS = {
-  enabled: true,
-  cron: "*/15 * * * *",
-  timezone: "UTC",
-  interval: "15min",
-  provider: "claude",
-  model: "opus",
-  mode: "bypassPermissions",
-  cwd: "/home/factory",
-} as const;
-const ACTIVE = dispatchProjection(WORKER_HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, true, []);
-const PENDING = dispatchProjection(WORKER_HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, false, [
-  "ffflow_adoption",
-]);
+const ACTIVE = dispatchProjection(WORKER_HOSTNAME, true, true, []);
+const PENDING = dispatchProjection(WORKER_HOSTNAME, true, false, ["ffflow_adoption"]);
 const STOPPED = notRequestedDispatchProjection(WORKER_HOSTNAME);
 
 const exited = (exitCode: number, stdout = ""): ProcessOutcome => ({

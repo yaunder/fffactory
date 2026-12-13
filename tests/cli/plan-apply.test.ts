@@ -1187,7 +1187,7 @@ describe("fffactory apply (plan-apply §Apply)", () => {
     test.each([
       ["registered", repositoryRegistration("paseo", [{ path: PRODUCT, state: "registered" }])],
       ["already present", repositoryRegistration("paseo", [{ path: PRODUCT, state: "present" }])],
-      ["not reported, as by an older worker", undefined],
+      ["not reported, a document without the field", undefined],
     ])("%s leaves the Result and exit 0 as they were", async (_, registration) => {
       const { context, out, err, lockStore } = applying(registration);
       expect(await run(["apply"], context)).toBe(0);

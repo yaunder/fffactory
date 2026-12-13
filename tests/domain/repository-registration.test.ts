@@ -127,7 +127,7 @@ describe("the registration document", () => {
     expect(parseRepositoryRegistration(document)).toEqual(RESULT);
   });
 
-  test("an absent document is no result, as an older worker's", () => {
+  test("an absent document is no result", () => {
     expect(parseRepositoryRegistration(undefined)).toBeUndefined();
   });
 

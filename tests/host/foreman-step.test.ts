@@ -84,8 +84,6 @@ const PLACED: FactoryInstance = {
     dispatch: {
       enabled: false,
       interval: "15min",
-      cron: "*/15 * * * *",
-      timezone: "UTC",
       provider: "claude",
     },
   },
@@ -215,8 +213,6 @@ describe("the foreman step on the foreman's host (host protocol §The foreman st
     expect(read.ok && read.document.dispatch).toEqual({
       enabled: false,
       interval: "15min",
-      cron: "*/15 * * * *",
-      timezone: "UTC",
       provider: "claude",
     });
     expect(read.ok && read.document.targets.map(({ key }) => key)).toEqual([

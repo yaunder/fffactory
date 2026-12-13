@@ -2016,7 +2016,7 @@ describe("after terminate --keep (worker-lifecycle §Terminate (keep))", () => {
         controlPlane: w.deps.controlPlane,
         sha256: sha256Text,
       },
-      { instance, credentials: { source: "chain" } },
+      { instance, credentials: { source: "chain" }, running: RELEASE },
     );
     expect(status.kind === "report" && status.report.workers[0]).toMatchObject({
       key: KEY,
@@ -2273,7 +2273,7 @@ describe("fffactory worker terminate (worker-lifecycle §Terminate (remove))", (
         controlPlane: w.deps.controlPlane,
         sha256: sha256Text,
       },
-      { instance, credentials: { source: "chain" } },
+      { instance, credentials: { source: "chain" }, running: RELEASE },
     );
     expect(status.kind === "report" && status.report.workers.map(({ key }): string => key)).toEqual(
       ["builder-2"],
@@ -2365,7 +2365,7 @@ describe("fffactory worker terminate (worker-lifecycle §Terminate (remove))", (
         controlPlane: w.deps.controlPlane,
         sha256: sha256Text,
       },
-      { instance, credentials: { source: "chain" } },
+      { instance, credentials: { source: "chain" }, running: RELEASE },
     );
     expect(status).toMatchObject({ kind: "report", report: { status: "ready", workers: [] } });
   });

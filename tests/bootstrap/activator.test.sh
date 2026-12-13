@@ -223,6 +223,22 @@ test_the_packed_release_bundle_activates() {
   assert_contains "$(cat /tmp/host-apply.record)" "self=$RELEASES/$version/bin/fffactory"
 }
 
+test_an_older_active_release_runs_the_new_bundles_host_apply() {
+  # The upgrade path (#220): a worker on an older release, which speaks an older host protocol,
+  # is handed the new bundle; the digest's release answers, never the active one.
+  stub_release "$WORK/older" 0.0.9
+  pack "$WORK/older" "$WORK/older.tar.gz"
+  run "$ACTIVATE" "$WORK/older.tar.gz" "$(digest_of "$WORK/older.tar.gz")"
+  assert_status 0
+  assert_eq "$(readlink /opt/fffactory/current)" "releases/0.0.9" "older release active"
+  rm -f /tmp/host-apply.record
+  run "$ACTIVATE" "$WORK/release.tar.gz" "$(digest_of "$WORK/release.tar.gz")"
+  assert_status 0
+  assert_contains "$(cat /tmp/host-apply.record)" "self=$RELEASES/1.2.3/bin/fffactory"
+  assert_not_contains "$(cat /tmp/host-apply.record)" "0.0.9"
+  assert_eq "$(readlink /opt/fffactory/current)" "releases/1.2.3" "new release active"
+}
+
 test_rerunning_the_same_bundle_keeps_the_unpacked_release() {
   local digest
   digest="$(digest_of "$WORK/release.tar.gz")"

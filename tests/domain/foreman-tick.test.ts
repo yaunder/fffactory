@@ -76,7 +76,7 @@ describe("the last tick's document (foreman §The tick)", () => {
       "outcome",
       "summary",
     ]);
-    expect(document).toEqual({ protocol_version: 1, ...DISPATCHED });
+    expect(document).toEqual({ protocol_version: 2, ...DISPATCHED });
   });
 
   test.each([
@@ -91,7 +91,7 @@ describe("the last tick's document (foreman §The tick)", () => {
       "outcome",
       "reason",
     ]);
-    expect(document).toEqual({ protocol_version: 1, ...tick });
+    expect(document).toEqual({ protocol_version: 2, ...tick });
   });
 
   test.each([DISPATCHED, SKIPPED, FAILED])("is read back exactly ($outcome)", (tick) => {
@@ -104,8 +104,8 @@ describe("the last tick's document (foreman §The tick)", () => {
   });
 
   test("refuses another protocol version before reading anything else", () => {
-    const text = JSON.stringify({ protocol_version: 2, outcome: "unknown" });
-    expect(parseLastTick(text)).toEqual({ ok: false, kind: "unsupported_version", version: 2 });
+    const text = JSON.stringify({ protocol_version: 3, outcome: "unknown" });
+    expect(parseLastTick(text)).toEqual({ ok: false, kind: "unsupported_version", version: 3 });
   });
 
   test.each([
@@ -132,7 +132,7 @@ describe("the last tick's document (foreman §The tick)", () => {
     ],
   ])("refuses %s, quoting no value", (_, value, problem) => {
     const text =
-      typeof value === "string" ? value : JSON.stringify({ protocol_version: 1, ...value });
+      typeof value === "string" ? value : JSON.stringify({ protocol_version: 2, ...value });
     expect(parseLastTick(text)).toEqual({ ok: false, kind: "invalid", problem });
   });
 });
@@ -146,13 +146,13 @@ describe("the last tick as a reader finds it (foreman §The last tick)", () => {
     ["not JSON", "{", "last-tick.json is invalid: the output is not JSON"],
     [
       "malformed",
-      JSON.stringify({ protocol_version: 1, ...SKIPPED, outcome: "ran" }),
+      JSON.stringify({ protocol_version: 2, ...SKIPPED, outcome: "ran" }),
       "last-tick.json is invalid: outcome is not a known state",
     ],
     [
       "of another protocol version",
-      JSON.stringify({ protocol_version: 2 }),
-      "last-tick.json is invalid: protocol version 2 is not supported",
+      JSON.stringify({ protocol_version: 3 }),
+      "last-tick.json is invalid: protocol version 3 is not supported",
     ],
   ])("a record %s is unreadable with why, never an empty tick", (_, text, reason) => {
     expect(lastTickOf(text)).toEqual({ state: "unreadable", reason });

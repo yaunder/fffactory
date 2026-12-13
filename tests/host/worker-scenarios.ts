@@ -31,7 +31,7 @@ export const HOST_CONFIGURATION = hostProjectionJson(
 );
 /** Its SHA-256. */
 export const HOST_CONFIGURATION_SHA256 =
-  "ccdb230958f50d92a2a4e6d78269d2ad19f497226569f8fba095890825c7d857";
+  "c18361fa94542d93e32b905db62f71dadf33730ff6960a30d5356e4e0161303f";
 /** The same host's configuration once factory.json delivers it a GitHub token reference. */
 export const HOST_CONFIGURATION_WITH_CREDENTIALS = hostProjectionJson(
   hostProjection(
@@ -53,7 +53,7 @@ export function lastApply(overrides: Partial<HostApplyRecord> = {}): HostApplyRe
     pendingSteps(),
   );
   return {
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: WORKER_HOSTNAME,
     state: "succeeded",
     release: "0.3.0",
@@ -62,7 +62,7 @@ export function lastApply(overrides: Partial<HostApplyRecord> = {}): HostApplyRe
     finished_at: "2026-09-30T12:09:00.000Z",
     steps,
     verification: {
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: WORKER_HOSTNAME,
       verified_at: "2026-09-30T12:09:00.000Z",
       checks: [
