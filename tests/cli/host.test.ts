@@ -24,7 +24,7 @@ import {
   parsePreparation,
   preparationJson,
 } from "../../src/domain/dispatch-preparation";
-import type { DispatchPreparation, DispatchTick } from "../../src/host/dispatcher";
+import type { DispatchPreparation, DispatchTick, ForemanTickRun } from "../../src/host/dispatcher";
 import { type WorkInspection, workInspectionJson } from "../../src/domain/work-inspection";
 import type { CollectionReport } from "../../src/host/collect";
 import type { HostCollection } from "../../src/host/collection";
@@ -870,6 +870,109 @@ describe("fffactory host foreman serve (foreman §The MCP surface)", () => {
       "fffactory host foreman serve: run it as factory, never root; its service runs it",
     ]);
     expect(ran()).toBe(false);
+  });
+});
+
+describe("fffactory host foreman tick (host protocol §foreman tick)", () => {
+  const STARTED = "2026-12-13T10:00:00.000Z";
+  const FINISHED = "2026-12-13T10:00:42.000Z";
+  const SUMMARY: TargetsDispatchSummary = {
+    host: "test-host",
+    cap: { host: { epic: 1, issue: 1 } },
+    running: { host: { epic: 0, issue: 0 } },
+    unknown: [],
+    considered: [{ repository: "product", epic: 101 }],
+    skipped: [],
+    started: [{ repository: "product", epic: 101, target: "host" as HostKey, agent_id: "agent-1" }],
+    running_after: { host: { epic: 1, issue: 0 } },
+  };
+
+  function ticking(result: ForemanTickRun, root = false) {
+    let ran = 0;
+    const worker = fakeWorker(inspection(HOST), {
+      isRoot: () => root,
+      runForemanTick: async () => {
+        ran += 1;
+        return result;
+      },
+    });
+    return { cli: harness(new MemoryInstanceStore(), {}, { worker }), ran: () => ran };
+  }
+
+  test("prints a dispatched tick's summary as `dispatch run` does, exit 0", async () => {
+    const { cli, ran } = ticking({
+      tick: { started: STARTED, finished: FINISHED, outcome: "dispatched", summary: SUMMARY },
+    });
+    expect(await run(["host", "foreman", "tick"], cli.context)).toBe(0);
+    expect(cli.out).toEqual([dispatchSummaryJson(SUMMARY)]);
+    expect(cli.err).toEqual([]);
+    expect(ran()).toBe(1);
+  });
+
+  test("a skipped tick, the lock held, says why on standard output, exit 0", async () => {
+    const { cli } = ticking({
+      tick: {
+        started: STARTED,
+        finished: STARTED,
+        outcome: "skipped",
+        reason: "another dispatch tick holds its lock",
+      },
+    });
+    expect(await run(["host", "foreman", "tick"], cli.context)).toBe(0);
+    expect(cli.out).toEqual([
+      "fffactory host foreman tick: skipped: another dispatch tick holds its lock",
+    ]);
+    expect(cli.err).toEqual([]);
+  });
+
+  test("a failed tick prints its reason on one line on standard error, nothing on standard output, exit 1", async () => {
+    const { cli } = ticking({
+      tick: {
+        started: STARTED,
+        finished: FINISHED,
+        outcome: "failed",
+        reason: "invalid JSON from gh: unexpected token",
+      },
+    });
+    expect(await run(["host", "foreman", "tick"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host foreman tick: invalid JSON from gh: unexpected token",
+    ]);
+  });
+
+  test("a tick it could not record still prints its outcome, then why on standard error, exit 1", async () => {
+    const { cli } = ticking({
+      tick: { started: STARTED, finished: FINISHED, outcome: "dispatched", summary: SUMMARY },
+      unrecorded: "last-tick.json could not be written (EACCES)",
+    });
+    expect(await run(["host", "foreman", "tick"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([dispatchSummaryJson(SUMMARY)]);
+    expect(cli.err).toEqual([
+      "fffactory host foreman tick: the tick was not recorded: last-tick.json could not be written (EACCES)",
+    ]);
+  });
+
+  test("refuses root before anything runs: its service runs it as factory", async () => {
+    const { cli, ran } = ticking(
+      { tick: { started: STARTED, finished: STARTED, outcome: "failed", reason: "unused" } },
+      true,
+    );
+    expect(await run(["host", "foreman", "tick"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host foreman tick: run it as factory, never root; its timer runs it",
+    ]);
+    expect(ran()).toBe(0);
+  });
+
+  test("takes no arguments", async () => {
+    const { cli, ran } = ticking({
+      tick: { started: STARTED, finished: STARTED, outcome: "skipped", reason: "unused" },
+    });
+    expect(await run(["host", "foreman", "tick", "--json"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(ran()).toBe(0);
   });
 });
 

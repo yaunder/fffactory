@@ -848,8 +848,10 @@ steps (3 minutes), from what `src/domain/foreman-installation.ts` defines. It
 installs the foreman's MCP server ([§foreman serve](#foreman-serve),
 [foreman §The MCP surface](foreman.md#the-mcp-surface)) on the host
 factory.json places the foreman on, whatever `foreman.dispatch.enabled` says,
-and on no other host. Unlike the collector's, the server's health is the
-install's.
+and on no other host, with its tick's service and timer
+([foreman §The tick](foreman.md#the-tick)), which it never enables or starts
+(removing them, it disables the timer).
+Unlike the collector's, the server's health is the install's.
 
 With `foreman` in the projection, in order:
 
@@ -866,11 +868,22 @@ With `foreman` in the projection, in order:
    target KEY has no lanes`, `the foreman's configuration would be invalid:
    PROBLEM`). It holds ARNs, never a secret value.
 2. `/etc/systemd/system/fffactory-foreman.service`, the text below.
-3. `systemctl daemon-reload`, `systemctl enable fffactory-foreman.service`,
+3. With `foreman.dispatch.interval` in the configuration, the tick's units
+   (`foremanTickUnitsOf`), the texts below:
+   `/etc/systemd/system/fffactory-foreman-tick.service`, then
+   `/etc/systemd/system/fffactory-foreman-tick.timer`, its `OnUnitInactiveSec`
+   the interval verbatim. With an interval, the step never enables, starts or
+   otherwise names the timer to systemd: `daemon-reload` below loads it, and
+   the cutover's `dispatch reconcile` enables it
+   ([foreman §Dormant](foreman.md#dormant)). Without one, the tick's units
+   are removed as below, the timer disabled first (`systemctl disable --now`)
+   while its unit file is there, so no tick runs from a timer it no longer
+   has.
+4. `systemctl daemon-reload`, `systemctl enable fffactory-foreman.service`,
    then `systemctl restart fffactory-foreman.service`: every activation
    restarts it, so a new release serves at once on its own binary, and a
    changed configuration, which the server reads once at its start, is read.
-4. The service healthy: the host's tailnet IPv4 address asked of tailscaled
+5. The service healthy: the host's tailnet IPv4 address asked of tailscaled
    (`tailscale ip -4`, as the server asks it), then `GET
    http://<tailnet IPv4>:6768/health` with `/usr/bin/curl` until it answers
    `200` with `ok`, each request within 5 s, a refused connection or an HTTP
@@ -879,9 +892,11 @@ With `foreman` in the projection, in order:
    never through a proxy and with only `PATH` and `LANG` in its environment;
    then `systemctl is-active --quiet fffactory-foreman.service` must succeed.
 
-Without it, on a host where either file is present: `systemctl disable --now
-fffactory-foreman.service` while the unit file is there, then the
-configuration and the unit removed and, if the unit was there, `systemctl
+Without it, on a host where any of its files is present: `systemctl disable
+--now fffactory-foreman-tick.timer` while the timer's unit file is there (a
+tick in flight finishes), then `systemctl disable --now
+fffactory-foreman.service` while its unit file is there, then the
+configuration and every unit removed and, if any unit was there, `systemctl
 daemon-reload`. On a host where neither is, as on one that never had the
 foreman, the step changes nothing and runs nothing. So moving the foreman to
 another host removes it from the old one and installs it on the new one, each
@@ -947,16 +962,87 @@ WantedBy=multi-user.target
   [plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)'s,
   through [foreman inspect](#foreman-inspect).
 
+The tick's service (`FOREMAN_TICK_SERVICE_UNIT`):
+
+```ini
+[Unit]
+Description=fffactory foreman: one dispatch tick across the factory's targets
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+Type=oneshot
+User=factory
+Group=factory
+WorkingDirectory=~
+Environment=PATH=/home/factory/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/fffactory/current/bin/fffactory host foreman tick
+TimeoutStartSec=2h
+StateDirectory=fffactory-foreman-tick
+StateDirectoryMode=0755
+NoNewPrivileges=true
+PrivateTmp=true
+```
+
+The tick's timer (`foremanTickTimerUnit`), for an interval of `15min`:
+
+```ini
+[Unit]
+Description=Run the fffactory foreman's dispatch tick
+
+[Timer]
+OnActiveSec=60s
+OnUnitInactiveSec=15min
+Unit=fffactory-foreman-tick.service
+
+[Install]
+WantedBy=timers.target
+```
+
+- The service runs the active release's `host foreman tick` once, as
+  `factory`, from its home ([§foreman tick](#foreman-tick)). A oneshot never
+  runs twice at once, so ticks never overlap; a hung or failed tick never
+  reaches the foreman's server, nor a restart of the server a tick.
+- **`factory`'s PATH**, its own tools first (`RUNTIME_PATH`), the one
+  `paseo.service` gives Paseo's daemon and so every agent it launches, where
+  the dispatch skill ran `host dispatch run`: systemd's default PATH for a
+  service lacks `~/.local/bin`, so the tick finds `gh`, `git` and the
+  repository programs as that one did.
+- **Stopped once it overruns 2 h** (`TimeoutStartSec`,
+  `FOREMAN_TICK_TIMEOUT`). A oneshot has no start timeout by default, and
+  the timer counts the interval from the last tick's end, so one hung tick
+  would block every later one. Each of the tick's commands has its own
+  deadline, 15 minutes at most (a preparation, a launch, a GitHub or Git
+  command), and a healthy tick takes minutes; 2 h leaves room for several
+  such deadlines back to back, while a hung tick costs at most a twelfth of
+  the longest interval (24h). systemd stops it as it stops any unit, its
+  locks released with its process; the service fails, and `last-tick.json`
+  keeps the tick before.
+- Its `StateDirectory`, `/var/lib/fffactory-foreman-tick`, is `factory`'s,
+  0755, holding the last tick's record
+  ([foreman §The last tick](foreman.md#the-last-tick)).
+- It has no `[Install]`: the timer starts it. Like the server, it names no
+  Paseo unit and has no `Requires`, `Requisite`, `BindsTo` or `PartOf`.
+- The timer starts the first tick 60 s after it is enabled, or after a boot
+  with it enabled (`OnActiveSec`), then each tick the interval after the last
+  one ended (`OnUnitInactiveSec`). Nothing else schedules it.
+
 Tests: `tests/domain/foreman-installation.test.ts` reads every directive above
-from the unit text, and makes the configuration from the foreman's host's
+from the units' text, the tick's from its interval and none without one (its
+PATH `RUNTIME_PATH`, which `tests/assets/steps/steps.test.ts` holds equal to
+`paseo.service`'s), and
+makes the configuration from the foreman's host's
 projection, its placed repositories and each target's keys with it, read back
 by the foreman's own parser, none on another host and none from targets the
 foreman could not read, nor from a target naming a repository not carried or
 one carried twice; `tests/host/foreman-step.test.ts`
 runs the step over a worker in a temporary directory with a scripted
-`systemctl`, `tailscale` and `curl` (installing, a rerun restarting, the health
-wait within the budget, removing, a host that never had it, every failure, the
-log free of configuration values), and runs the health check's own `curl`
+`systemctl`, `tailscale` and `curl` (installing, the tick's units written and
+the timer never named to systemd, a changed interval rewriting the timer, no
+interval removing them with the timer disabled first, a rerun restarting, the
+health wait within the budget, removing every unit with the timer disabled
+first, tick units left alone removed, a host that never had it, every failure,
+the log free of configuration values), and runs the health check's own `curl`
 command against a loopback stand-in that answers `ok` only after failing, and
 against nothing listening; `tests/host/apply.test.ts` runs it last inside
 `host apply` and its record, an unhealthy service failing the install before
@@ -1626,6 +1712,30 @@ and it never takes the host-operation lock. It reads
 | As root | 1, nothing: `run it as factory, never root; its service runs it` on standard error |
 | With anything else | 1, nothing |
 
+## foreman tick
+
+```text
+/opt/fffactory/current/bin/fffactory host foreman tick
+```
+
+One dispatch tick on the foreman's host
+([foreman §The tick](foreman.md#the-tick)). The operator's fffactory never runs
+it, and it is not run through the activator: the tick's service
+([§The foreman step](#the-foreman-step)) runs it as `factory`, with the active
+release's executable, and it never takes the host-operation lock. It records
+every tick in `/var/lib/fffactory-foreman-tick/last-tick.json`
+([foreman §The last tick](foreman.md#the-last-tick)). Its output is the
+journal's, not a versioned protocol document.
+
+| Run | Exit and output |
+| --- | --- |
+| As `factory`, the tick dispatched | 0, its JSON summary on standard output, as `dispatch run` prints it |
+| As `factory`, the tick skipped (a gate unmet, the lock held) | 0; `fffactory host foreman tick: skipped: <reason>` on one line on standard output |
+| As `factory`, the tick failed | 1, nothing on standard output; `fffactory host foreman tick: <reason>` on one line on standard error |
+| As `factory`, its record not written | 1; after its outcome, `fffactory host foreman tick: the tick was not recorded: last-tick.json could not be written (<code>)` on standard error |
+| As root | 1, nothing, no record: `fffactory host foreman tick: run it as factory, never root; its timer runs it` on standard error |
+| With anything else | 1, nothing |
+
 ## foreman inspect
 
 ```text
@@ -1740,12 +1850,13 @@ byte and read back by the CLI side over the transport.
 | Worker | `src/host/install-lock.ts` | `flockExclusive`: the install lock over `flock(2)`, through libc. |
 | Worker | `src/host/credentials.ts` | `workerCredentials`: the `credentials` install step ([credential delivery](credential-delivery.md)). |
 | Worker | `src/host/collector-step.ts` | `workerCollectorStep`: the `collector` install step ([§The collector step](#the-collector-step)), given the execution backend's private files by `host apply`. |
-| Domain | `src/domain/foreman-installation.ts` | The foreman's service text, its deadlines and the configuration from the projection (`foremanConfigurationOf`). Pure. |
+| Domain | `src/domain/foreman-installation.ts` | The foreman's service text, its tick's service and timer text from the interval (`foremanTickUnitsOf`), its deadlines and the configuration from the projection (`foremanConfigurationOf`). Pure. |
+| Domain | `src/domain/foreman-tick.ts` | The last tick's record: its path (`LAST_TICK`), `lastTickJson` and `parseLastTick`. Pure. |
 | Worker | `src/host/foreman-step.ts` | `workerForemanStep`: the `foreman` install step ([§The foreman step](#the-foreman-step)), and the health check's `curl` command (`foremanHealthCommand`). |
 | Worker | `src/host/unit-step.ts` | What the `collector` and `foreman` steps share: `systemctl` within the step's budget, and root's files written, removed and looked at. |
 | Worker | `src/host/verify.ts` | `workerVerifier`: the verifiers and enrollment checks. |
 | Worker | `src/host/dispatch.ts` | Dispatch adoption, installation, reconciliation and checked observation through the dispatch trigger, with privilege drop, and registering the placed checkouts through the execution backend after the schedule. |
-| Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host dispatch run`, the dispatcher, `host dispatch prepare`, its preparation of one checkout on request (`prepareCheckout`, which the foreman's tick asks a target for), and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
+| Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host dispatch run`, the dispatcher, `host foreman tick`, the same tick recorded (`runForemanTick`), `host dispatch prepare`, its preparation of one checkout on request (`prepareCheckout`, which the foreman's tick asks a target for), and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
 | Worker | `src/host/dispatch-trigger.ts`, `src/host/paseo-trigger.ts` | `DispatchTrigger` and its one selection point; `paseoTrigger`, the Paseo adapter running the schedule reconciler as `factory` ([dispatch trigger](dispatch-trigger.md)). |
 | Worker | `src/host/work.ts` | `workerWork`: the work inspection, over the worker's working trees under the repository root and the execution backend's workspace roots, as `factory`, read-only, and the archive's backlog, from the collector's checkpoint and its discovery (`discoverSources` in `src/host/collect.ts`), as root. |
 | Worker | `src/host/control-plane.ts` | `workerControlPlane`: the control-plane activity, install, reload and restart, and `host agents`: privilege, the projection and the password read by reference, the rest asked of the execution backend. |
@@ -1756,7 +1867,7 @@ byte and read back by the CLI side over the transport.
 | Worker | `src/host/foreman-server.ts` | `workerForeman`: `host foreman serve`, the foreman's MCP server ([foreman §The MCP surface](foreman.md#the-mcp-surface)). |
 | Worker | `src/host/endpoint.ts` | `workerEndpoint`: all worker endpoints together. |
 | Worker | `assets/steps/` | The wrapped install steps, the pins and the plugin manifest. |
-| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch run, dispatch prepare, work, agents, collect and foreman serve operations. |
+| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch run, dispatch prepare, work, agents, collect, foreman serve, foreman tick and foreman inspect operations. |
 
 Tests: `tests/host/protocol-contract.test.ts` is the contract: four worker
 filesystems (`tests/host/worker-scenarios.ts`: installed with enrollment
@@ -1790,9 +1901,11 @@ argument echoed; with `--hold`, the document then a hold of
 invocation, and, in its own process with real signal handling,
 `support/prepare-hold-main.ts`, holding after its document until `SIGTERM` or
 `SIGHUP`, then exiting 143 or 129 at once), and `host collect`'s
-lines, exit statuses and refusals (root, no `--once`), and `host foreman
+lines, exit statuses and refusals (root, no `--once`), `host foreman
 serve`'s (its line, serving until its server closes, a failure's one line, root
-refused); `tests/host/collection.test.ts`
+refused), and `host foreman tick`'s (a dispatched tick's summary, a skipped
+one's line on standard output, a failed one's on standard error, an unrecorded
+one's line after its outcome, root and arguments refused); `tests/host/collection.test.ts`
 runs `host collect --once` itself against a loopback instance metadata service
 and stub STS and S3 ([collector §Credentials and publishing](collector.md#credentials-and-publishing)).
 `tests/host/dispatcher.test.ts` runs `host dispatch prepare` itself over the

@@ -325,7 +325,16 @@ dispatch target ([#210](https://github.com/yaunder/fffactory/issues/210)). It
 runs on the foreman's host, the only host whose dispatch projection is active
 ([foreman §Placement](foreman.md#placement)), and launches on any target, its
 own host among them. Its pure rules are `src/domain/dispatch-policy.ts`, its
-reads and launches `src/host/dispatcher.ts`. In order, it:
+reads and launches `src/host/dispatcher.ts`. Two entry points run the one
+tick: `host dispatch run`
+([host protocol §dispatch run](host-protocol.md#dispatch-run)), which the
+dispatch skill runs from the Paseo schedule, and `host foreman tick`
+([host protocol §foreman tick](host-protocol.md#foreman-tick)), which the
+foreman's tick timer runs once the cutover enables it, installed dormant until
+then ([foreman §The tick](foreman.md#the-tick): no working directory check,
+launch settings from the foreman's configuration, its gates and a held lock
+skipping it, each tick recorded). Below is `host dispatch run`'s. In order,
+it:
 
 1. Refuses root. Reads the foreman's configuration,
    `/etc/fffactory/foreman.json`

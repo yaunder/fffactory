@@ -31,11 +31,13 @@ const USAGE = [
   "       fffactory host agents --json",
   "       fffactory host collect --once",
   "       fffactory host foreman serve",
+  "       fffactory host foreman tick",
   "       fffactory host foreman inspect --json",
   "",
   "The worker side of the host protocol. The operator's fffactory runs these on a",
-  "worker over SSH as fffactory-admin, and the dispatch skill runs dispatch run as",
-  "factory; there is no need to run them yourself.",
+  "worker over SSH as fffactory-admin, the dispatch skill runs dispatch run as",
+  "factory, and the foreman's timer runs foreman tick as factory; there is no need",
+  "to run them yourself.",
   "",
   "  inspect --json  Print the worker's active release, configuration digest, last",
   "                  install, service states and readiness evidence as one",
@@ -73,6 +75,11 @@ const USAGE = [
   "                  serve the foreman's read-only MCP tools on the host's tailnet",
   "                  address, port 6768, to a user's device on the tailnet. Reads",
   "                  /etc/fffactory/foreman.json; runs until it is stopped.",
+  "  foreman tick    As factory, run by the foreman's tick timer on the foreman's",
+  "                  host: run one dispatch tick, as dispatch run does, from any",
+  "                  directory with foreman.json's launch settings, and record it in",
+  "                  /var/lib/fffactory-foreman-tick/last-tick.json. Prints the",
+  "                  summary, or why it was skipped (exit 0) or failed (exit 1).",
   "  foreman inspect --json",
   "                  Unprivileged, run by fffactory apply over SSH on the foreman's",
   "                  host: print the foreman's service state and whether it reads",
@@ -359,7 +366,8 @@ async function foreman(args: readonly string[], context: CliContext): Promise<nu
   const [action, ...rest] = args;
   if (action === "inspect") return foremanInspect(rest, context);
   parseArgs({ args: rest, options: {}, strict: true, allowPositionals: false });
-  if (action !== "serve") throw new Error("name a foreman action: serve or inspect");
+  if (action === "tick") return foremanTick(context);
+  if (action !== "serve") throw new Error("name a foreman action: serve, tick or inspect");
   if (context.worker.isRoot()) {
     context.err("fffactory host foreman serve: run it as factory, never root; its service runs it");
     return 1;
@@ -372,6 +380,27 @@ async function foreman(args: readonly string[], context: CliContext): Promise<nu
   context.out(`fffactory host foreman serve: serving the foreman's MCP at ${serving.url}`);
   await serving.closed;
   return 0;
+}
+
+/**
+ * One foreman tick as `factory`, run by its timer, never through the activator: a dispatched tick's
+ * summary on standard output, exit 0; a skipped one's reason on one line on standard output, exit
+ * 0; a failed one's on standard error, nothing on standard output, exit 1. A tick it could not
+ * record says so on standard error after its outcome, exit 1.
+ */
+async function foremanTick(context: CliContext): Promise<number> {
+  if (context.worker.isRoot()) {
+    context.err("fffactory host foreman tick: run it as factory, never root; its timer runs it");
+    return 1;
+  }
+  const { tick, unrecorded } = await context.worker.runForemanTick();
+  if (tick.outcome === "dispatched") context.out(dispatchSummaryJson(tick.summary));
+  else if (tick.outcome === "skipped")
+    context.out(`fffactory host foreman tick: skipped: ${tick.reason}`);
+  else context.err(`fffactory host foreman tick: ${tick.reason}`);
+  if (unrecorded !== undefined)
+    context.err(`fffactory host foreman tick: the tick was not recorded: ${unrecorded}`);
+  return tick.outcome === "failed" || unrecorded !== undefined ? 1 : 0;
 }
 
 /**

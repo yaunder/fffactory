@@ -53,10 +53,11 @@ describe("the composed worker endpoint", () => {
       endpoint.runDispatch(false),
       endpoint.serveForeman(),
       endpoint.inspectForeman(),
+      endpoint.runForemanTick(),
     ]);
 
     expect(endpoint.isRoot()).toBe(false);
-    expect(results).toHaveLength(18);
+    expect(results).toHaveLength(19);
     expect(results.slice(0, 4).every(({ status }) => status === "fulfilled")).toBe(true);
     expect(results[4]?.status).toBe("rejected");
     expect(results.slice(5, 9).every(({ status }) => status === "fulfilled")).toBe(true);
@@ -83,5 +84,13 @@ describe("the composed worker endpoint", () => {
         targets: null,
       },
     });
+    // Nor does the foreman's tick run, skipped with why and recorded under this root.
+    expect(results[18]).toMatchObject({
+      status: "fulfilled",
+      value: { tick: { outcome: "skipped", reason: "/etc/fffactory/foreman.json is missing" } },
+    });
+    expect(results[18]?.status === "fulfilled" && results[18].value).not.toHaveProperty(
+      "unrecorded",
+    );
   });
 });

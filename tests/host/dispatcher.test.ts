@@ -9,7 +9,7 @@
  * one the targets add. The remote adapter's Paseo requests are `paseo-remote.test.ts`'s.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type AgentState, parseActivityDocument } from "../../src/domain/control-plane";
@@ -25,6 +25,7 @@ import {
   type ForemanConfiguration,
   foremanConfigurationText,
 } from "../../src/domain/foreman";
+import { LAST_TICK, type LastTick, parseLastTick } from "../../src/domain/foreman-tick";
 import { WORKER_PATHS } from "../../src/domain/host-protocol";
 import type { FactoryId, HostKey, Lanes, Release, Repository } from "../../src/domain/instance";
 import { HOST_PROTOCOL_VERSION } from "../../src/domain/protocol-fields";
@@ -48,6 +49,7 @@ import {
   DISPATCH_LOCK,
   type DispatchCaller,
   type DispatchTick,
+  type ForemanTickRun,
   workerDispatcher,
 } from "../../src/host/dispatcher";
 import { flockExclusive } from "../../src/host/install-lock";
@@ -251,6 +253,8 @@ async function writeForeman(
     readonly hostKey?: string;
     readonly repositories?: readonly Repository[];
     readonly targets?: readonly TargetOptions[];
+    /** The dispatch settings in place of the schedule's. */
+    readonly dispatch?: ForemanConfiguration["dispatch"];
   } = {},
 ) {
   const targets = (options.targets ?? [{ key: OWN, repositories: ["product"] }]).map(
@@ -265,7 +269,7 @@ async function writeForeman(
     protocol_version: HOST_PROTOCOL_VERSION,
     factory_id: FACTORY as FactoryId,
     host_key: (options.hostKey ?? OWN) as HostKey,
-    dispatch: { enabled: true, ...schedule },
+    dispatch: options.dispatch ?? { enabled: true, ...schedule },
     repositories: options.repositories ?? [PRODUCT],
     targets,
   };
@@ -2330,4 +2334,288 @@ describe("what fails the tick (exit 1, nothing on standard output)", () => {
     });
     await nothingRan();
   });
+});
+
+describe("the foreman's tick (foreman §The tick, host protocol §foreman tick)", () => {
+  /** The time the worker's clock gives, as the record writes it. */
+  const NOW = "2026-11-09T07:05:03.000Z";
+
+  /** One `host foreman tick`, as its service runs it: from factory's home, or as given. */
+  async function foremanTick(options: Options = {}): Promise<ForemanTickRun> {
+    const caller: DispatchCaller = {
+      environment: { ...environment, MOCK_READINESS: options.mode ?? "ready" },
+      cwd: () => options.cwd ?? files.cwd,
+    };
+    world = options.targets ?? targets();
+    return workerDispatcher(worker(), caller, world.seams).runForemanTick();
+  }
+
+  /** `last-tick.json` as the tick left it, read by its own reader. */
+  async function recorded(): Promise<LastTick> {
+    const read = parseLastTick(await readFile(join(root, LAST_TICK), "utf8"));
+    if (!read.ok) throw new Error(`the last tick could not be read: ${JSON.stringify(read)}`);
+    return read.document;
+  }
+
+  const skipped = (reason: string): LastTick => ({
+    started: NOW,
+    finished: NOW,
+    outcome: "skipped",
+    reason,
+  });
+
+  test(
+    "runs the tick across targets from any directory, launching with foreman.json's settings, and records it",
+    async () => {
+      // The projection's schedule says otherwise: the tick reads the foreman's configuration.
+      await writeForeman({
+        dispatch: {
+          enabled: true,
+          interval: "15min",
+          provider: "claude",
+          model: "foreman-model",
+          mode: "bypassPermissions",
+        },
+      });
+      for (const cwd of [root, join(root, "gone")]) {
+        await rm(files.run, { force: true });
+        await rm(files.comments, { force: true });
+        await agents();
+        const run = await foremanTick({ cwd });
+        expect(run.unrecorded).toBeUndefined();
+        expect(run.tick.outcome).toBe("dispatched");
+        if (run.tick.outcome !== "dispatched") throw new Error("expected a dispatched tick");
+        expect(run.tick.summary.started).toEqual([startedEpic()]);
+        expect((await launchRequest()).agent).toEqual({
+          provider: "claude",
+          model: "foreman-model",
+          mode: "bypassPermissions",
+        });
+        expect(await recorded()).toEqual({
+          started: NOW,
+          finished: NOW,
+          outcome: "dispatched",
+          summary: run.tick.summary,
+        });
+      }
+    },
+    SLOW,
+  );
+
+  test(
+    "writes its record whole, readable by all, replacing the last one, nothing else left beside it",
+    async () => {
+      await writeProjection(false);
+      await foremanTick();
+      expect((await recorded()).outcome).toBe("skipped");
+      await writeProjection();
+      await foremanTick();
+      expect((await recorded()).outcome).toBe("dispatched");
+      const directory = join(root, dirname(LAST_TICK));
+      expect(await readdir(directory)).toEqual(["last-tick.json"]);
+      expect((await stat(join(root, LAST_TICK))).mode & 0o777).toBe(0o644);
+    },
+    SLOW,
+  );
+
+  test(
+    "with the dispatch lock held, skips the tick with its reason before anything runs",
+    async () => {
+      const path = join(root, DISPATCH_LOCK);
+      await mkdir(dirname(path), { recursive: true });
+      const held = await flockExclusive(path);
+      if (held === undefined) throw new Error("the lock was not taken");
+      try {
+        const run = await foremanTick();
+        expect(run).toEqual({ tick: skipped("another dispatch tick holds its lock") });
+      } finally {
+        held.release();
+      }
+      await nothingRan();
+      expect(await recorded()).toEqual(skipped("another dispatch tick holds its lock"));
+      expect((await foremanTick()).tick.outcome).toBe("dispatched");
+    },
+    SLOW,
+  );
+
+  test(
+    "with the Python dispatcher's lock held, skips the tick, holding neither",
+    async () => {
+      const path = join(root, RETIRED_DISPATCH_LOCK);
+      await mkdir(dirname(path), { recursive: true });
+      const held = await flockExclusive(path);
+      if (held === undefined) throw new Error("the lock was not taken");
+      try {
+        expect((await foremanTick()).tick).toEqual(skipped("another dispatch tick holds its lock"));
+      } finally {
+        held.release();
+      }
+      await nothingRan();
+      const free = await flockExclusive(join(root, DISPATCH_LOCK));
+      expect(free).toBeDefined();
+      free?.release();
+    },
+    SLOW,
+  );
+
+  test.each([
+    ["a pending projection", () => writeProjection(false), "dispatch is not active for this host"],
+    [
+      "no projection",
+      () => rm(join(root, DISPATCH_PROJECTION_PATH)),
+      "dispatch is not active for this host",
+    ],
+    [
+      "a projection for another worker",
+      async () => {
+        const other = dispatchProjection(
+          "other-host",
+          { enabled: true, ...schedule },
+          { epic: 1, issue: 1 },
+          true,
+          [],
+        );
+        await writeFile(join(root, DISPATCH_PROJECTION_PATH), dispatchProjectionJson(other));
+      },
+      "dispatch is not active for this host",
+    ],
+    [
+      "no foreman configuration",
+      () => rm(join(root, FOREMAN_CONFIGURATION)),
+      "/etc/fffactory/foreman.json is missing",
+    ],
+    [
+      "a foreman configuration placed on another host",
+      () =>
+        writeForeman({
+          hostKey: OTHER,
+          targets: [{ key: OWN, repositories: ["product"] }, { key: OTHER }],
+        }),
+      "the foreman's configuration is for another host",
+    ],
+  ])(
+    "without the active projection on the foreman's host, launches nothing and records why: %s",
+    async (_name, arrange, reason) => {
+      await arrange();
+      expect(await foremanTick()).toEqual({ tick: skipped(reason) });
+      await nothingRan();
+      expect(await recorded()).toEqual(skipped(reason));
+    },
+    SLOW,
+  );
+
+  test.each([
+    [
+      "an invalid projection",
+      () => writeFile(join(root, DISPATCH_PROJECTION_PATH), "{"),
+      "invalid dispatch projection",
+    ],
+    [
+      "a projection that cannot be read",
+      async () => {
+        await rm(join(root, DISPATCH_PROJECTION_PATH));
+        await mkdir(join(root, DISPATCH_PROJECTION_PATH));
+      },
+      "/var/lib/fffactory/dispatch.json could not be read (EISDIR)",
+    ],
+    [
+      "an invalid foreman configuration",
+      () => writeFile(join(root, FOREMAN_CONFIGURATION), "{"),
+      "/etc/fffactory/foreman.json is invalid: ",
+    ],
+    [
+      "a foreman configuration that cannot be read",
+      async () => {
+        await rm(join(root, FOREMAN_CONFIGURATION));
+        await mkdir(join(root, FOREMAN_CONFIGURATION));
+      },
+      "/etc/fffactory/foreman.json could not be read (EISDIR)",
+    ],
+  ])(
+    "a gate's document there but unreadable or invalid fails the tick, launching nothing, recorded: %s",
+    async (_name, arrange, reason) => {
+      await arrange();
+      const run = await foremanTick();
+      expect(run.unrecorded).toBeUndefined();
+      expect(run.tick.outcome).toBe("failed");
+      expect(run.tick.outcome === "failed" && run.tick.reason).toStartWith(reason);
+      await nothingRan();
+      expect(await recorded()).toEqual(run.tick);
+    },
+    SLOW,
+  );
+
+  test(
+    "launch settings missing from foreman.json fail the tick before anything runs, recorded",
+    async () => {
+      await writeForeman({ dispatch: { enabled: true, interval: "15min", provider: "claude" } });
+      const failed: LastTick = {
+        started: NOW,
+        finished: NOW,
+        outcome: "failed",
+        reason: "the foreman's dispatch settings lack model and mode",
+      };
+      expect(await foremanTick()).toEqual({ tick: failed });
+      await nothingRan();
+      expect(await recorded()).toEqual(failed);
+    },
+    SLOW,
+  );
+
+  test(
+    "a tick that fails is recorded with its reason",
+    async () => {
+      const run = await foremanTick({ mode: "invalid" });
+      expect(run.tick.outcome).toBe("failed");
+      expect(run.tick.outcome === "failed" && run.tick.reason).toStartWith(
+        "invalid JSON from gh: ",
+      );
+      expect(await recorded()).toEqual(run.tick);
+      expect(await launched()).toBe(false);
+    },
+    SLOW,
+  );
+
+  test(
+    "a record it cannot write is said apart from the tick, which still ran",
+    async () => {
+      await mkdir(join(root, dirname(dirname(LAST_TICK))), { recursive: true });
+      await writeFile(join(root, dirname(LAST_TICK)), "not a directory");
+      const run = await foremanTick();
+      expect(run.tick.outcome).toBe("dispatched");
+      expect(run.unrecorded).toBe("last-tick.json could not be written (EEXIST)");
+    },
+    SLOW,
+  );
+
+  test("as root, fails before anything is read, recording nothing", async () => {
+    const caller = { environment, cwd: () => files.cwd };
+    world = targets();
+    const run = await workerDispatcher(worker(true), caller, world.seams).runForemanTick();
+    expect(run).toEqual({
+      tick: { started: NOW, finished: NOW, outcome: "failed", reason: "run as root" },
+      unrecorded: "a tick run as root is not recorded",
+    });
+    await nothingRan();
+    expect(await readFile(join(root, LAST_TICK)).catch(() => undefined)).toBeUndefined();
+  });
+
+  test(
+    "leaves `host dispatch run` as it was: the declared directory, the projection's settings",
+    async () => {
+      expect(await dispatcher({ cwd: root })).toEqual({
+        kind: "failed",
+        reason: "run from the declared dispatch directory: /home/factory",
+      });
+      expect((await invoke()).started).toEqual([startedEpic()]);
+      expect((await launchRequest()).agent).toEqual({
+        provider: "codex",
+        model: "configured-model",
+        mode: "default",
+      });
+      // `host dispatch run` records no last tick.
+      expect(await readFile(join(root, LAST_TICK)).catch(() => undefined)).toBeUndefined();
+    },
+    SLOW,
+  );
 });

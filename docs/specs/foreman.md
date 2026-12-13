@@ -330,9 +330,10 @@ the tailnet grant
 ## Dispatching across targets
 
 The dispatcher's tick, `host dispatch run`, still runs on the foreman's host on
-its dispatch schedule (moving it into the foreman's service is phase 6's), and
-dispatches across every target
-([dispatch §The dispatcher](dispatch.md#the-dispatcher)):
+its dispatch schedule, and dispatches across every target
+([dispatch §The dispatcher](dispatch.md#the-dispatcher)). The foreman's own
+entry point to the same tick, `host foreman tick`, is installed beside it,
+dormant ([§The tick](#the-tick)). Either way, the tick:
 
 - it reads its repositories, its targets and every target's lanes from the
   foreman's configuration ([§Its configuration](#its-configuration)), never
@@ -370,6 +371,103 @@ unreadable target skipping its repositories' work while other work proceeds;
 a refused or unknown preparation trying the next candidate; no other target
 after a failed launch, which still takes its slot; and the marker naming the
 target.
+
+## The tick
+
+`fffactory host foreman tick`
+([host protocol §foreman tick](host-protocol.md#foreman-tick)) runs one
+dispatch tick on the foreman's host as `factory`: the same tick across targets
+as `host dispatch run` ([§Dispatching across targets](#dispatching-across-targets),
+one shared code path in `src/host/dispatcher.ts`), with these differences:
+
+- **No working directory check.** It runs from any directory; its service
+  starts it in `factory`'s home. `foreman.dispatch.cwd` is not read.
+- **Launch settings from the configuration.** Each run is launched with
+  `provider`, `model` and `mode` from `/etc/fffactory/foreman.json`'s
+  `dispatch` ([§Its configuration](#its-configuration)), never the dispatch
+  projection's schedule. One lacking any of them fails the tick (`the foreman's
+  dispatch settings lack model and mode`), never a default.
+- **Gates that skip.** It still requires the foreman's configuration naming
+  its host and the active persisted dispatch projection
+  ([dispatch §The dispatcher](dispatch.md#the-dispatcher), steps 1 and 2).
+  One rule says which unmet gate skips and which fails: `skipped` (exit 0) is
+  only a gate legitimately unmet, `failed` (exit 1, the tick's service failed)
+  a defect on the foreman's host. Either way it launches nothing and reads no
+  target or issue.
+  - Skipped, with the reason: no configuration (`/etc/fffactory/foreman.json
+    is missing`), one naming another host (`the foreman's configuration is for
+    another host`), or `dispatch is not active for this host` (no projection,
+    or one not this host's, not requested or not active).
+  - Failed, with the reason: either document there but unreadable or invalid,
+    an error and never a default (`/etc/fffactory/foreman.json could not be
+    read (CODE)`, `… is invalid: PROBLEM`, `/var/lib/fffactory/dispatch.json
+    could not be read (CODE)`, `invalid dispatch projection`).
+- **The lock, without waiting.** It takes `dispatch.lock`, and the Python
+  dispatcher's lock while `/home/factory/.paseo` is there (TODO #142), as
+  `host dispatch run` does; either held, it is `skipped` with `another dispatch
+  tick holds its lock`, holding neither, so a tick still running at a cutover
+  never overlaps it.
+- **Its record.** Every tick, dispatched, skipped or failed, writes
+  `last-tick.json` (below); run as root it records nothing.
+
+Anything that fails the tick after its gates, as it fails `host dispatch run`'s
+(a `gh` answer that is not JSON, a login or comments it cannot read), is
+`failed` with its reason.
+
+### The last tick
+
+`/var/lib/fffactory-foreman-tick/last-tick.json` (`LAST_TICK`), in the tick
+service's `StateDirectory` (`FOREMAN_TICK_STATE`), written whole or not at
+all (a flushed private copy renamed over it), 0644 in a 0755 directory, so an
+unprivileged inspection can read it. Each tick replaces it.
+
+```json
+{
+  "protocol_version": 1,
+  "started": "2026-12-13T10:00:00.000Z",
+  "finished": "2026-12-13T10:00:42.000Z",
+  "outcome": "dispatched",
+  "summary": { "host": "fff-aaaa1111-builder-1", "cap": {}, "running": {}, "unknown": [], "considered": [], "skipped": [], "started": [], "running_after": {} }
+}
+```
+
+- `started` and `finished` are the tick's start and end, as
+  `Date.toISOString` writes them.
+- `outcome` is `dispatched`, `skipped` or `failed`. A dispatched tick carries
+  `summary`, the tick's JSON summary as printed
+  ([dispatch §The dispatcher](dispatch.md#the-dispatcher)); a skipped or
+  failed one carries `reason` in its place.
+- `lastTickJson` writes it, one final newline; `parseLastTick` reads it back
+  exactly, refusing another protocol version and naming a malformed field
+  without quoting a value. It reads the summary's shape (its host, per-target
+  counts and lists), not each entry.
+
+A record it cannot write (`last-tick.json could not be written (CODE)`) never
+undoes the tick: the tick's outcome is still printed, then the reason.
+Nothing reads the record yet (`TODO(re-evaluate when #218 ships):
+dispatch_status, host foreman inspect and status report it`).
+
+### Dormant
+
+The `foreman` install step writes the tick's service and timer on the
+foreman's host ([host protocol §The foreman step](host-protocol.md#the-foreman-step)),
+and never enables or starts the timer: until the cutover enables it
+(`TODO(re-evaluate when #219 ships): dispatch reconcile enables
+and disables the timer`), nothing runs `host foreman tick`, and dispatch keeps
+running from the Paseo schedule's `host dispatch run`, a one-worker factory's
+too.
+
+Tested in `tests/host/dispatcher.test.ts` (the foreman's tick: dispatching from
+any directory with foreman.json's launch settings and recording it; the record
+whole, 0644 and replaced; each lock held skipping it before anything runs,
+recorded; each gate skipping it, launching nothing, recorded; each gate's
+document unreadable or invalid failing it, launching nothing, recorded; launch
+settings lacking failing it; a failed tick recorded; a record it cannot write
+said apart; root recording nothing; `host dispatch run` unchanged),
+`tests/host/foreman-read.test.ts` (a missing configuration said apart from one
+unreadable or invalid), `tests/domain/foreman-tick.test.ts` (the record's path, text, field order and
+reader), `tests/host/endpoint.test.ts` (the tick wired, skipped without a
+configuration) and `tests/cli/host.test.ts` (its output and exit codes).
 
 ## The MCP surface
 
@@ -490,7 +588,9 @@ the first to exercise whois as `factory`
 | The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host | domain (pure) | `src/domain/host-projection.ts` |
 | The foreman's configuration and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
 | Reading the configuration and every target within its budget (`readForemanConfiguration`, `readTargets`, `foremanReads`) | host | `src/host/foreman-read.ts` |
-| The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher)) |
+| The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`), shared by `host dispatch run` and `host foreman tick` (`runForemanTick`: its gates skipping, the lock without waiting, its record) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher), [§The tick](#the-tick)) |
+| The last tick's record, its path, text and reader (`LAST_TICK`, `lastTickJson`, `parseLastTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
+| `host foreman tick` | cli | `src/cli/commands/host.ts` |
 | Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
 | The MCP server, its tools, health and refusals (`startForemanServer`), and `host foreman serve`'s composition (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
 | The authorization seam (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts` |
@@ -502,8 +602,8 @@ the first to exercise whois as `factory`
 | The inspection's document and apply's rule over it (`foremanInspectionJson`, `parseForemanInspection`, `targetReach`, `foremanVerdict`) | domain (pure) | `src/domain/foreman.ts` |
 | Running it and judging it in apply's verification (`inspectForeman`, `verifyForeman`) | application | `src/application/inspect-foreman.ts`, `src/application/verify-factory.ts` |
 | `status` showing it, reported and never judged (`ForemanStatus`, `foremanStatus`, `foremanUnread`; `factoryStatus` running the same inspection) | domain + application | `src/domain/status.ts`, `src/application/status.ts` ([status §Foreman](status.md#foreman)) |
-| The foreman's service and its configuration from the projection (`FOREMAN_SERVICE_UNIT`, `foremanConfigurationOf`) | domain (pure) | `src/domain/foreman-installation.ts` |
-| The `foreman` install step: configuration, unit, restart and health, or removal (`workerForemanStep`) | host | `src/host/foreman-step.ts` |
+| The foreman's service, its tick's service and timer from the interval, and its configuration from the projection (`FOREMAN_SERVICE_UNIT`, `FOREMAN_TICK_SERVICE_UNIT`, `foremanTickTimerUnit`, `foremanTickUnitsOf`, `foremanConfigurationOf`) | domain (pure) | `src/domain/foreman-installation.ts` |
+| The `foreman` install step: configuration, units, restart and health, the tick's timer never enabled, or removal (`workerForemanStep`) | host | `src/host/foreman-step.ts` |
 
 Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
 `hosts[].dispatch` unknown, `foreman.dispatch.interval`'s grammar and bounds,

@@ -626,6 +626,9 @@ export function fakeWorker(
     runDispatch: async () => {
       throw new Error("host dispatch run was not expected");
     },
+    runForemanTick: async () => {
+      throw new Error("host foreman tick was not expected");
+    },
     prepareDispatch: async () => {
       throw new Error("host dispatch prepare was not expected");
     },

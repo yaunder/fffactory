@@ -2,7 +2,8 @@
 
 What `fffactory host <subcommand>` does on a worker, where the operator's fffactory runs it
 over SSH as `fffactory-admin`, all but those run as `factory`: `host dispatch run`, which the
-dispatch skill runs on the foreman's host, `host dispatch prepare`, which the foreman runs, `host agents`, which a release's Python dispatcher before #142 runs, and
+dispatch skill runs on the foreman's host, `host foreman tick`, which the foreman's tick timer
+runs there, `host dispatch prepare`, which the foreman runs, `host agents`, which a release's Python dispatcher before #142 runs, and
 `host collect --once`, which the log archive's timer runs (`docs/specs/host-protocol.md`).
 Rules:
 
@@ -20,6 +21,12 @@ Rules:
   (`dispatcher.ts`), which runs `gh`, `git` and the release's repository programs in the
   environment and directory it was started with (`DispatchCaller`), as the Python dispatcher
   did; its skip reasons carry a command's error, as that one's did.
+- `factory`'s PATH with its own tools first, as Paseo's agents have it, is
+  `domain/readiness.ts`'s `RUNTIME_PATH` wherever a command or unit is given it (`AS_FACTORY`,
+  the dispatcher's, Paseo's adapters', the foreman's tick service), never a copy; the shell
+  assets that cannot import it (`paseo.service`, `harness.sh`, `setup-host.sh`) are held equal to
+  it by `tests/assets/steps/steps.test.ts`;
+  `paseo.service` spells it out, and `tests/assets/steps/steps.test.ts` holds the two equal.
 - `apply`, repository reconciliation, and `verify` run as root. `host apply` runs only
   through the activator, which gives it
   no arguments and the host projection on standard input. It holds the install lock
@@ -93,6 +100,16 @@ Rules:
   repositories, placed on any target (the configuration missing, invalid or another host's
   thrown, never a default), naming each that failed, one whose check could not start or ran out
   of time among them; never the host's manifest.
+- `host foreman tick` (`runForemanTick`, `docs/specs/foreman.md` §The tick) runs the same tick
+  (`tickAcross`, never a copy) as `factory` from the tick's service, never through the activator,
+  refusing root in the command and here, where it records nothing. It differs from `dispatch run`
+  only where the spec says: no working-directory check, the launch settings from the foreman's
+  configuration (none lacking, never defaulted), and its gates legitimately unmet (the
+  configuration missing or another host's; the projection missing or not active for this host)
+  and a held dispatch lock `skipped` (`NotToTick`), never failed; either document there but
+  unreadable or invalid is a defect, `failed`, never skipped. Every tick, dispatched, skipped or
+  failed, writes `domain/foreman-tick.ts`'s record into `LAST_TICK` (`readable-files.ts`),
+  whole or not at all, 0644; a record it cannot write is said apart and never undoes the tick.
 - `host dispatch prepare ALIAS --json` is the dispatcher's preparation of one placed checkout on
   request (`docs/specs/host-protocol.md` §dispatch prepare), run as `factory` by the foreman,
   never through the activator; it refuses root, in the command and here. `prepareCheckout` is the
@@ -333,8 +350,8 @@ Rules:
   reads `log_archive`: with it, `/etc/fffactory/collector.json` and the service and timer
   `domain/collector-installation.ts` defines, the service hiding the backend's private files,
   which `apply.ts` takes from the layout of the backend the one selection point chooses and
-  passes in, written by root (`root-files.ts`, shared with
-  `credentials.ts`), then `/usr/bin/systemctl daemon-reload` and `enable --now` of the timer;
+  passes in, written by root (`readable-files.ts`, shared with `credentials.ts` and the
+  foreman's tick record, which `factory` writes), then `/usr/bin/systemctl daemon-reload` and `enable --now` of the timer;
   without it, the timer disabled and a run stopped (each only while its unit file is there), the
   files removed and systemd reloaded, the state directory kept, and nothing at all where none of
   them is. It never starts, inspects or waits for a collection: the collector's health is never
@@ -348,8 +365,12 @@ Rules:
   `domain/foreman-installation.ts` defines, then `daemon-reload`, `enable` and `restart` on every
   run, so a new release serves; it succeeds only once `curl` (`foremanHealthCommand`, retrying
   within `FOREMAN_HEALTH_DEADLINE_MS` and the step's budget) gets `ok` from `/health` on the
-  tailnet address `tailscaled.ts` reports and the unit is active. Without it, the service
-  disabled and stopped while its unit is there, both files removed, nothing where neither is.
+  tailnet address `tailscaled.ts` reports and the unit is active. With the dispatch interval it
+  also writes the tick's service and timer (`foremanTickUnitsOf`) before the reload, and never
+  enables, starts or names the timer to systemd (`dispatch reconcile` will); without one, those
+  there are removed, the timer disabled first. Without the foreman, the tick's timer then the
+  service disabled and stopped while their units are there, every file removed, nothing where
+  none is.
   The server's health is the install's, unlike the collector's; it is still not `verify.ts`'s or
   `WORKER_SERVICES`'. Its log holds systemctl's output and its own lines, never a configuration
   value or the address. Change the unit's directives and the spec's unit text together.

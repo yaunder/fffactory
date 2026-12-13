@@ -27,10 +27,13 @@ import type { DispatchTarget } from "./dispatch-target";
 import { errorCode } from "./failures";
 import type { WorkerSystem } from "./inspect";
 
-/** The configuration, or why the foreman has none: missing or invalid is an error, never a default. */
+/**
+ * The configuration, or why the foreman has none: missing or invalid is an error, never a default.
+ * `missing` says apart a host without the file from one whose file cannot be read or is invalid.
+ */
 export type ConfigurationRead =
   | { readonly ok: true; readonly configuration: ForemanConfiguration }
-  | { readonly ok: false; readonly reason: string };
+  | { readonly ok: false; readonly missing?: true; readonly reason: string };
 
 /** Reads `/etc/fffactory/foreman.json` under the worker's root. */
 export async function readForemanConfiguration(
@@ -41,7 +44,8 @@ export async function readForemanConfiguration(
     text = await readFile(join(system.root, FOREMAN_CONFIGURATION), "utf8");
   } catch (error) {
     const code = errorCode(error);
-    if (code === "ENOENT") return { ok: false, reason: `${FOREMAN_CONFIGURATION} is missing` };
+    if (code === "ENOENT")
+      return { ok: false, missing: true, reason: `${FOREMAN_CONFIGURATION} is missing` };
     return { ok: false, reason: `${FOREMAN_CONFIGURATION} could not be read (${code})` };
   }
   const parsed = parseForemanConfiguration(text);

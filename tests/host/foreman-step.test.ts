@@ -27,7 +27,9 @@ import {
   FOREMAN_COMMAND_TIMEOUT_MS,
   FOREMAN_HEALTH_DEADLINE_MS,
   FOREMAN_SERVICE_UNIT,
+  FOREMAN_TICK_SERVICE_UNIT,
   foremanConfigurationOf,
+  foremanTickTimerUnit,
 } from "../../src/domain/foreman-installation";
 import { type HostProjection, projectHosts } from "../../src/domain/host-projection";
 import type {
@@ -52,6 +54,10 @@ import { system } from "./worker-scenarios";
 
 const UNIT = "/etc/systemd/system/fffactory-foreman.service";
 const SERVICE = "fffactory-foreman.service";
+const TICK_SERVICE = "fffactory-foreman-tick.service";
+const TICK_TIMER = "fffactory-foreman-tick.timer";
+const TICK_SERVICE_UNIT = `/etc/systemd/system/${TICK_SERVICE}`;
+const TICK_TIMER_UNIT = `/etc/systemd/system/${TICK_TIMER}`;
 const ADDRESS = "100.101.102.103";
 const HEALTH_URL = `http://${ADDRESS}:6768/health`;
 const BUDGET_MS = 3 * 60_000;
@@ -75,9 +81,28 @@ const PLACED: FactoryInstance = {
   ],
   foreman: {
     host: "builder-1" as HostKey,
-    dispatch: { enabled: false, cron: "*/15 * * * *", timezone: "UTC", provider: "claude" },
+    dispatch: {
+      enabled: false,
+      interval: "15min",
+      cron: "*/15 * * * *",
+      timezone: "UTC",
+      provider: "claude",
+    },
   },
 };
+/** The foreman placed on the same host, its dispatch settings declaring no interval. */
+const NO_INTERVAL: ForemanInput = (() => {
+  const foreman = PLACED.foreman;
+  if (foreman === undefined) throw new Error("expected the foreman");
+  const { interval: _, ...dispatch } = foreman.dispatch ?? {};
+  const [projection] = projectHosts(
+    { ...PLACED, foreman: { ...foreman, dispatch } },
+    "fff-aaaa1111" as FactoryId,
+    "0.3.0" as Release,
+  );
+  if (projection === undefined) throw new Error("expected the foreman's host's projection");
+  return projection;
+})();
 const [FOREMAN_HOST, OTHER_HOST] = projectHosts(
   PLACED,
   "fff-aaaa1111" as FactoryId,
@@ -189,6 +214,7 @@ describe("the foreman step on the foreman's host (host protocol §The foreman st
     const read = parseForemanConfiguration(configuration);
     expect(read.ok && read.document.dispatch).toEqual({
       enabled: false,
+      interval: "15min",
       cron: "*/15 * * * *",
       timezone: "UTC",
       provider: "claude",
@@ -221,6 +247,7 @@ describe("the foreman step on the foreman's host (host protocol §The foreman st
       [
         "foreman: foreman.json written",
         `foreman: ${SERVICE} written`,
+        `foreman: ${TICK_SERVICE} and ${TICK_TIMER} written; the timer is not enabled`,
         "systemctl said: daemon-reload",
         `systemctl said: enable ${SERVICE}`,
         `systemctl said: restart ${SERVICE}`,
@@ -232,10 +259,57 @@ describe("the foreman step on the foreman's host (host protocol §The foreman st
     );
   });
 
+  test("writes the tick's units from the interval, and never enables or starts the timer", async () => {
+    const { run, commands } = host();
+    expect(await step(run)).toBeUndefined();
+    expect(await readFile(at(TICK_SERVICE_UNIT), "utf8")).toBe(FOREMAN_TICK_SERVICE_UNIT);
+    expect(await readFile(at(TICK_TIMER_UNIT), "utf8")).toBe(foremanTickTimerUnit("15min"));
+    expect(await mode(TICK_SERVICE_UNIT)).toBe(0o644);
+    expect(await mode(TICK_TIMER_UNIT)).toBe(0o644);
+    // systemd reloads them with the foreman's unit; nothing names the tick's units.
+    expect(commands()).toEqual(INSTALLED);
+    for (const command of commands()) expect(command).not.toContain("fffactory-foreman-tick");
+  });
+
+  test("a changed interval rewrites the timer, still never enabling it", async () => {
+    expect(await step(host().run)).toBeUndefined();
+    const foreman = FOREMAN_HOST.foreman;
+    if (foreman === undefined) throw new Error("expected the foreman");
+    const hourly: ForemanInput = {
+      ...FOREMAN_HOST,
+      foreman: { ...foreman, dispatch: { ...foreman.dispatch, interval: "1h" } },
+    };
+    const { run, commands } = host();
+    expect(await step(run, hourly)).toBeUndefined();
+    expect(await readFile(at(TICK_TIMER_UNIT), "utf8")).toBe(foremanTickTimerUnit("1h"));
+    expect(commands()).toEqual(INSTALLED);
+  });
+
+  test("without an interval, writes no tick units, removing those there, the timer disabled first", async () => {
+    expect(await step(host().run)).toBeUndefined();
+    await log.truncate(0);
+    const { run, commands } = host();
+    expect(await step(run, NO_INTERVAL)).toBeUndefined();
+    expect(await present(TICK_SERVICE_UNIT)).toBe(false);
+    expect(await present(TICK_TIMER_UNIT)).toBe(false);
+    expect(await present(UNIT)).toBe(true);
+    expect(commands()).toEqual([`/usr/bin/systemctl disable --now ${TICK_TIMER}`, ...INSTALLED]);
+    expect(await logged()).toContain("foreman: no dispatch interval; the tick's units removed\n");
+    // A host that never had them writes none and asks systemd nothing more.
+    await rm(root, { recursive: true, force: true });
+    await mkdir(root, { recursive: true });
+    await log.close();
+    log = await open(join(root, "foreman.log"), "w");
+    const fresh = host();
+    expect(await step(fresh.run, NO_INTERVAL)).toBeUndefined();
+    expect(fresh.commands()).toEqual(INSTALLED);
+    expect(await present(TICK_TIMER_UNIT)).toBe(false);
+  });
+
   test("its log holds no configuration value and no address", async () => {
     expect(await step(host().run)).toBeUndefined();
     const text = await logged();
-    for (const value of [password("builder-1"), "fff-aaaa1111", "*/15", ADDRESS])
+    for (const value of [password("builder-1"), "fff-aaaa1111", "*/15", "15min", ADDRESS])
       expect(text).not.toContain(value);
   });
 
@@ -351,17 +425,20 @@ describe("the foreman step failing", () => {
 });
 
 describe("the foreman step on every other host", () => {
-  test("disables and stops the service, then removes the unit and the configuration", async () => {
+  test("disables the tick's timer and the service, then removes every unit and the configuration", async () => {
     expect(await step(host().run)).toBeUndefined();
     await log.truncate(0);
     const { run, commands } = host();
     expect(await step(run, NOT_PLACED)).toBeUndefined();
     expect(commands()).toEqual([
+      `/usr/bin/systemctl disable --now ${TICK_TIMER}`,
       `/usr/bin/systemctl disable --now ${SERVICE}`,
       "/usr/bin/systemctl daemon-reload",
     ]);
     expect(await present(FOREMAN_CONFIGURATION)).toBe(false);
     expect(await present(UNIT)).toBe(false);
+    expect(await present(TICK_SERVICE_UNIT)).toBe(false);
+    expect(await present(TICK_TIMER_UNIT)).toBe(false);
     expect(await logged()).toContain("foreman: not placed on this host; its service removed\n");
   });
 
@@ -370,6 +447,21 @@ describe("the foreman step on every other host", () => {
     expect(await step(run, NOT_PLACED)).toBeUndefined();
     expect(commands()).toEqual([]);
     expect(await logged()).toBe("foreman: not placed on this host; no service to remove\n");
+  });
+
+  test("tick units left without the foreman's are removed, the timer disabled first", async () => {
+    for (const path of [TICK_SERVICE_UNIT, TICK_TIMER_UNIT]) {
+      await mkdir(at("/etc/systemd/system"), { recursive: true });
+      await writeFile(at(path), "[Unit]\n");
+    }
+    const { run, commands } = host();
+    expect(await step(run, NOT_PLACED)).toBeUndefined();
+    expect(commands()).toEqual([
+      `/usr/bin/systemctl disable --now ${TICK_TIMER}`,
+      "/usr/bin/systemctl daemon-reload",
+    ]);
+    expect(await present(TICK_SERVICE_UNIT)).toBe(false);
+    expect(await present(TICK_TIMER_UNIT)).toBe(false);
   });
 
   test("a configuration left without its unit is removed without asking systemd", async () => {
@@ -389,6 +481,17 @@ describe("the foreman step on every other host", () => {
     );
     expect(await present(FOREMAN_CONFIGURATION)).toBe(true);
     expect(await present(UNIT)).toBe(true);
+  });
+
+  test("a tick timer systemd cannot disable fails the step and removes nothing", async () => {
+    expect(await step(host().run)).toBeUndefined();
+    const { run, commands } = host({ [`systemctl disable --now ${TICK_TIMER}`]: exited(1) });
+    expect(await step(run, NOT_PLACED)).toBe(
+      `systemctl disable --now ${TICK_TIMER} exited with status 1`,
+    );
+    expect(commands()).toEqual([`/usr/bin/systemctl disable --now ${TICK_TIMER}`]);
+    for (const path of [FOREMAN_CONFIGURATION, UNIT, TICK_SERVICE_UNIT, TICK_TIMER_UNIT])
+      expect(await present(path)).toBe(true);
   });
 });
 

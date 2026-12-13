@@ -28,6 +28,7 @@ import {
   type WorkerRuns,
   type WorkKind,
 } from "../domain/run";
+import { RUNTIME_PATH } from "../domain/readiness";
 import type { SecretMaterial } from "../domain/secrets";
 import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
 import type { ApplySystem } from "./apply";
@@ -45,7 +46,7 @@ const ENV = {
 /** The Paseo CLI's entire environment as `factory`. */
 const FACTORY_ENV = {
   HOME: "/home/factory",
-  PATH: "/home/factory/.local/bin:/usr/local/bin:/usr/bin:/bin",
+  PATH: RUNTIME_PATH,
 };
 
 type Environment = Readonly<Record<string, string>>;

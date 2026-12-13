@@ -9,6 +9,7 @@
 import { join } from "node:path";
 import { DISPATCH_PROJECTION_PATH, type DispatchProjection } from "../domain/dispatch-projection";
 import { WORKER_PATHS } from "../domain/host-protocol";
+import { RUNTIME_PATH } from "../domain/readiness";
 import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
 import type { ApplySystem } from "./apply";
 import type { DispatchTrigger, TriggerInspection } from "./dispatch-trigger";
@@ -19,7 +20,7 @@ import { FACTORY_HOME } from "./runtime-account";
 const FACTORY_ENV = [
   `HOME=${FACTORY_HOME}`,
   `PASEO_HOME=${FACTORY_HOME}/.paseo`,
-  `PATH=${FACTORY_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
+  `PATH=${RUNTIME_PATH}`,
   "LANG=C.UTF-8",
 ] as const;
 /** Root's environment for `runuser`. */

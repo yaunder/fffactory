@@ -278,6 +278,7 @@ describe("the foreman's configuration (foreman §Reading the factory)", () => {
   test("missing, it is an error, never a default", async () => {
     expect(await readForemanConfiguration(await worker())).toEqual({
       ok: false,
+      missing: true,
       reason: "/etc/fffactory/foreman.json is missing",
     });
   });

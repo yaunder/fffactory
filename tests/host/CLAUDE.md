@@ -134,7 +134,9 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   over the same worker, from the temporary root rather than the dispatch directory: each refusal
   from a checkout arranged for it (one case's repository program wrapped to push to the remote
   after `--apply`), and the same refusal as the tick's target answers for the same checkout.
-  `dispatch.test.ts` covers the activator's adoption over a scripted runner.
+  `dispatch.test.ts` covers the activator's adoption over a scripted runner. The foreman's
+  tick (`runForemanTick`) runs over the same world, from any directory, its record read back
+  from the temporary root's `LAST_TICK` by its own reader.
 - `paseo-trigger.test.ts` runs the Paseo trigger over a scripted runner: the reconciler's exact
   command, timeout and environment (`PASEO_HOME` and `FACTORY_PASEO_BIN` set there, and nowhere
   else: the adoption probe's command in `dispatch.test.ts` carries neither), and its answer, as
@@ -169,7 +171,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   `isolatedAwsEnvironment`, whose settings it exists to test.
 - `foreman-step.test.ts` runs the `foreman` install step over a scripted `systemctl` that writes
   to the step's log as the real one does, `tailscale` reporting a tailnet address and `curl`
-  answering the health endpoint, never the host's. Only the health check's own `curl` command
+  answering the health endpoint, never the host's; the tick's units are checked as written and
+  never named to `systemctl` on install. Only the health check's own `curl` command
   (`foremanHealthCommand`) runs for real, through `bunProcessRunner`, against a loopback
   `Bun.serve` stand-in (failing, then `ok`) and against a closed port.
 - `s3-archive-writer.test.ts` and `collection.test.ts` run the S3 archive writer and `host
