@@ -19,3 +19,13 @@ When ready to execute this phase:
   /plan-chat
 
 The handoff skill will read this file as its starting point. Direction-level decisions: docs/roadmap/factory-foreman/direction/decisions.md
+
+## Captured tasks
+Epic: #215 — Foreman phase 6 — the tick moves into the foreman; old dispatch removed; release
+- #216 — T1 — Schema 2 gains `interval`
+- #217 — T2 — The foreman's tick, dormant
+- #218 — T3 — The last tick, visible
+- #219 — T4 — The cutover: reconcile drives the timer
+- #220 — T5 — Host protocol version 2; the old fields go
+- #221 — T6 — The old dispatch removed
+- #222 — T7 — The 0.1.0 release
