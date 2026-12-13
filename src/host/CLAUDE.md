@@ -25,8 +25,7 @@ Rules:
   `domain/readiness.ts`'s `RUNTIME_PATH` wherever a command or unit is given it (`AS_FACTORY`,
   the dispatcher's, Paseo's adapters', the foreman's tick service), never a copy; the shell
   assets that cannot import it (`paseo.service`, `harness.sh`, `setup-host.sh`) are held equal to
-  it by `tests/assets/steps/steps.test.ts`;
-  `paseo.service` spells it out, and `tests/assets/steps/steps.test.ts` holds the two equal.
+  it by `tests/assets/steps/steps.test.ts`.
 - `apply`, repository reconciliation, and `verify` run as root. `host apply` runs only
   through the activator, which gives it
   no arguments and the host projection on standard input. It holds the install lock

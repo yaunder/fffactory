@@ -924,7 +924,10 @@ from a factory.json of schema version 1, which `upgrade` migrates with the pin
 move ([plan and apply §From schema version 1](docs/specs/plan-apply.md#from-schema-version-1)):
 the review shows which host's `hosts[].dispatch` becomes the
 [foreman](docs/specs/foreman.md) and which settings are dropped, and that every
-host is given `"lanes": { "epic": 1, "issue": 1 }`, the slots dispatch had, and once
+host is given `"lanes": { "epic": 1, "issue": 1 }`, the slots dispatch had. The
+foreman's cron becomes its `interval` (`*/15 * * * *` becomes `15min`, `* * * * *`
+`1min`) and its `timezone` and `cwd` are dropped; any other cron refuses the upgrade,
+naming the form it must take. Once
 approved the schema-1 text is kept beside factory.json as
 `factory.json.schema-1.bak`. If several hosts declare `hosts[].dispatch`, the
 upgrade is refused naming them: with the pinned release, keep `dispatch` on the
@@ -936,6 +939,15 @@ Installing the newer release replaced the pinned one in place. If `upgrade` is
 refused, reinstall the pinned release (install.sh with
 `FFFACTORY_VERSION=<pin>`, as in [step 1](#1-install-fffactory)) to keep
 operating the factory until the cause is resolved.
+
+After an upgrade from a release whose dispatch ran from a Paseo schedule (any
+before 0.1.0), check the cutover with `fffactory status`. The foreman's host
+reports dispatch `active` only once the legacy `factory-dispatch` schedule and
+dispatch skill are gone and `fffactory-foreman-tick.timer` is enabled, and its
+`Tick:` line shows the first tick about a minute after the apply
+([dispatch trigger §The cutover](docs/specs/dispatch-trigger.md#the-cutover)).
+An agent still busy on a worker defers that worker's install; rerun
+`fffactory apply` once it is idle.
 
 ### An interrupted operation
 

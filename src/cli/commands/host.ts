@@ -77,9 +77,10 @@ const USAGE = [
   "                  (exit 1).",
   "  foreman inspect --json",
   "                  Unprivileged, run by fffactory apply over SSH on the foreman's",
-  "                  host: print the foreman's service state and whether it reads",
-  "                  each worker it is configured to, as one versioned JSON",
-  "                  document. Reads only; changes nothing.",
+  "                  host: print the foreman's service state, whether it reads",
+  "                  each worker it is configured to, and its last tick and",
+  "                  timer, as one versioned JSON document. Reads only; changes",
+  "                  nothing.",
 ];
 
 function jsonOnly(args: readonly string[]): boolean {
