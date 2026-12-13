@@ -162,7 +162,8 @@ describe("assemble-release.sh check-tag", () => {
   test("accepts v and the package.json version of this repository", () => {
     const result = run(ROOT, "check-tag", `v${manifest.version}`);
     expect(result.stderr).toBe("");
-    expect(result.stdout).toBe(`version=${manifest.version}\nprerelease=false\n`);
+    const prerelease = manifest.version.includes("-");
+    expect(result.stdout).toBe(`version=${manifest.version}\nprerelease=${prerelease}\n`);
     expect(result.code).toBe(0);
   });
 
