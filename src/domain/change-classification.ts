@@ -4,8 +4,8 @@
  * processes, managed terminals and background commands. So every plan classifies each change it
  * would make to a worker's control plane:
  *
- * - **live** changes (schedules, repositories, the dispatch helper, skills, most
- *   configuration) take effect without touching the daemon and never interrupt an agent;
+ * - **live** changes (repositories, most configuration) take effect without touching the
+ *   daemon and never interrupt an agent;
  * - a **reload-safe** change (a reloadable Paseo configuration) uses Paseo's reload;
  * - a **maintenance** change (the Paseo package, its service definition, its listen address,
  *   its password, a host reboot) cannot be made without restarting the daemon.
@@ -30,10 +30,7 @@ export type ChangeClass = "live" | "reload-safe" | "maintenance";
  * classification table is closed: a new kind of change is one more entry here and in the spec.
  */
 export const CHANGE_TYPES = [
-  "schedule",
   "repository",
-  "dispatch-helper",
-  "skill",
   "configuration",
   "paseo-configuration",
   "paseo-package",
@@ -47,10 +44,7 @@ export type ChangeType = (typeof CHANGE_TYPES)[number];
 
 /** The spec's classification table: every change type to the class that carries it. */
 const CLASSIFICATION: Readonly<Record<ChangeType, ChangeClass>> = {
-  schedule: "live",
   repository: "live",
-  "dispatch-helper": "live",
-  skill: "live",
   configuration: "live",
   "paseo-configuration": "reload-safe",
   "paseo-package": "maintenance",

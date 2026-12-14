@@ -29,7 +29,6 @@ import { compareReleases } from "./release-compatibility";
 import { hostName } from "./resource-naming";
 import { isRecord } from "./validation";
 import { CHANGE_TYPES, type ChangeType } from "./change-classification";
-import type { DispatchSchedule } from "./dispatch-projection";
 import type { BootstrapContext } from "./backend-bootstrap";
 import type { SchemaMigration } from "./instance-migration";
 import type { PinMove } from "./release-compatibility";
@@ -253,10 +252,18 @@ export interface PlannedControlPlane extends PlannedWorker {
   readonly changes: readonly ChangeType[];
 }
 
+/** What the foreman's tick launches each run with, from its dispatch settings. */
+export interface PlannedLaunch {
+  readonly provider: string;
+  readonly model: string;
+  readonly mode: string;
+}
+
 export interface PlannedDispatch extends PlannedWorker {
   readonly requested: boolean;
-  readonly schedule: DispatchSchedule | null;
-  /** The requested host's slots per lane, which its projection carries; null when not requested. */
+  /** The requested host's launch settings; null when not requested. */
+  readonly launch: PlannedLaunch | null;
+  /** The requested host's slots per lane, as the review shows them; null when not requested. */
   readonly lanes: Lanes | null;
 }
 
@@ -271,19 +278,12 @@ export interface ReviewedDispatch extends PlannedDispatch {
   readonly registers: number;
 }
 
-function plannedSchedule(settings: DispatchSettings | undefined): DispatchSchedule | null {
+function plannedLaunch(settings: DispatchSettings | undefined): PlannedLaunch | null {
   if (settings?.enabled !== true) return null;
-  const { cron, timezone, provider, model, mode, cwd } = settings;
-  if (
-    cron === undefined ||
-    timezone === undefined ||
-    provider === undefined ||
-    model === undefined ||
-    mode === undefined ||
-    cwd === undefined
-  )
+  const { provider, model, mode } = settings;
+  if (provider === undefined || model === undefined || mode === undefined)
     throw new Error("enabled dispatch settings are incomplete");
-  return { cron, timezone, provider, model, mode, cwd };
+  return { provider, model, mode };
 }
 
 /** The requested host's lanes, which completeness requires, so never defaulted here. */
@@ -294,9 +294,9 @@ function plannedLanes(requested: boolean, lanes: Lanes | undefined): Lanes | nul
 }
 
 /**
- * Each declared worker's dispatch as planned: requested, with its schedule and its own lanes, on
- * the foreman's host alone; every other host gets the not-requested projection, which removes
- * any schedule it had.
+ * Each declared worker's dispatch as planned: requested, with its launch settings and its own
+ * lanes, on the foreman's host alone; every other host gets the not-requested projection, which
+ * stops any foreman's tick it had.
  */
 export function plannedDispatch(
   instance: FactoryInstance,
@@ -309,7 +309,7 @@ export function plannedDispatch(
       key: host.key,
       hostname: hostName(factoryId, host.key),
       requested,
-      schedule: plannedSchedule(settings),
+      launch: plannedLaunch(settings),
       lanes: plannedLanes(requested, host.lanes),
     };
   });
@@ -422,11 +422,11 @@ function reviewedDispatch(
   repositories: readonly PlannedRepositories[],
 ): ReviewedDispatch[] {
   const placed = new Map(repositories.map(({ key, placed }) => [key, placed.length]));
-  return dispatch.map(({ key, hostname, requested, schedule, lanes }) => ({
+  return dispatch.map(({ key, hostname, requested, launch, lanes }) => ({
     key,
     hostname,
     requested,
-    schedule,
+    launch,
     lanes,
     registers: placed.get(key) ?? 0,
   }));
@@ -718,11 +718,11 @@ export function newSavedPlan(plan: NewSavedPlan): SavedFactoryPlan {
       observation,
       changes: [...changes],
     })),
-    dispatch: (plan.dispatch ?? []).map(({ key, hostname, requested, schedule, lanes }) => ({
+    dispatch: (plan.dispatch ?? []).map(({ key, hostname, requested, launch, lanes }) => ({
       key,
       hostname,
       requested,
-      schedule,
+      launch,
       lanes,
     })),
     stopped_workers: [...(plan.stopped ?? [])],
@@ -811,40 +811,37 @@ function readControlPlane(value: unknown, factoryId: FactoryId): PlannedControlP
   return new Set(keys).size === keys.length ? plans : undefined;
 }
 
-const DISPATCH_SCHEDULE_FIELDS = ["cron", "timezone", "provider", "model", "mode", "cwd"] as const;
+const LAUNCH_FIELDS = ["provider", "model", "mode"] as const;
 
-function dispatchSchedule(value: unknown): DispatchSchedule | undefined {
+function plannedLaunchFrom(value: unknown): PlannedLaunch | undefined {
   if (!isRecord(value)) return undefined;
-  if (!DISPATCH_SCHEDULE_FIELDS.every((field) => printable(value[field]))) return undefined;
-  const cwd = value.cwd as string;
-  if (!cwd.startsWith("/") || cwd.includes("\0") || cwd.includes("\r") || cwd.includes("\n"))
-    return undefined;
+  if (!LAUNCH_FIELDS.every((field) => printable(value[field]))) return undefined;
   return Object.fromEntries(
-    DISPATCH_SCHEDULE_FIELDS.map((field) => [field, value[field]]),
-  ) as unknown as DispatchSchedule;
+    LAUNCH_FIELDS.map((field) => [field, value[field]]),
+  ) as unknown as PlannedLaunch;
 }
 
 function readDispatchItem(value: unknown, factoryId: FactoryId): PlannedDispatch | undefined {
   if (!isRecord(value) || !printable(value.key) || !parseHostKey(value.key).ok) return undefined;
   if (value.hostname !== hostName(factoryId, value.key as HostKey)) return undefined;
   if (typeof value.requested !== "boolean") return undefined;
-  if (!value.requested && value.schedule === null && value.lanes === null)
+  if (!value.requested && value.launch === null && value.lanes === null)
     return {
       key: value.key as HostKey,
       hostname: value.hostname,
       requested: false,
-      schedule: null,
+      launch: null,
       lanes: null,
     };
   if (!value.requested) return undefined;
-  const schedule = dispatchSchedule(value.schedule);
+  const launch = plannedLaunchFrom(value.launch);
   const lanes = readLanes(value.lanes);
-  if (schedule === undefined || lanes === undefined) return undefined;
+  if (launch === undefined || lanes === undefined) return undefined;
   return {
     key: value.key as HostKey,
     hostname: value.hostname,
     requested: true,
-    schedule,
+    launch,
     lanes,
   };
 }

@@ -1,8 +1,10 @@
 /**
- * The host protocol's contract: one set of fixtures, produced by the worker side and read by
- * the CLI side (but `work-before-archive.json` and `dispatch-before-registration.json`, older
- * workers', read only), and three, `dispatch-not-requested.json`, `projection-log-archive.json` and
- * `projection-foreman.json`, produced by the CLI side and read by the worker side. A change that breaks either side against the fixtures breaks the protocol.
+ * The host protocol's contract: one set of fixtures, produced by the worker side and read by the
+ * CLI side (but `work-before-archive.json`, `dispatch-before-registration.json` and
+ * `foreman-before-tick.json`, documents without a field the worker side now writes, read only; the
+ * TODO at `HOST_PROTOCOL_VERSION`), and three, `dispatch-not-requested.json`,
+ * `projection-log-archive.json` and `projection-foreman.json`, produced by the CLI side and read by
+ * the worker side. A change that breaks either side against the fixtures breaks the protocol.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -33,6 +35,7 @@ import {
   foremanInspectionJson,
   parseForemanInspection,
 } from "../../src/domain/foreman";
+import { FOREMAN_TICK_STATE, LAST_TICK, lastTickJson } from "../../src/domain/foreman-tick";
 import type { WorkerRuns } from "../../src/domain/run";
 import { workerForemanInspector } from "../../src/host/foreman-inspect";
 import { systemClock } from "../../src/host/clock";
@@ -88,6 +91,7 @@ import { readTarget } from "../support/fake-dispatch-target";
 import { fakeTransport, peer, TAG } from "../support/fake-workers";
 import {
   applyingSystem,
+  DORMANT_TIMER,
   HOST_CONFIGURATION_SHA256,
   installedTools,
   SCENARIOS,
@@ -135,6 +139,7 @@ describe("host inspect, CLI side", () => {
     const expected = {
       hostname: WORKER_HOSTNAME,
       release: "0.3.0",
+      running: "0.3.0",
       configurationSha256: HOST_CONFIGURATION_SHA256,
       delivered: [],
     };
@@ -169,7 +174,7 @@ describe("host inspect, CLI side", () => {
       },
       "inspect-credentials.json": {
         release: "0.3.0",
-        configuration: "2f95fc2e8e64d5560410f2ee7035fefcdbaf1db8932f2f1f11676943fdebee24",
+        configuration: "0483f3ed80f40341536db0dda462383c77df787a8058e23cb50e86a5c74a617b",
         installation: "succeeded",
         status: "not_ready",
         summary: "Its host configuration is not the one factory.json projects for it",
@@ -212,7 +217,7 @@ describe("host inspect, CLI side", () => {
     const parsed = parseHostInspection(await fixture("inspect-credentials.json"));
     expect(parsed.ok && parsed.inspection.configuration).toEqual({
       state: "present",
-      sha256: "2f95fc2e8e64d5560410f2ee7035fefcdbaf1db8932f2f1f11676943fdebee24",
+      sha256: "0483f3ed80f40341536db0dda462383c77df787a8058e23cb50e86a5c74a617b",
       control_plane_sha256: HOST_CONFIGURATION_SHA256,
     });
   });
@@ -429,8 +434,8 @@ describe("host work inspect, both sides", () => {
     expect(workFindings(parsed.document, [])).toEqual({ unresolved: [], uninspected: [] });
   });
 
-  test("an older worker's document, without the archive, still reads (work-before-archive.json)", async () => {
-    // The worker side no longer produces it: an older release's worker does.
+  test("a document without the archive still reads (work-before-archive.json)", async () => {
+    // The worker side no longer produces it.
     const text = await fixture("work-before-archive.json");
     const parsed = parseWorkInspection(text);
     if (!parsed.ok) throw new Error(`rejected: ${JSON.stringify(parsed)}`);
@@ -526,8 +531,7 @@ describe("host control-plane activity, both sides", () => {
 
 describe("the not-requested dispatch projection, both sides", () => {
   // The other direction: the CLI produces this document and the worker reads it. The worker's
-  // endpoint (`dispatch.test.ts`) and schedule reconciler
-  // (`assets/steps/dispatch/tests/test_dispatch_schedule.py`) take this very file.
+  // endpoint (`dispatch.test.ts`) takes this very file.
   test("the CLI produces dispatch-not-requested.json byte for byte to stop dispatch", async () => {
     expect(dispatchProjectionJson(notRequestedDispatchProjection(WORKER_HOSTNAME))).toBe(
       await fixture("dispatch-not-requested.json"),
@@ -542,49 +546,27 @@ describe("the not-requested dispatch projection, both sides", () => {
   });
 });
 
-describe("a requested dispatch projection with the foreman's host's lanes, both sides", () => {
-  // The CLI sends it to the foreman's host; the worker persists it, and the dispatcher reads it.
-  const settings = {
-    enabled: true,
-    cron: "*/17 * * * *",
-    timezone: "America/Chicago",
-    provider: "codex",
-    model: "configured-model",
-    mode: "default",
-    cwd: "/home/factory",
-  } as const;
-
-  test("the CLI produces dispatch-active.json byte for byte from the host's lanes", async () => {
-    expect(
-      dispatchProjectionJson(
-        dispatchProjection(WORKER_HOSTNAME, settings, { epic: 2, issue: 1 }, true, []),
-      ),
-    ).toBe(await fixture("dispatch-active.json"));
+describe("a requested, active dispatch projection, both sides", () => {
+  // The CLI sends it to the foreman's host; the worker persists it, and the foreman's tick reads it.
+  test("the CLI produces dispatch-active.json byte for byte", async () => {
+    expect(dispatchProjectionJson(dispatchProjection(WORKER_HOSTNAME, true, true, []))).toBe(
+      await fixture("dispatch-active.json"),
+    );
   });
 
-  test("the worker's parser reads it back without loss, its lanes included", async () => {
+  test("the worker's parser reads it back without loss", async () => {
     const text = await fixture("dispatch-active.json");
     const parsed = parseDispatchProjection(text);
     if (!parsed.ok) throw new Error(`rejected: ${parsed.reason}`);
-    expect(parsed.projection.lanes).toEqual({ epic: 2, issue: 1 });
     expect(dispatchProjectionJson(parsed.projection)).toBe(text);
   });
 });
 
 describe("dispatch reconcile with its repository registration, both sides", () => {
-  const settings = {
-    enabled: true,
-    cron: "*/17 * * * *",
-    timezone: "America/Chicago",
-    provider: "codex",
-    model: "configured-model",
-    mode: "default",
-    cwd: "/home/factory",
-  } as const;
-  const projection = dispatchProjection(WORKER_HOSTNAME, settings, { epic: 1, issue: 1 }, true, []);
+  const projection = dispatchProjection(WORKER_HOSTNAME, true, true, []);
 
   /**
-   * A worker placing alpha, team/beta, gamma and delta, gamma not yet cloned, whose schedule
+   * A worker placing alpha, team/beta, gamma and delta, gamma not yet cloned, whose trigger
    * reconciles and whose Paseo, as 0.20.3 answers, already has alpha and refuses delta.
    */
   async function registeringWorker(): Promise<ProcessRunner> {
@@ -595,7 +577,6 @@ describe("dispatch reconcile with its repository registration, both sides", () =
       branch: "main",
     }));
     const files: [string, string][] = [
-      [`${WORKER_PATHS.activeRelease}/steps/dispatch/skill/SKILL.md`, "---\nname: dispatch\n---\n"],
       [
         REPOSITORY_MANIFEST_PATH,
         repositoryManifestJson(
@@ -619,17 +600,18 @@ describe("dispatch reconcile with its repository registration, both sides", () =
       stdout,
       stderr: "",
     });
-    // The schedule reconciler's last line, as it prints it for a schedule matching the projection.
-    const reconciled = JSON.stringify({
-      host: WORKER_HOSTNAME,
-      status: "active",
-      schedule_id: "schedule-1",
-      desired: { enabled: true, name: "factory-dispatch" },
-    });
-    const schedule = (argv: readonly string[]) =>
-      argv.some((item) => item.endsWith("/steps/dispatch/dispatch-schedule.sh"));
+    // The trigger: no legacy schedule left in Paseo, and the tick's timer enabled and running.
+    const trigger = (argv: readonly string[]) => {
+      const command = argv.join(" ");
+      if (command.endsWith("schedule ls --json")) return exited(0, "[]\n");
+      if (argv[0] !== "/usr/bin/systemctl") return undefined;
+      return command.includes(" show ")
+        ? exited(0, "UnitFileState=enabled\nActiveState=active\n")
+        : exited(0);
+    };
     return async (argv) => {
-      if (schedule(argv)) return exited(0, `${reconciled}\n`);
+      const answered = trigger(argv);
+      if (answered !== undefined) return answered;
       const project = argv.indexOf("project");
       if (argv[project + 1] === "ls")
         return exited(
@@ -668,7 +650,7 @@ describe("dispatch reconcile with its repository registration, both sides", () =
     ).toEqual({ kind: "reconciled", changed: true, inspection: parsed });
   });
 
-  test("dispatch-before-registration.json, an older worker's, reads as no registration", async () => {
+  test("dispatch-before-registration.json, a document without the registration, reads as no registration", async () => {
     const text = await fixture("dispatch-before-registration.json");
     const parsed = parseDispatchInspection(text);
     if (parsed === undefined) throw new Error("rejected");
@@ -751,13 +733,11 @@ describe("the foreman's host's projection with its targets, both sides (host pro
       host: "builder-1" as HostKey,
       // Declared out of factory.json's order: the projection carries them in it.
       dispatch: {
-        cwd: "/home/factory",
+        mode: "default",
         enabled: true,
-        cron: "*/15 * * * *",
-        timezone: "UTC",
+        interval: "15min",
         provider: "claude",
         model: "claude-sonnet-5",
-        mode: "default",
       },
     },
   };
@@ -793,12 +773,10 @@ describe("the foreman's host's projection with its targets, both sides (host pro
     ]);
     expect(Object.keys(parsed.document.foreman?.dispatch ?? {})).toEqual([
       "enabled",
-      "cron",
-      "timezone",
+      "interval",
       "provider",
       "model",
       "mode",
-      "cwd",
     ]);
     await mkdir(join(root, "var/lib/fffactory"), { recursive: true });
     await writeFile(join(root, WORKER_PATHS.configuration), text);
@@ -848,21 +826,59 @@ describe("host foreman inspect, both sides (host protocol §foreman inspect)", (
     await writeFile(path, text);
   }
 
+  /** A dispatched last tick, its summary and the timer enabled with its next run. */
+  async function ticked() {
+    await mkdir(join(root, FOREMAN_TICK_STATE), { recursive: true });
+    await writeFile(
+      join(root, LAST_TICK),
+      lastTickJson({
+        started: "2026-12-13T10:00:00.000Z",
+        finished: "2026-12-13T10:00:42.000Z",
+        outcome: "dispatched",
+        summary: {
+          host: "fff-aaaa1111-builder-1",
+          cap: {},
+          running: {},
+          unknown: [],
+          considered: [],
+          skipped: [],
+          started: [],
+          running_after: {},
+        },
+      }),
+    );
+  }
+  const ENABLED_TIMER = { unitFile: "enabled", active: "active", next: 1797156942000000 };
+
   test.each([
     [
       "foreman-inspection.json",
-      "its targets read",
+      "its targets read, a tick dispatched and the timer enabled",
       foremanConfigurationText(configuration),
       "active",
     ],
-    ["foreman-unconfigured.json", "its configuration missing", undefined, "inactive"],
+    [
+      "foreman-unconfigured.json",
+      "its configuration missing, no tick yet, the timer dormant",
+      undefined,
+      "inactive",
+    ],
   ])("the worker produces %s byte for byte, %s", async (name, _case, text, state) => {
     await configured(text);
+    if (text !== undefined) await ticked();
+    const timer = text === undefined ? DORMANT_TIMER : ENABLED_TIMER;
     const inspection = await workerForemanInspector(
-      system(root, { run: systemctl(state) }),
+      system(root, { run: systemctl(state, timer) }),
       seams,
     ).inspectForeman();
     expect(`${foremanInspectionJson(inspection)}\n`).toBe(await fixture(name));
+  });
+
+  test("the CLI reads foreman-before-tick.json, a document without the tick, as no tick reported", async () => {
+    const parsed = parseForemanInspection(await fixture("foreman-before-tick.json"));
+    if (!parsed.ok) throw new Error(`rejected: ${JSON.stringify(parsed)}`);
+    expect("tick" in parsed.document).toBe(false);
+    expect(parsed.document.targets?.length).toBe(2);
   });
 
   test.each(["foreman-inspection.json", "foreman-unconfigured.json"])(

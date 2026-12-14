@@ -161,12 +161,10 @@ describe("removing one host from factory.json (worker-lifecycle §Terminate (rem
 describe("removing the foreman's host (worker-lifecycle §Terminate (remove), foreman §Placement)", () => {
   const DISPATCH = {
     enabled: true,
-    cron: "*/15 * * * *",
-    timezone: "UTC",
+    interval: "15min",
     provider: "claude",
     model: "claude-sonnet-5",
     mode: "default",
-    cwd: "/home/factory",
   };
 
   /** A complete factory whose hosts are `keys`, the foreman placed on `foremanHost`. */

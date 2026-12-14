@@ -1,16 +1,5 @@
 /** Worker-side dispatch adoption, reconciliation and observation. */
-import {
-  chmod,
-  copyFile,
-  lstat,
-  mkdir,
-  readFile,
-  readlink,
-  rename,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   type DispatchAdoption,
@@ -23,7 +12,7 @@ import {
   parseDispatchInspection,
   parseDispatchProjection,
 } from "../domain/dispatch-projection";
-import { HOST_PROTOCOL_VERSION, WORKER_PATHS } from "../domain/host-protocol";
+import { HOST_PROTOCOL_VERSION } from "../domain/host-protocol";
 import { REPOSITORY_MANIFEST_PATH } from "../domain/repository-placement";
 import { placedCheckouts, type RepositoryRegistration } from "../domain/repository-registration";
 import { WORK_ROOTS } from "../domain/work-inspection";
@@ -37,7 +26,6 @@ import {
 } from "./dispatch-trigger";
 import { rootAdoption } from "./dispatcher";
 import { executionBackend } from "./execution-backend";
-import { FACTORY_HOME } from "./runtime-account";
 
 /** Each of the trigger's commands' timeout. */
 const TIMEOUT_MS = 15 * 60_000;
@@ -49,11 +37,9 @@ const TIMEOUT_MS = 15 * 60_000;
 const REGISTRATION_BUDGET_MS = 2 * 60_000;
 /**
  * Where releases before the dispatcher's port installed the Python dispatcher, which the skill
- * they installed ran. The skill now runs `fffactory host dispatch run`.
+ * they installed ran. The trigger removes that skill; nothing runs the program.
  */
 const RETIRED_DISPATCHER = "/usr/local/bin/factory-dispatch";
-const INSTALLED_SKILL = `${FACTORY_HOME}/.agents/skills/dispatch/SKILL.md`;
-const CLAUDE_SKILL = `${FACTORY_HOME}/.claude/skills/dispatch`;
 
 export interface HostDispatch {
   adoption(): Promise<DispatchAdoption>;
@@ -63,10 +49,6 @@ export interface HostDispatch {
 
 function pathAt(root: string, path: string): string {
   return join(root, path);
-}
-
-function active(root: string, relative: string): string {
-  return pathAt(root, `${WORKER_PATHS.activeRelease}/steps/${relative}`);
 }
 
 async function atomically(path: string, text: string): Promise<void> {
@@ -80,46 +62,6 @@ async function atomically(path: string, text: string): Promise<void> {
   }
 }
 
-async function sameFile(source: string, destination: string, mode: number): Promise<boolean> {
-  try {
-    const [sourceBytes, destinationBytes, details] = await Promise.all([
-      readFile(source),
-      readFile(destination),
-      lstat(destination),
-    ]);
-    return (
-      details.isFile() &&
-      !details.isSymbolicLink() &&
-      (details.mode & 0o777) === mode &&
-      sourceBytes.equals(destinationBytes)
-    );
-  } catch {
-    return false;
-  }
-}
-
-async function installFile(source: string, destination: string, mode: number): Promise<boolean> {
-  await mkdir(dirname(destination), { recursive: true, mode: 0o755 });
-  if (await sameFile(source, destination, mode)) return false;
-  await rm(destination, { recursive: true, force: true });
-  await copyFile(source, destination);
-  await chmod(destination, mode);
-  return true;
-}
-
-async function installLink(destination: string, target: string): Promise<boolean> {
-  try {
-    const details = await lstat(destination);
-    if (details.isSymbolicLink() && (await readlink(destination)) === target) return false;
-  } catch {
-    // A missing or unreadable destination is replaced below.
-  }
-  await mkdir(dirname(destination), { recursive: true, mode: 0o755 });
-  await rm(destination, { recursive: true, force: true });
-  await symlink(target, destination, "dir");
-  return true;
-}
-
 // TODO(re-evaluate when no worker runs a release from before the dispatcher's port, #142): stop removing RETIRED_DISPATCHER
 /** Removes the Python dispatcher an earlier release installed; whether there was one. */
 async function removeRetired(path: string): Promise<boolean> {
@@ -130,18 +72,6 @@ async function removeRetired(path: string): Promise<boolean> {
   }
   await rm(path, { recursive: true, force: true });
   return true;
-}
-
-async function installAssets(root: string): Promise<boolean> {
-  const skill = active(root, "dispatch/skill/SKILL.md");
-  const installedSkill = pathAt(root, INSTALLED_SKILL);
-  const claudeSkill = pathAt(root, CLAUDE_SKILL);
-  const changes = await Promise.all([
-    installFile(skill, installedSkill, 0o644),
-    installLink(claudeSkill, "../../.agents/skills/dispatch"),
-    removeRetired(pathAt(root, RETIRED_DISPATCHER)),
-  ]);
-  return changes.some(Boolean);
 }
 
 function stateFor(projection: DispatchProjection, changed: boolean): RecordedInspection {
@@ -192,16 +122,21 @@ async function triggerMatches(
   }
 }
 
+/** The trigger's reason for not matching, in its own fffactory words. */
+function why(inspection: TriggerInspection): string {
+  return "reason" in inspection ? inspection.reason : "it answered for another state";
+}
+
 function reconcileResult(
   projection: DispatchProjection,
   matches: boolean,
   reconciled: TriggerInspection | undefined,
   assetsChanged: boolean,
 ): RecordedInspection {
-  if (matches) return stateFor(projection, assetsChanged);
-  return reconciled !== undefined && matching(reconciled)
+  if (matches || reconciled === undefined) return stateFor(projection, assetsChanged);
+  return matching(reconciled)
     ? stateFor(projection, true)
-    : failed(projection.blockers, "dispatch schedule did not reconcile");
+    : failed(projection.blockers, `dispatch trigger did not reconcile: ${why(reconciled)}`);
 }
 
 /** Whether every path from the repository root down to `checkout` is a directory, never a link. */
@@ -310,7 +245,9 @@ export function workerDispatch(
       const input = await system.readInput();
       const parsed = projectionForHost(input, system.hostname());
       if ("failure" in parsed) return parsed.failure;
-      const assetsChanged = parsed.projection.active ? await installAssets(system.root) : false;
+      const assetsChanged = parsed.projection.active
+        ? await removeRetired(pathAt(system.root, RETIRED_DISPATCHER))
+        : false;
       const chosen = trigger();
       const matches = await triggerMatches(projectionPath, input, chosen);
       await atomically(projectionPath, input);
@@ -331,12 +268,13 @@ export function workerDispatch(
       const saved = await readResult(system.root);
       if (saved.state === "none" || saved.state === "unreadable" || saved.state === "failed")
         return saved;
-      if (matching(await trigger().inspect())) return { ...saved, changed: false };
+      const inspection = await trigger().inspect();
+      if (matching(inspection)) return { ...saved, changed: false };
       return {
         protocol_version: HOST_PROTOCOL_VERSION,
         state: "failed",
         blockers: "blockers" in saved ? saved.blockers : [],
-        reason: "dispatch schedule differs from its recorded state",
+        reason: `dispatch trigger differs from its recorded state: ${why(inspection)}`,
         ...registrationOf(saved),
       };
     },

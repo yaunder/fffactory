@@ -27,7 +27,7 @@ function identity(key: string): WorkerIdentity {
 }
 
 const VERIFIED: Verification = {
-  protocol_version: 1,
+  protocol_version: 2,
   hostname: "fff-abcd1234-builder-1",
   verified_at: "2026-01-01T00:00:00.000Z",
   checks: [],
@@ -332,7 +332,7 @@ describe("verifying the foreman (plan and apply §Verifying the foreman)", () =>
 
   function inspectionOf(change: Partial<ForemanInspection> = {}): ForemanInspection {
     return {
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: "fff-abcd1234-builder-1",
       service: "active",
       configuration: { state: "read" },

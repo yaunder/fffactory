@@ -125,12 +125,10 @@ export function requestingDispatch(key = "builder-1"): FactoryInstance {
       host: key as HostKey,
       dispatch: {
         enabled: true,
-        cron: "*/15 * * * *",
-        timezone: "UTC",
+        interval: "15min",
         provider: "claude",
         model: "configured-model",
         mode: "default",
-        cwd: "/home/factory",
       },
     },
   };

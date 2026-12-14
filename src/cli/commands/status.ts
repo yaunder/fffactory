@@ -9,6 +9,7 @@ import type { CheckStatus } from "../../domain/check-result";
 import { exitCodeFor } from "../../domain/check-result";
 import type { Release } from "../../domain/instance";
 import { nextActionFields } from "../../domain/readiness";
+import type { InspectedTick } from "../../domain/foreman-tick";
 import type { ForemanStatus, StatusReport, WorkerState, WorkerStatus } from "../../domain/status";
 import { sha256Text } from "../../infrastructure/release-tarball";
 import type { CliContext, Command } from "../context";
@@ -55,6 +56,26 @@ function workerJson(worker: WorkerStatus) {
   };
 }
 
+/**
+ * The foreman's tick as the JSON report carries it: the last tick's state, its outcome and times
+ * once recorded, an unreadable record's reason, and its timer; null when not reported.
+ */
+function tickJson(tick: InspectedTick | null) {
+  if (tick === null) return null;
+  const { last, timer } = tick;
+  const recorded = last.state === "recorded" ? last : undefined;
+  return {
+    last: {
+      state: last.state,
+      outcome: recorded?.outcome ?? null,
+      started: recorded?.started ?? null,
+      finished: recorded?.finished ?? null,
+      reason: last.state === "unreadable" ? last.reason : null,
+    },
+    timer: { enabled: timer.enabled, active: timer.active, next: timer.next },
+  };
+}
+
 /** The foreman as the JSON report carries it; null when factory.json places none. */
 function foremanJson(foreman: ForemanStatus | null) {
   if (foreman === null) return null;
@@ -70,6 +91,7 @@ function foremanJson(foreman: ForemanStatus | null) {
         state: target.state,
         reason: target.state === "readable" ? null : target.reason,
       })) ?? null,
+    tick: tickJson(foreman.tick),
   };
 }
 
@@ -205,7 +227,7 @@ async function status(args: readonly string[], context: CliContext): Promise<num
       controlPlane: context.controlPlane,
       sha256: sha256Text,
     },
-    { instance: loaded.instance, credentials },
+    { instance: loaded.instance, credentials, running: context.release },
   );
   // Interrupted, its tools were stopped: a report would show that, not the factory. fffactory
   // exits with the signal's status.
@@ -253,10 +275,10 @@ export const statusCommand: Command = {
     "with the next step: fffactory never guesses. A worker it cannot reach has an",
     "unknown release: status keeps no record of earlier results.",
     "",
-    "With a foreman placed, it also shows the foreman: its service and which",
-    "workers it reads, from `fffactory host foreman inspect` on its host. A",
-    "foreman status cannot ask is unknown. The foreman is shown, never judged:",
-    "apply verifies it.",
+    "With a foreman placed, it also shows the foreman: its service, which",
+    "workers it reads, and its last tick and next run, from `fffactory host",
+    "foreman inspect` on its host. A foreman status cannot ask is unknown. The",
+    "foreman is shown, never judged: apply verifies it.",
     "",
     "status changes nothing and takes no lock. It first checks that the",
     "credentials belong to the factory's account, then calls EC2",

@@ -30,7 +30,6 @@
  */
 import {
   type DispatchSettings,
-  type Lanes,
   dispatchSettingsOf,
   type FactoryId,
   type FactoryInstance,
@@ -95,12 +94,18 @@ import {
   preActivationDeferral,
 } from "../domain/change-classification";
 import { workerActivity } from "../domain/control-plane";
+import { HOST_PROTOCOL_VERSION } from "../domain/protocol-fields";
+import { otherProtocolRepositories } from "../domain/repository-placement";
 import { githubCredential, type PaseoHealth } from "../domain/dispatch-readiness";
 import { locateWorker, type TailnetLocation, thenRerunApply } from "../domain/status";
 import type { PeerView } from "../domain/tailnet";
 import { type HostProjection, projectHost, projectHosts } from "../domain/host-projection";
 import { applyWorkers, type WorkersStageDependencies } from "./apply-workers";
-import { applyRepositories, type RepositoryOutcome } from "./apply-repositories";
+import {
+  applyRepositories,
+  type RepositoryOutcome,
+  type RepositorySkip,
+} from "./apply-repositories";
 import { applyControlPlane, type ControlPlaneOutcome } from "./apply-control-plane";
 import { applyDispatch, type DispatchOutcome, type DispatchWorker } from "./apply-dispatch";
 import { verifyFactory, type FactoryVerification, verifyForeman } from "./verify-factory";
@@ -125,7 +130,7 @@ import {
 } from "./plan-factory";
 import type { PlanFiles, StoredPlan } from "./plan-store";
 import { diagnosticsFileOf, type SavedPlanRequest } from "./provisioner";
-import { planControlPlane } from "./plan-control-plane";
+import { observeControlPlane, planControlPlane } from "./plan-control-plane";
 
 export interface FactoryApplyDependencies
   extends FactoryPlanDependencies,
@@ -834,7 +839,7 @@ async function workersStage(
   await log.stage("installing", WORKERS_STAGE);
   progress.step = "installing";
   const tag = requireTag(request.instance);
-  const currentControlPlane = await planControlPlane(
+  const observed = await observeControlPlane(
     deps,
     locked.target,
     tag,
@@ -843,6 +848,7 @@ async function workersStage(
     new Set(created),
     new Set(applied.stopped),
   );
+  const currentControlPlane = observed.planned;
   for (const approved of controlPlane) {
     if (created.includes(approved.key)) continue;
     const current = currentControlPlane.find((item) => item.key === approved.key);
@@ -857,25 +863,42 @@ async function workersStage(
   }
   let activityView: PeerView | undefined;
   const deferred = new Map<HostKey, Deferral>();
+  const unsynchronized = new Map<HostKey, RepositorySkip>();
   const deferredControl: ControlPlaneOutcome[] = [];
   for (const plan of controlPlane) {
+    // A worker answering in an older host protocol version (`unavailable:unsupported_protocol`,
+    // as every release before version 2 does) still has its agents read, in its own version,
+    // read-only, so an upgrade never installs under busy agents; one answering in a newer
+    // version is not asked, and defers like unknown activity (§Pre-activation deferral).
+    const version = observed.otherProtocol.get(plan.key);
     if (
       created.includes(plan.key) ||
-      !plan.observation.startsWith("{") ||
+      !(plan.observation.startsWith("{") || version !== undefined) ||
       !plan.changes.some((change) => classifyChange(change) === "maintenance")
     )
       continue;
     activityView ??= await deps.peers.view();
     const location = locateWorker(activityView, plan, tag);
     const activity = workerActivity(
-      location.kind === "found" && deps.controlPlane !== undefined
-        ? await deps.controlPlane.agents(location.worker)
-        : { kind: "unknown", reason: "worker activity could not be read" },
+      version !== undefined && version > HOST_PROTOCOL_VERSION
+        ? { kind: "unknown", reason: "its release speaks a newer host protocol version" }
+        : location.kind === "found" && deps.controlPlane !== undefined
+          ? await (version !== undefined
+              ? deps.controlPlane.versionOneAgents(location.worker)
+              : deps.controlPlane.agents(location.worker))
+          : { kind: "unknown", reason: "worker activity could not be read" },
     );
     if (activity.kind !== "idle") {
       const pending = plan.changes.filter((change) => classifyChange(change) === "maintenance");
       const deferral = maintenanceDeferral(plan, pending, activity);
       deferred.set(plan.key, deferral);
+      // Its release's repository sync would answer in its own version, which this one cannot
+      // read: the repositories stage sends it nothing, with the deferral's own next action.
+      if (version !== undefined)
+        unsynchronized.set(plan.key, {
+          summary: otherProtocolRepositories(version, locked.target.release),
+          nextAction: deferral.nextAction,
+        });
       deferredControl.push({
         key: plan.key,
         hostname: plan.hostname,
@@ -919,6 +942,7 @@ async function workersStage(
     result,
     controlPlane,
     deferredControl,
+    unsynchronized,
     finished,
   );
 }
@@ -933,6 +957,7 @@ async function repositoriesStage(
   workerResult: "installed" | "partial",
   controlPlanePlan: readonly PlannedControlPlane[],
   deferredControl: readonly ControlPlaneOutcome[],
+  unsynchronized: ReadonlyMap<HostKey, RepositorySkip>,
   finished: (
     outcomes: readonly WorkerOutcome[],
     recordFailure: string | undefined,
@@ -951,6 +976,7 @@ async function repositoriesStage(
       hosts: request.instance.hosts ?? [],
       repositories: request.instance.repositories ?? [],
       stopped: workerOutcomes.filter((outcome) => outcome.kind === "stopped").map(({ key }) => key),
+      unsynchronized,
     },
   );
   if (deps.interrupted()) return interruptedUnder(log);
@@ -1249,7 +1275,6 @@ async function reconcileWorkerControlPlane(
 function dispatchInputFor(
   worker: WorkerOutcome,
   settings: DispatchSettings | undefined,
-  lanes: Lanes | undefined,
   repo: RepositoryOutcome | undefined,
   cp: WorkerControlPlane,
 ): DispatchWorker {
@@ -1268,7 +1293,6 @@ function dispatchInputFor(
     worker: identity,
     address: cp.location.worker,
     settings,
-    lanes,
     releaseHealthy: true,
     githubCredential: githubCredential(worker.verification),
     githubDelivered: worker.delivered.includes("github"),
@@ -1360,7 +1384,6 @@ async function postWorkersStages(
         dispatchInputFor(
           worker,
           dispatchSettingsOf(request.instance, host.key),
-          host.lanes,
           repoByKey.get(worker.key),
           cp,
         ),

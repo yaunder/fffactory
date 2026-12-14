@@ -8,6 +8,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { pluginPins } from "../../../src/host/plugin-manifest";
 import { INSTALL_STEPS } from "../../../src/domain/installation";
+import { RUNTIME_PATH } from "../../../src/domain/readiness";
 
 const ROOT = join(import.meta.dir, "../../..");
 const STEPS = join(ROOT, "assets/steps");
@@ -21,7 +22,6 @@ const CONTROL_PLANE_SCRIPTS = [
 ];
 const DISPATCH_RUNTIME = [
   "src/host/dispatcher.ts",
-  "assets/steps/dispatch/dispatch-schedule.sh",
   "assets/steps/repositories/sync-repositories.sh",
 ];
 
@@ -247,6 +247,20 @@ describe("the release-owned Paseo programs", () => {
     expect(settings.join("\n")).not.toMatch(
       /paseo-auth|PASEO_PASSWORD|EnvironmentFile|PassEnvironment/,
     );
+  });
+
+  test("the daemon, and every agent it launches, searches factory's PATH, as fffactory's units do", async () => {
+    const service = await readFile(join(CONTROL_PLANE, "paseo.service"), "utf8");
+    const paths = service.split("\n").filter((line) => line.startsWith("Environment=PATH="));
+    expect(paths).toEqual([`Environment=PATH=${RUNTIME_PATH}`]);
+  });
+
+  test("the step scripts run factory's commands on the same PATH", async () => {
+    const harness = await readFile(join(STEPS, "harness.sh"), "utf8");
+    const setup = await readFile(join(CONTROL_PLANE, "setup-host.sh"), "utf8");
+    const expanded = (home: string) => RUNTIME_PATH.replace("/home/factory", home);
+    expect(harness).toContain(`readonly FACTORY_PATH="${expanded("${FACTORY_HOME}")}"\n`);
+    expect(setup).toContain(`readonly factory_path=${expanded("${factory_home}")}\n`);
   });
 
   test("setup hands paseo-config.sh the hash it reads after the reference, never as an argument", async () => {

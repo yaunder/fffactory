@@ -173,8 +173,10 @@ a valid one and applying it.
   ([dispatch §End-to-end verification](dispatch.md#end-to-end-verification)); a
   factory that installed but has not reached its requested end state exits 2.
 - `fffactory status` invokes the fixed root activator's read-only dispatch
-  inspection. The worker reads the persisted gate blockers and verifies that the
-  actual Paseo schedule still matches the projection before reporting `active`.
+  inspection. The worker reads the persisted gate blockers and checks the
+  foreman's tick timer, as systemd reports it, against the projection, and any
+  legacy Paseo schedule or skill left over, before reporting `active`
+  ([dispatch trigger §The foreman's tick timer](dispatch-trigger.md#the-foremans-tick-timer)).
   Status therefore shows the observed `active`, `pending`, `not_requested`,
   failed or unreadable state, never an inferred state from `enabled` alone.
 

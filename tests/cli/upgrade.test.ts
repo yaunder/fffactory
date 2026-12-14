@@ -129,8 +129,8 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       "  Repositories     one worker at a time",
       "    ~ builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts",
       "  Dispatch         after every readiness gate",
-      "    ~ builder-1   remove the factory dispatch schedule if it exists",
-      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule",
+      "    ~ builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill",
+      "  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger",
       "",
     ]);
     // The pin is written first, then the worker installs: the Applying section says so as it
@@ -557,6 +557,24 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
         "Refusing to upgrade: several hosts declare dispatch (builder-1, builder-2); schema " +
           "version 2 has one foreman: keep dispatch on one host, with the release factory.json " +
           "pins, then upgrade",
+      ]);
+      expect(identity.requests).toEqual([]);
+      expect(store.files[PATH]).toBe(document);
+      expect(store.writes).toEqual([]);
+    });
+
+    test("a foreman's cron with no interval is refused before anything reaches AWS, naming it and the form it must take", async () => {
+      const document = schemaOne(["builder-1"], {
+        "builder-1": { ...DISPATCH, cron: "0 9 * * 1-5" },
+      });
+      const { context, out, err, store, identity } = cli({ document });
+      expect(await run(["upgrade"], context)).toBe(1);
+      expect(out).toEqual(HEADER);
+      expect(err).toEqual([
+        "Refusing to upgrade: builder-1's hosts[].dispatch.cron, 0 9 * * 1-5, has no interval: " +
+          "schema version 2's foreman ticks every foreman.dispatch.interval, which the migration " +
+          "takes only from a cron of the form */N * * * * (N from 1 to 59) or * * * * *: set " +
+          "builder-1's cron to that form, with the release factory.json pins, then upgrade",
       ]);
       expect(identity.requests).toEqual([]);
       expect(store.files[PATH]).toBe(document);

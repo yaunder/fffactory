@@ -194,6 +194,16 @@ export function parseRepositoryInspection(text: string): RepositoryInspectionPar
 }
 
 /**
+ * Why the repository stage sends nothing to a worker whose maintenance apply deferred while its
+ * release speaks host protocol `version`, not this release's: that release's sync would make its
+ * changes, then answer in a version this release cannot read (`docs/specs/control-plane.md`
+ * §Pre-activation deferral). Its repositories are synchronized once `release` is installed.
+ */
+export function otherProtocolRepositories(version: number, release: string): string {
+  return `Its release speaks host protocol version ${version}, not this release's ${HOST_PROTOCOL_VERSION}: its repositories are synchronized once apply installs ${release}`;
+}
+
+/**
  * Runs the sync program as the unprivileged runtime account against the written manifest; the
  * script refuses to run as root and resolves the host from the worker's own hostname.
  */

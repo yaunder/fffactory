@@ -42,12 +42,14 @@ describe("inspecting a worker", () => {
     });
   });
 
-  test("another protocol version is reported as such", async () => {
-    const stdout = JSON.stringify({ protocol_version: 2 });
-    expect(await inspectAnswering({ kind: "completed", exitCode: 0, stdout })).toEqual({
-      kind: "unsupported_protocol",
-      version: 2,
-    });
+  test("another protocol version is reported as such, version 1 an older release's", async () => {
+    for (const version of [1, 3]) {
+      const stdout = JSON.stringify({ protocol_version: version });
+      expect(await inspectAnswering({ kind: "completed", exitCode: 0, stdout })).toEqual({
+        kind: "unsupported_protocol",
+        version,
+      });
+    }
   });
 
   test("a timeout is unreachable; an ssh that cannot start is a failure", async () => {

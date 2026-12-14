@@ -60,9 +60,10 @@ export function localWorkerSystem(): WorkerSystem {
 const TOKEN = /^[A-Za-z0-9._-]{1,253}$/;
 const RELEASE_LINK = /^releases\/(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$/;
 const SHA256 = /^[0-9a-f]{64}$/;
-const SERVICE_TIMEOUT_MS = 5000;
+/** Each read-only `systemctl` question's deadline. */
+export const SERVICE_TIMEOUT_MS = 5000;
 /** systemctl's fixed environment: the system's own tools, untranslated output. */
-const SYSTEM_ENVIRONMENT = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" };
+export const SYSTEM_ENVIRONMENT = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" };
 
 function errorCode(error: unknown): string | undefined {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;

@@ -27,7 +27,7 @@ import { SecretMaterial } from "../domain/secrets";
 import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
 import { ended, errorCode } from "./failures";
 import type { WorkerSystem } from "./inspect";
-import { writeRootFile } from "./root-files";
+import { writeReadableFile } from "./readable-files";
 import { AS_FACTORY, FACTORY_HOME } from "./runtime-account";
 import { AWS_ENV, readSecretValue } from "./secret-value";
 
@@ -192,7 +192,7 @@ async function writeManagedSettings(
   subject: EnrollmentId | "log_archive",
 ): Promise<void> {
   try {
-    await writeRootFile(join(system.root, CLAUDE_MANAGED_SETTINGS), text);
+    await writeReadableFile(join(system.root, CLAUDE_MANAGED_SETTINGS), text);
   } catch (error) {
     throw new Refused(
       subject,

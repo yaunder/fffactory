@@ -7,9 +7,9 @@ a lifecycle action. The operator's CLI drives installation, activity, reload,
 restart and health through the `ControlPlane` port
 (`src/application/control-plane.ts`, `src/infrastructure/paseo-control-plane.ts`);
 on the worker, the `ExecutionBackend`'s Paseo adapter (`src/host/paseo-backend.ts`)
-runs these programs. Only those adapters name them, and the Paseo trigger and its
-reconciler (`src/host/paseo-trigger.ts`, `assets/steps/dispatch/dispatch-schedule.sh`)
-name `paseo-auth.sh`; #93's quarantined operator text naming `paseo.service` aside.
+runs these programs, its legacy dispatch schedule's removal (`paseoLegacySchedule`) through
+`paseo-auth.sh` too. Only those adapters name them; #93's quarantined operator text naming
+`paseo.service` aside.
 Spec: [docs/specs/control-plane.md](../../../docs/specs/control-plane.md).
 
 - `setup-host.sh` refuses a Node.js below the pin's floor, installs the pinned Paseo

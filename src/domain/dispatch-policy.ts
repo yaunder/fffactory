@@ -534,7 +534,7 @@ export function targetsDispatchSummary(
   };
 }
 
-/** The adoption-only run's report. */
+/** The FFFlow adoption check's report over the foreman's repositories (`rootAdoption`). */
 export interface AdoptionReport {
   readonly adoption: "passed" | "failed";
   readonly failed_repositories: readonly string[];
@@ -543,4 +543,3 @@ export interface AdoptionReport {
 const json = (value: unknown) => JSON.stringify(value, null, 2);
 
 export const dispatchSummaryJson = (summary: TargetsDispatchSummary) => json(summary);
-export const adoptionReportJson = (report: AdoptionReport) => json(report);

@@ -644,19 +644,19 @@ fails.
   "host": "builder-1",
   "dispatch": {
     "enabled": true,
-    "cron": "*/15 * * * *",
-    "timezone": "UTC",
+    "interval": "15min",
     "provider": "claude",
     "model": "claude-sonnet-5",
-    "mode": "default",
-    "cwd": "/home/factory"
+    "mode": "default"
   }
 }
 ```
 
 Every dispatch field is required when `enabled` is true; nothing is
-defaulted. `provider`, `model` and `mode` apply to the schedule's dispatch
-agent and to every epic or issue agent it starts; with `mode` `default`, those agents
+defaulted. `interval`, the foreman's tick cadence, is a systemd time span of
+`s`, `min` and `h` components from 1min to 24h, such as `15min` or
+`1h 30min`. `provider`, `model` and `mode` apply to every epic or issue
+agent the foreman's tick starts; with `mode` `default`, those agents
 ask for permissions through Paseo, to be answered from an enrolled client.
 Then `fffactory validate`, `fffactory plan`, and, once the plan is approved,
 `fffactory apply --plan-id ID`.
@@ -665,15 +665,16 @@ Then `fffactory validate`, `fffactory plan`, and, once the plan is approved,
 places no repositories, while the hosts placing them take the work
 ([instance configuration §A host that runs only the foreman](docs/specs/instance-configuration.md#a-host-that-runs-only-the-foreman)).
 Declare it as any other host, with no `repositories`, and bring it up through
-steps 6 to 9 as a worker: it runs Paseo, whose schedule runs the dispatcher,
-and the foreman reaches it as a target. Completeness still asks its
+steps 6 to 9 as a worker: it runs Paseo and the foreman's tick timer, which
+runs the dispatcher, and the foreman reaches it as a target. Completeness still asks its
 `instance_type`, `root_volume_gib`, `lanes` and `paseo_password_secret`;
 placing nothing, it never takes work, so `{ "epic": 0, "issue": 0 }` lanes say
 so. The dispatcher reads GitHub there with the factory-wide GitHub credential:
 `credentials.github_token_secret`, delivered when set and its
 `interactive_logins` does not list `github`, or else a human's `gh` login. The
-dispatch schedule's agent runs there with `foreman.dispatch`'s provider, so
-enroll its accounts as step 8 does. The second grant of [step 5](#5-prepare-the-tailnet)
+tick runs no agent there: the runs it launches use `foreman.dispatch`'s
+provider on the workers that take them, so enroll that provider's accounts on
+those workers as step 8 does. The second grant of [step 5](#5-prepare-the-tailnet)
 already lets it reach every worker on `tcp:6767`. Its `repository_sync` gate
 passes, placing nothing; `ffflow_adoption` checks every repository placed on
 any worker, on the foreman's node
@@ -729,7 +730,7 @@ host.
 
 Apply the `ready` label to an open FFFlow epic issue (labelled `ffflow-epic`
 by `plan-capture`) in a placed repository. On its
-next scheduled run the dispatcher starts one Paseo agent in its own worktree
+next tick the dispatcher starts one Paseo agent in its own worktree
 running `/fff:work-epic <id>`, which ends by opening a pull request. Watch it
 from any enrolled Paseo client. Nothing in the factory merges: review and
 merge the pull request yourself.
@@ -808,7 +809,7 @@ summary lists the worker under `unknown` with why, and the work of
 repositories it does not place proceeds
 ([dispatch §Choosing a target](docs/specs/dispatch.md#choosing-a-target)).
 
-Resolve the cause; the next scheduled run considers the work again. Never
+Resolve the cause; the next tick considers the work again. Never
 start an agent by hand to work around a skip.
 
 ## 13. Connect an MCP client to the foreman
@@ -819,7 +820,8 @@ tagged device. **Spec:**
 
 The foreman serves read-only MCP tools from its host, `foreman.host` in
 factory.json: `runs_across_workers`, `stuck_agents` (each waiting agent and
-what it waits on) and `dispatch_status`. A worker the foreman cannot read is
+what it waits on) and `dispatch_status` (with the last tick and its timer's next
+run; `none` before the first tick). A worker the foreman cannot read is
 unknown in their answers, never empty. In the MCP client, add a server using
 the streamable HTTP transport at:
 
@@ -882,7 +884,7 @@ apply`. Finished agents never defer it. A worker on a release from before
 fffactory's agent states is deferred for good: apply names how to replace it
 (check its work by hand, `fffactory worker terminate KEY --keep --force`, then
 `fffactory apply`). Live
-changes such as the dispatch schedule or repositories never restart Paseo
+changes such as the dispatch timer or repositories never restart Paseo
 ([control plane §Pre-activation deferral](docs/specs/control-plane.md#pre-activation-deferral)).
 
 ### Renew or remove an API credential
@@ -922,7 +924,10 @@ from a factory.json of schema version 1, which `upgrade` migrates with the pin
 move ([plan and apply §From schema version 1](docs/specs/plan-apply.md#from-schema-version-1)):
 the review shows which host's `hosts[].dispatch` becomes the
 [foreman](docs/specs/foreman.md) and which settings are dropped, and that every
-host is given `"lanes": { "epic": 1, "issue": 1 }`, the slots dispatch had, and once
+host is given `"lanes": { "epic": 1, "issue": 1 }`, the slots dispatch had. The
+foreman's cron becomes its `interval` (`*/15 * * * *` becomes `15min`, `* * * * *`
+`1min`) and its `timezone` and `cwd` are dropped; any other cron refuses the upgrade,
+naming the form it must take. Once
 approved the schema-1 text is kept beside factory.json as
 `factory.json.schema-1.bak`. If several hosts declare `hosts[].dispatch`, the
 upgrade is refused naming them: with the pinned release, keep `dispatch` on the
@@ -934,6 +939,15 @@ Installing the newer release replaced the pinned one in place. If `upgrade` is
 refused, reinstall the pinned release (install.sh with
 `FFFACTORY_VERSION=<pin>`, as in [step 1](#1-install-fffactory)) to keep
 operating the factory until the cause is resolved.
+
+After an upgrade from a release whose dispatch ran from a Paseo schedule (any
+before 0.1.0), check the cutover with `fffactory status`. The foreman's host
+reports dispatch `active` only once the legacy `factory-dispatch` schedule and
+dispatch skill are gone and `fffactory-foreman-tick.timer` is enabled, and its
+`Tick:` line shows the first tick about a minute after the apply
+([dispatch trigger §The cutover](docs/specs/dispatch-trigger.md#the-cutover)).
+An agent still busy on a worker defers that worker's install; rerun
+`fffactory apply` once it is idle.
 
 ### An interrupted operation
 

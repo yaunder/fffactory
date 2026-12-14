@@ -9,7 +9,7 @@ import { join } from "node:path";
 import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
 import { ended, errorCode } from "./failures";
 import type { WorkerSystem } from "./inspect";
-import { writeRootFile } from "./root-files";
+import { writeReadableFile } from "./readable-files";
 
 export const SYSTEMCTL = "/usr/bin/systemctl";
 /** systemctl's whole environment: no pager, no colors, nothing of root's. */
@@ -63,7 +63,7 @@ export type Systemctl = ReturnType<typeof systemctl>;
 /** Writes root's `path` under the worker's `root`, whole or not at all, 0644. */
 export async function write(root: string, path: string, text: string): Promise<void> {
   try {
-    await writeRootFile(join(root, path), text);
+    await writeReadableFile(join(root, path), text);
   } catch (error) {
     throw new Refused(`writing ${path} failed (${errorCode(error)})`);
   }

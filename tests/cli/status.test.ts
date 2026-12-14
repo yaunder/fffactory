@@ -21,6 +21,7 @@ import {
   readyWorker,
   verification,
 } from "../support/fake-workers";
+import type { InspectedTick } from "../../src/domain/foreman-tick";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
 import { MemoryLockStore } from "../support/memory-lock-store";
 import expected from "./fixtures/status-report.json";
@@ -672,13 +673,91 @@ describe("fffactory status, the foreman (status §Foreman)", () => {
     );
     // Reported, never judged: every worker ready, the report is ready.
     expect(await run(["status"], context)).toBe(0);
-    expect(out.slice(-5)).toEqual([
+    expect(out.slice(-6)).toEqual([
       "",
       "Foreman: builder-1 · service active · reads 1/2 workers",
+      "  Tick: none yet · timer not enabled, inactive, no next run",
       "  builder-2: unknown (Paseo could not be reached)",
       "",
       "Ready: all 2 workers are ready.",
     ]);
+  });
+
+  test("one line for its last tick and the next run; a failed tick never changes the exit code", async () => {
+    const tick: InspectedTick = {
+      last: {
+        state: "recorded",
+        started: "2026-12-13T10:00:00.000Z",
+        finished: "2026-12-13T10:00:03.000Z",
+        outcome: "failed",
+      },
+      timer: { enabled: true, active: "active", next: "2026-12-13T10:15:03.000Z" },
+    };
+    const targets = { "builder-1": null, "builder-2": null };
+    const { context, out } = foremanScenario(foremanInspectionAnswer(B1, targets, "active", tick));
+    expect(await run(["status"], context)).toBe(0);
+    expect(out.slice(-4)).toEqual([
+      "Foreman: builder-1 · service active · reads 2/2 workers",
+      "  Tick: last failed, finished 2026-12-13T10:00:03.000Z · timer enabled, active, next 2026-12-13T10:15:03.000Z",
+      "",
+      "Ready: all 2 workers are ready.",
+    ]);
+    const json = foremanScenario(foremanInspectionAnswer(B1, targets, "active", tick));
+    expect(await run(["status", "--json"], json.context)).toBe(0);
+    const document = JSON.parse(json.out[0] ?? "");
+    expect(schemaAccepts(document)).toBe(true);
+    expect(document.status).toBe("ready");
+    expect(document.foreman.tick).toEqual({
+      last: {
+        state: "recorded",
+        outcome: "failed",
+        started: "2026-12-13T10:00:00.000Z",
+        finished: "2026-12-13T10:00:03.000Z",
+        reason: null,
+      },
+      timer: { enabled: true, active: "active", next: "2026-12-13T10:15:03.000Z" },
+    });
+  });
+
+  test("an older foreman's inspection without the tick: unknown, its JSON tick null", async () => {
+    const targets = { "builder-1": null, "builder-2": null };
+    const answer = () => foremanInspectionAnswer(B1, targets, "active", null);
+    const { context, out } = foremanScenario(answer());
+    expect(await run(["status"], context)).toBe(0);
+    expect(out).toContain("  Tick: unknown (its inspection does not report the tick)");
+    const json = foremanScenario(answer());
+    expect(await run(["status", "--json"], json.context)).toBe(0);
+    const document = JSON.parse(json.out[0] ?? "");
+    expect(schemaAccepts(document)).toBe(true);
+    expect(document.foreman.tick).toBeNull();
+  });
+
+  test("a last tick it cannot read, with why, in its line and its JSON", async () => {
+    const tick: InspectedTick = {
+      last: { state: "unreadable", reason: "last-tick.json could not be read (EACCES)" },
+      timer: { enabled: null, active: "unknown", next: null },
+    };
+    const targets = { "builder-1": null, "builder-2": null };
+    const answer = () => foremanInspectionAnswer(B1, targets, "active", tick);
+    const { context, out } = foremanScenario(answer());
+    expect(await run(["status"], context)).toBe(0);
+    expect(out).toContain(
+      "  Tick: last unknown (last-tick.json could not be read (EACCES)) · timer unknown",
+    );
+    const json = foremanScenario(answer());
+    expect(await run(["status", "--json"], json.context)).toBe(0);
+    const document = JSON.parse(json.out[0] ?? "");
+    expect(schemaAccepts(document)).toBe(true);
+    expect(document.foreman.tick).toEqual({
+      last: {
+        state: "unreadable",
+        outcome: null,
+        started: null,
+        finished: null,
+        reason: "last-tick.json could not be read (EACCES)",
+      },
+      timer: { enabled: null, active: "unknown", next: null },
+    });
   });
 
   test("reading every worker, one line", async () => {
@@ -705,6 +784,10 @@ describe("fffactory status, the foreman (status §Foreman)", () => {
         { key: "builder-1", state: "readable", reason: null },
         { key: "builder-2", state: "unknown", reason: "Paseo could not be reached" },
       ],
+      tick: {
+        last: { state: "none", outcome: null, started: null, finished: null, reason: null },
+        timer: { enabled: false, active: "inactive", next: null },
+      },
     });
   });
 
@@ -718,7 +801,12 @@ describe("fffactory status, the foreman (status §Foreman)", () => {
     expect(await run(["status", "--json"], json.context)).toBe(0);
     const document = JSON.parse(json.out[0] ?? "");
     expect(schemaAccepts(document)).toBe(true);
-    expect(document.foreman).toMatchObject({ state: "unknown", service: "unknown", targets: null });
+    expect(document.foreman).toMatchObject({
+      state: "unknown",
+      service: "unknown",
+      targets: null,
+      tick: null,
+    });
   });
 
   test("none placed: its line says so and JSON's foreman is null", async () => {
@@ -749,9 +837,54 @@ describe("fffactory status, the foreman (status §Foreman)", () => {
       service: "active",
       reason: null,
       targets: [],
+      tick: null,
     };
     const document = (foreman: unknown) => ({ ...expected, foreman });
     expect(schemaAccepts(document(base))).toBe(true);
+    const timer = { enabled: true, active: "active", next: "2026-12-13T10:15:03.000Z" };
+    const last = {
+      state: "recorded",
+      outcome: "skipped",
+      started: "2026-12-13T10:00:00.000Z",
+      finished: "2026-12-13T10:00:03.000Z",
+      reason: null,
+    };
+    expect(schemaAccepts(document({ ...base, tick: { last, timer } }))).toBe(true);
+    expect(
+      schemaAccepts(document({ ...base, tick: { last: { ...last, outcome: null }, timer } })),
+    ).toBe(false);
+    expect(
+      schemaAccepts(document({ ...base, tick: { last: { ...last, reason: "x" }, timer } })),
+    ).toBe(false);
+    const none = { state: "none", outcome: null, started: null, finished: null, reason: null };
+    expect(schemaAccepts(document({ ...base, tick: { last: none, timer } }))).toBe(true);
+    expect(
+      schemaAccepts(document({ ...base, tick: { last: { ...none, outcome: "failed" }, timer } })),
+    ).toBe(false);
+    const unreadable = {
+      ...none,
+      state: "unreadable",
+      reason: "last-tick.json could not be read (EACCES)",
+    };
+    expect(schemaAccepts(document({ ...base, tick: { last: unreadable, timer } }))).toBe(true);
+    expect(
+      schemaAccepts(document({ ...base, tick: { last: { ...unreadable, reason: null }, timer } })),
+    ).toBe(false);
+    expect(
+      schemaAccepts(document({ ...base, tick: { last, timer: { ...timer, active: "running" } } })),
+    ).toBe(false);
+    expect(
+      schemaAccepts(
+        document({
+          ...base,
+          state: "unknown",
+          service: "unknown",
+          reason: "x",
+          targets: null,
+          tick: { last, timer },
+        }),
+      ),
+    ).toBe(false);
     expect(schemaAccepts(document({ ...base, reason: "x" }))).toBe(false);
     expect(schemaAccepts(document({ ...base, targets: null }))).toBe(false);
     expect(schemaAccepts(document({ ...base, state: "unknown", reason: "x", targets: null }))).toBe(

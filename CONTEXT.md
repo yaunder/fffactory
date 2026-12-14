@@ -11,7 +11,7 @@ from factory.json and a pinned release.
 
 | Layer | What it is | In the factory |
 | --- | --- | --- |
-| Orchestration | Whatever assigns work to agents, tracks how it is going, and decides what happens next | Three peer parts: [dispatch](#dispatch) policy and the [trigger](#trigger) on the [foreman](#foreman)'s host, and the [execution backend](#execution-backend) on each worker. Paseo is the trigger and the execution backend today, and its apps on phone and laptop the supervision path. |
+| Orchestration | Whatever assigns work to agents, tracks how it is going, and decides what happens next | Three peer parts: [dispatch](#dispatch) policy and the [trigger](#trigger) on the [foreman](#foreman)'s host, and the [execution backend](#execution-backend) on each worker. The trigger is the foreman's systemd timer; Paseo is the execution backend today, and its apps on phone and laptop the supervision path. |
 | Harness | The coding agent itself | Claude Code and Codex at pinned versions, with the FFFlow plugin |
 | Dev environment | What the agent needs to build and test | Packages, user accounts, and the repositories placed on the worker |
 | Compute | Where the agent runs | EC2 instances defined in Terraform, reached over Tailscale |
@@ -76,8 +76,9 @@ The selection and launch of eligible work within the factory's execution capacit
 ### Trigger
 
 What starts dispatch on a worker, and when: a schedule or an explicit
-invocation. It decides nothing about what may run; that is dispatch's. Paseo's
-schedule is the first trigger
+invocation. It decides nothing about what may run; that is dispatch's. The
+foreman's tick timer, a systemd timer on the foreman's host running `fffactory
+host foreman tick`, is the trigger
 ([dispatch trigger](docs/specs/dispatch-trigger.md)).
 
 **Avoid:** Dispatch when the intended meaning is only when it runs.

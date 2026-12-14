@@ -12,11 +12,7 @@ import { verificationJson } from "../../src/domain/readiness";
 import { repositoryInspectionJson } from "../../src/domain/repository-placement";
 import { type Agent, activityJson, controlPlaneActionJson } from "../../src/domain/control-plane";
 import { dispatchAdoptionJson, dispatchInspectionJson } from "../../src/domain/dispatch-projection";
-import {
-  adoptionReportJson,
-  type TargetsDispatchSummary,
-  dispatchSummaryJson,
-} from "../../src/domain/dispatch-policy";
+import { type TargetsDispatchSummary, dispatchSummaryJson } from "../../src/domain/dispatch-policy";
 import {
   NOT_PLACED,
   PREPARATION_HOLD_MS,
@@ -24,7 +20,7 @@ import {
   parsePreparation,
   preparationJson,
 } from "../../src/domain/dispatch-preparation";
-import type { DispatchPreparation, DispatchTick } from "../../src/host/dispatcher";
+import type { DispatchPreparation, ForemanTickRun } from "../../src/host/dispatcher";
 import { type WorkInspection, workInspectionJson } from "../../src/domain/work-inspection";
 import type { CollectionReport } from "../../src/host/collect";
 import type { HostCollection } from "../../src/host/collection";
@@ -93,21 +89,16 @@ describe("fffactory host inspect", () => {
       "       fffactory host control-plane (activity | install | reload | restart)",
     );
     expect(out).toContain("       fffactory host dispatch (adoption | reconcile | inspect)");
-    expect(out).toContain("       fffactory host dispatch run [--adoption-only]");
     expect(out).toContain("       fffactory host work inspect");
     expect(out).toContain("       fffactory host agents --json");
     expect(out).toContain("       fffactory host collect --once");
     expect(out).toContain("       fffactory host foreman serve");
-    const dispatchRun = out.findIndex((line) => line.startsWith("  dispatch run "));
-    expect(out[dispatchRun + 1]).toContain("each ready FFFlow epic and standalone issue");
-    expect(out[dispatchRun + 2]).toContain("on a worker placing its repository with a free slot");
-    expect(out[dispatchRun + 4]).toContain("FFFlow adoption of the foreman's configuration's");
   });
 });
 
 describe("fffactory host work (host protocol §work inspect)", () => {
   const document: WorkInspection = {
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: HOST,
     complete: true,
     repositories: [],
@@ -142,7 +133,7 @@ describe("fffactory host work (host protocol §work inspect)", () => {
 describe("fffactory host dispatch", () => {
   test("exposes only the versioned fixed adoption, reconcile and inspection operations", async () => {
     const pending = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       state: "pending" as const,
       blockers: ["github_credential" as const],
       changed: true,
@@ -150,13 +141,13 @@ describe("fffactory host dispatch", () => {
     const worker = fakeWorker(inspection(HOST), {
       isRoot: () => true,
       adoption: async () => ({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         failed_repositories: ["product"],
       }),
       reconcileDispatch: async () => pending,
       inspectDispatch: async () => ({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "active",
         blockers: [],
         changed: false,
@@ -166,7 +157,7 @@ describe("fffactory host dispatch", () => {
     expect(await run(["host", "dispatch", "adoption"], adoption.context)).toBe(2);
     expect(adoption.out).toEqual([
       dispatchAdoptionJson({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         failed_repositories: ["product"],
       }),
@@ -198,130 +189,32 @@ describe("fffactory host dispatch", () => {
   });
 });
 
-describe("fffactory host dispatch run (dispatch §The dispatcher)", () => {
-  const SUMMARY: TargetsDispatchSummary = {
-    host: "test-host",
-    cap: { host: { epic: 1, issue: 1 }, other: { epic: 2, issue: 0 } },
-    running: { host: { epic: 0, issue: 1 }, other: { epic: 0, issue: 0 } },
-    unknown: [{ key: "third" as HostKey, reason: "Paseo could not be reached" }],
-    considered: [{ repository: "product", epic: 101 }],
-    skipped: [],
-    started: [
-      { repository: "product", epic: 101, target: "other" as HostKey, agent_id: "agent-1" },
-    ],
-    running_after: { host: { epic: 0, issue: 1 }, other: { epic: 1, issue: 0 } },
-  };
-
-  function dispatching(tick: DispatchTick, isRoot = false) {
-    const calls: boolean[] = [];
-    const worker = fakeWorker(inspection(HOST), {
-      isRoot: () => isRoot,
-      runDispatch: async (adoptionOnly) => {
-        calls.push(adoptionOnly);
-        return tick;
-      },
-    });
-    return { ...harness(new MemoryInstanceStore(), {}, { worker }), calls };
-  }
-
-  test("prints the tick's summary as the Python dispatcher did, exit 0", async () => {
-    const cli = dispatching({ kind: "dispatched", summary: SUMMARY });
-    expect(await run(["host", "dispatch", "run"], cli.context)).toBe(0);
-    expect(cli.out).toEqual([dispatchSummaryJson(SUMMARY)]);
-    expect(cli.err).toEqual([]);
-    expect(cli.calls).toEqual([false]);
-  });
-
-  test("prints each target's slots per lane, its cap and how many ran before and after, the targets it could not read apart, and where each run started", async () => {
-    const cli = dispatching({ kind: "dispatched", summary: SUMMARY });
-    expect(await run(["host", "dispatch", "run"], cli.context)).toBe(0);
-    const printed = JSON.parse(cli.out.join("\n"));
-    expect(printed).toEqual({
-      host: "test-host",
-      cap: { host: { epic: 1, issue: 1 }, other: { epic: 2, issue: 0 } },
-      running: { host: { epic: 0, issue: 1 }, other: { epic: 0, issue: 0 } },
-      unknown: [{ key: "third", reason: "Paseo could not be reached" }],
-      considered: [{ repository: "product", epic: 101 }],
-      skipped: [],
-      started: [{ repository: "product", epic: 101, target: "other", agent_id: "agent-1" }],
-      running_after: { host: { epic: 0, issue: 1 }, other: { epic: 1, issue: 0 } },
-    });
-    expect(Object.keys(printed)).toEqual([
-      "host",
-      "cap",
-      "running",
-      "unknown",
-      "considered",
-      "skipped",
-      "started",
-      "running_after",
-    ]);
-  });
-
-  test("prints a standalone issue's entries with `issue: N` where an epic's carry `epic: N`", async () => {
-    const summary: TargetsDispatchSummary = {
-      ...SUMMARY,
-      considered: [
-        { repository: "product", epic: 101 },
-        { repository: "product", issue: 7 },
-      ],
-      skipped: [{ repository: "product", epic: 101, reason: "host cap reached" }],
-      started: [
-        { repository: "product", issue: 7, target: "host" as HostKey, agent_id: "agent-1" },
-      ],
-    };
-    const cli = dispatching({ kind: "dispatched", summary });
-    expect(await run(["host", "dispatch", "run"], cli.context)).toBe(0);
-    expect(cli.out).toEqual([dispatchSummaryJson(summary)]);
-    expect(JSON.parse(cli.out.join("\n"))).toMatchObject({
-      considered: [
-        { repository: "product", epic: 101 },
-        { repository: "product", issue: 7 },
-      ],
-      started: [{ repository: "product", issue: 7, target: "host", agent_id: "agent-1" }],
-    });
-  });
-
-  test.each([
-    ["passed", 0],
-    ["failed", 2],
-  ] as const)(
-    "--adoption-only prints the adoption report, %s exiting %i",
-    async (adoption, code) => {
-      const report = { adoption, failed_repositories: adoption === "failed" ? ["product"] : [] };
-      const cli = dispatching({ kind: "adoption", report });
-      expect(await run(["host", "dispatch", "run", "--adoption-only"], cli.context)).toBe(code);
-      expect(cli.out).toEqual([adoptionReportJson(report)]);
-      expect(cli.calls).toEqual([true]);
-    },
-  );
-
-  test("a failed tick prints nothing on standard output and its reason on one line, exit 1", async () => {
-    const cli = dispatching({ kind: "failed", reason: "another dispatch tick holds its lock" });
-    expect(await run(["host", "dispatch", "run"], cli.context)).toBe(1);
-    expect(cli.out).toEqual([]);
-    expect(cli.err).toEqual(["factory dispatch: another dispatch tick holds its lock"]);
-  });
-
-  test("refuses root, before anything is read", async () => {
-    const cli = dispatching({ kind: "dispatched", summary: SUMMARY }, true);
-    expect(await run(["host", "dispatch", "run"], cli.context)).toBe(1);
-    expect(cli.out).toEqual([]);
-    expect(cli.calls).toEqual([]);
-    expect(cli.err).toEqual([
-      "fffactory host dispatch run: run it as factory, never root; the dispatch skill runs it",
-    ]);
-  });
-
-  test("takes no other argument", async () => {
-    for (const args of [
-      ["host", "dispatch", "run", "extra"],
-      ["host", "dispatch", "run", "--manifest", "x"],
-    ]) {
-      const cli = dispatching({ kind: "dispatched", summary: SUMMARY });
-      expect(await run(args, cli.context)).toBe(1);
-      expect({ out: cli.out, calls: cli.calls }).toEqual({ out: [], calls: [] });
+describe("fffactory host dispatch run, removed (dispatch §The dispatcher)", () => {
+  test("is no longer a command: as factory it is the activator's word, refused, and as root an unknown action, asking the worker nothing", async () => {
+    for (const [root, refusal] of [
+      [false, "fffactory: host dispatch runs only through the activator"],
+      [true, "fffactory: name a dispatch action"],
+    ] as const) {
+      for (const args of [
+        ["host", "dispatch", "run"],
+        ["host", "dispatch", "run", "--adoption-only"],
+      ]) {
+        const worker = fakeWorker(inspection(HOST), { isRoot: () => root });
+        const cli = harness(new MemoryInstanceStore(), {}, { worker });
+        expect(await run(args, cli.context)).toBe(1);
+        expect(cli.out).toEqual([]);
+        expect(cli.err).toEqual(
+          args.length === 3 ? [refusal] : [expect.stringContaining("--adoption-only")],
+        );
+      }
     }
+  });
+
+  test("the usage names no dispatch run", async () => {
+    const { context, out } = harness(new MemoryInstanceStore());
+    expect(await run(["host", "--help"], context)).toBe(0);
+    expect(out.some((line) => line.includes("dispatch run"))).toBe(false);
+    expect(out.some((line) => line.includes("dispatch skill"))).toBe(false);
   });
 });
 
@@ -706,7 +599,7 @@ describe("fffactory host collect (host protocol §collect)", () => {
 
 describe("fffactory host repositories", () => {
   test("reads the persisted result without root", async () => {
-    const result = { protocol_version: 1 as const, state: "synchronized" as const, unmanaged: [] };
+    const result = { protocol_version: 2 as const, state: "synchronized" as const, unmanaged: [] };
     const { context, out } = harness(
       new MemoryInstanceStore(),
       {},
@@ -718,7 +611,7 @@ describe("fffactory host repositories", () => {
 
   test("applies only through the worker endpoint and reports an unresolved result", async () => {
     const result = {
-      protocol_version: 1 as const,
+      protocol_version: 2 as const,
       state: "unresolved" as const,
       unmanaged: ["github.com/yaunder/old"],
     };
@@ -741,7 +634,7 @@ const AGENTS: readonly Agent[] = [
 function applied(state: "succeeded" | "failed"): HostApplyResult {
   const steps = pendingSteps().map((step) => ({ ...step, status: "succeeded" as const }));
   return {
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: HOST,
     state,
     release: "0.3.0",
@@ -770,7 +663,7 @@ describe("fffactory host apply (host protocol §apply)", () => {
 
   test("exits 1 with the document when the install failed or was refused", async () => {
     const refusal: HostApplyResult = {
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: HOST,
       state: "refused",
       reason: "not_root",
@@ -873,9 +766,112 @@ describe("fffactory host foreman serve (foreman §The MCP surface)", () => {
   });
 });
 
+describe("fffactory host foreman tick (host protocol §foreman tick)", () => {
+  const STARTED = "2026-12-13T10:00:00.000Z";
+  const FINISHED = "2026-12-13T10:00:42.000Z";
+  const SUMMARY: TargetsDispatchSummary = {
+    host: "test-host",
+    cap: { host: { epic: 1, issue: 1 } },
+    running: { host: { epic: 0, issue: 0 } },
+    unknown: [],
+    considered: [{ repository: "product", epic: 101 }],
+    skipped: [],
+    started: [{ repository: "product", epic: 101, target: "host" as HostKey, agent_id: "agent-1" }],
+    running_after: { host: { epic: 1, issue: 0 } },
+  };
+
+  function ticking(result: ForemanTickRun, root = false) {
+    let ran = 0;
+    const worker = fakeWorker(inspection(HOST), {
+      isRoot: () => root,
+      runForemanTick: async () => {
+        ran += 1;
+        return result;
+      },
+    });
+    return { cli: harness(new MemoryInstanceStore(), {}, { worker }), ran: () => ran };
+  }
+
+  test("prints a dispatched tick's summary across targets as indented JSON, exit 0", async () => {
+    const { cli, ran } = ticking({
+      tick: { started: STARTED, finished: FINISHED, outcome: "dispatched", summary: SUMMARY },
+    });
+    expect(await run(["host", "foreman", "tick"], cli.context)).toBe(0);
+    expect(cli.out).toEqual([dispatchSummaryJson(SUMMARY)]);
+    expect(cli.err).toEqual([]);
+    expect(ran()).toBe(1);
+  });
+
+  test("a skipped tick, the lock held, says why on standard output, exit 0", async () => {
+    const { cli } = ticking({
+      tick: {
+        started: STARTED,
+        finished: STARTED,
+        outcome: "skipped",
+        reason: "another dispatch tick holds its lock",
+      },
+    });
+    expect(await run(["host", "foreman", "tick"], cli.context)).toBe(0);
+    expect(cli.out).toEqual([
+      "fffactory host foreman tick: skipped: another dispatch tick holds its lock",
+    ]);
+    expect(cli.err).toEqual([]);
+  });
+
+  test("a failed tick prints its reason on one line on standard error, nothing on standard output, exit 1", async () => {
+    const { cli } = ticking({
+      tick: {
+        started: STARTED,
+        finished: FINISHED,
+        outcome: "failed",
+        reason: "invalid JSON from gh: unexpected token",
+      },
+    });
+    expect(await run(["host", "foreman", "tick"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host foreman tick: invalid JSON from gh: unexpected token",
+    ]);
+  });
+
+  test("a tick it could not record still prints its outcome, then why on standard error, exit 1", async () => {
+    const { cli } = ticking({
+      tick: { started: STARTED, finished: FINISHED, outcome: "dispatched", summary: SUMMARY },
+      unrecorded: "last-tick.json could not be written (EACCES)",
+    });
+    expect(await run(["host", "foreman", "tick"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([dispatchSummaryJson(SUMMARY)]);
+    expect(cli.err).toEqual([
+      "fffactory host foreman tick: the tick was not recorded: last-tick.json could not be written (EACCES)",
+    ]);
+  });
+
+  test("refuses root before anything runs: its service runs it as factory", async () => {
+    const { cli, ran } = ticking(
+      { tick: { started: STARTED, finished: STARTED, outcome: "failed", reason: "unused" } },
+      true,
+    );
+    expect(await run(["host", "foreman", "tick"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.err).toEqual([
+      "fffactory host foreman tick: run it as factory, never root; its timer runs it",
+    ]);
+    expect(ran()).toBe(0);
+  });
+
+  test("takes no arguments", async () => {
+    const { cli, ran } = ticking({
+      tick: { started: STARTED, finished: STARTED, outcome: "skipped", reason: "unused" },
+    });
+    expect(await run(["host", "foreman", "tick", "--json"], cli.context)).toBe(1);
+    expect(cli.out).toEqual([]);
+    expect(ran()).toBe(0);
+  });
+});
+
 describe("fffactory host foreman inspect (host protocol §foreman inspect)", () => {
   const INSPECTED: ForemanInspection = {
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: HOST,
     service: "active",
     configuration: { state: "read" },

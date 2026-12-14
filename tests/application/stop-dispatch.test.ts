@@ -27,7 +27,7 @@ function address(): WorkerAddress {
 }
 
 const reconciled = (changed: boolean): DispatchInspection => ({
-  protocol_version: 1,
+  protocol_version: 2,
   state: "not_requested",
   blockers: [],
   changed,
@@ -56,7 +56,7 @@ describe("stopping dispatch on a worker", () => {
     );
   });
 
-  test("is already stopped when the worker held that projection and no schedule", async () => {
+  test("is already stopped when the worker held that projection and no trigger", async () => {
     expect((await stopping(dispatchAnswer(reconciled(false)))).result).toEqual({
       kind: "already_stopped",
     });
@@ -66,27 +66,27 @@ describe("stopping dispatch on a worker", () => {
     {
       case: "an unreachable worker",
       answer: { kind: "unreachable", reason: "the connection timed out" } as HostCommandOutcome,
-      reason: "dispatch schedule reconcile unreachable",
+      reason: "dispatch reconcile unreachable",
     },
     {
-      case: "a schedule that did not reconcile",
+      case: "a trigger that did not reconcile",
       answer: dispatchAnswer({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         blockers: [],
-        reason: "dispatch schedule did not reconcile",
+        reason: "dispatch did not reconcile",
       }),
-      reason: "dispatch schedule did not reconcile",
+      reason: "dispatch did not reconcile",
     },
     {
       case: "an answer that is not the protocol's",
       answer: { kind: "completed", exitCode: 0, stdout: "Paseo said something" } as const,
-      reason: "dispatch schedule reconcile returned invalid data",
+      reason: "dispatch reconcile returned invalid data",
     },
     {
       case: "a worker reporting dispatch still active",
       answer: dispatchAnswer({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "active",
         blockers: [],
         changed: false,
@@ -96,7 +96,7 @@ describe("stopping dispatch on a worker", () => {
     {
       case: "a worker reporting dispatch pending",
       answer: dispatchAnswer({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "pending",
         blockers: ["paseo_health"],
         changed: true,

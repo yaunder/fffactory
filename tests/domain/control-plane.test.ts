@@ -9,6 +9,7 @@ import {
   controlPlaneActionJson,
   OUTDATED_AGENTS,
   parseActivityDocument,
+  parseVersionOneActivity,
   parseControlPlaneActionDocument,
   type WorkerAgents,
   workerActivity,
@@ -151,27 +152,27 @@ describe("control-plane protocol documents", () => {
     "round-trips the activity document, its activity field the busy rule's %#",
     (agents, activity, list) => {
       const text = activityJson(agents);
-      expect(JSON.parse(text)).toEqual({ protocol_version: 1, activity, agents: list });
+      expect(JSON.parse(text)).toEqual({ protocol_version: 2, activity, agents: list });
       expect(parseActivityDocument(text)).toEqual({ ok: true, document: agents });
     },
   );
 
   test("writes the agents beside the activity field, null when they could not be read", () => {
     expect(JSON.parse(activityJson({ kind: "listed", agents: AGENTS.slice(0, 1) }))).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       activity: { kind: "active", count: 1 },
       agents: [{ id: AGENTS[0]?.id, state: "working", dispatched: true }],
     });
     expect(JSON.parse(activityJson({ kind: "unknown", reason: "not root" }))).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       activity: { kind: "unknown", reason: "not root" },
       agents: null,
     });
   });
 
-  test("refuses an older worker's answer without agents as outdated, never reading its count", () => {
+  test("refuses a document without agents as outdated, never reading its count", () => {
     for (const activity of [{ kind: "active", count: 2 }, { kind: "idle" }])
-      expect(parseActivityDocument(JSON.stringify({ protocol_version: 1, activity }))).toEqual({
+      expect(parseActivityDocument(JSON.stringify({ protocol_version: 2, activity }))).toEqual({
         ok: false,
         kind: "outdated",
       });
@@ -180,7 +181,7 @@ describe("control-plane protocol documents", () => {
   test("an answer without agents whose activity is malformed is invalid, not outdated", () => {
     expect(
       parseActivityDocument(
-        JSON.stringify({ protocol_version: 1, activity: { kind: "surprising" } }),
+        JSON.stringify({ protocol_version: 2, activity: { kind: "surprising" } }),
       ),
     ).toEqual({ ok: false, kind: "invalid", problem: "activity.kind is not a known state" });
   });
@@ -216,7 +217,7 @@ describe("control-plane protocol documents", () => {
     [{ kind: "idle" }, null, "agents is null only when activity is unknown"],
     [{ kind: "unknown", reason: "not root" }, [], "agents is null only when activity is unknown"],
   ])("rejects an invalid agent list %#", (activity, agents, problem) => {
-    const parsed = parseActivityDocument(JSON.stringify({ protocol_version: 1, activity, agents }));
+    const parsed = parseActivityDocument(JSON.stringify({ protocol_version: 2, activity, agents }));
     expect(parsed).toEqual({ ok: false, kind: "invalid", problem });
   });
 
@@ -225,7 +226,7 @@ describe("control-plane protocol documents", () => {
     (result) => {
       expect(parseControlPlaneActionDocument(controlPlaneActionJson(result))).toEqual({
         ok: true,
-        document: { protocol_version: 1, result },
+        document: { protocol_version: 2, result },
       });
     },
   );
@@ -238,7 +239,7 @@ describe("control-plane protocol documents", () => {
     [{ kind: "surprising" }, "known state"],
   ])("rejects invalid activity %#", (activity, problem) => {
     const parsed = parseActivityDocument(
-      JSON.stringify({ protocol_version: 1, activity, agents: [] }),
+      JSON.stringify({ protocol_version: 2, activity, agents: [] }),
     );
     expect(parsed.ok).toBe(false);
     if (!parsed.ok && parsed.kind === "invalid") expect(parsed.problem).toContain(problem);
@@ -249,8 +250,61 @@ describe("control-plane protocol documents", () => {
     [{ kind: "failed", reason: "" }, "short reason"],
     [{ kind: "surprising" }, "known state"],
   ])("rejects invalid action %#", (result, problem) => {
-    const parsed = parseControlPlaneActionDocument(JSON.stringify({ protocol_version: 1, result }));
+    const parsed = parseControlPlaneActionDocument(JSON.stringify({ protocol_version: 2, result }));
     expect(parsed.ok).toBe(false);
     if (!parsed.ok && parsed.kind === "invalid") expect(parsed.problem).toContain(problem);
+  });
+});
+
+describe("a version-1 activity answer, read before activation alone (control-plane §Pre-activation deferral)", () => {
+  /** An activity answer as a release speaking host protocol version 1 (0.0.9) writes it. */
+  const versionOne = (activity: unknown, agents?: unknown) =>
+    JSON.stringify(
+      { protocol_version: 1, activity, ...(agents === undefined ? {} : { agents }) },
+      null,
+      2,
+    );
+
+  test("reads its agents by the same rules: listed, or unknown for its reason", () => {
+    expect(parseVersionOneActivity(versionOne({ kind: "active", count: 2 }, AGENTS))).toEqual({
+      ok: true,
+      document: { kind: "listed", agents: AGENTS },
+    });
+    expect(parseVersionOneActivity(versionOne({ kind: "idle" }, []))).toEqual({
+      ok: true,
+      document: { kind: "listed", agents: [] },
+    });
+    expect(
+      parseVersionOneActivity(versionOne({ kind: "unknown", reason: "not root" }, null)),
+    ).toEqual({ ok: true, document: { kind: "unknown", reason: "not root" } });
+  });
+
+  test("an answer without agents, from a release before agent states, is outdated, never its count", () => {
+    expect(parseVersionOneActivity(versionOne({ kind: "idle" }))).toEqual({
+      ok: false,
+      kind: "outdated",
+    });
+  });
+
+  test("accepts version 1 alone: any other version is unsupported, a malformed answer invalid", () => {
+    expect(parseVersionOneActivity(activityJson({ kind: "listed", agents: [] }))).toEqual({
+      ok: false,
+      kind: "unsupported_version",
+      version: 2,
+    });
+    expect(parseVersionOneActivity(versionOne({ kind: "idle" }, null))).toEqual({
+      ok: false,
+      kind: "invalid",
+      problem: "agents is null only when activity is unknown",
+    });
+    expect(parseVersionOneActivity("not json")).toMatchObject({ ok: false, kind: "invalid" });
+  });
+
+  test("the version-2 reader still refuses a version-1 answer, naming its version", () => {
+    expect(parseActivityDocument(versionOne({ kind: "idle" }, []))).toEqual({
+      ok: false,
+      kind: "unsupported_version",
+      version: 1,
+    });
   });
 });

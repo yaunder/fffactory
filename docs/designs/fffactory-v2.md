@@ -478,8 +478,7 @@ verification results directly.
 The Linux `fffactory` executable is the worker's protocol endpoint:
 `fffactory host inspect`, `host apply`, and `host verify` exchange versioned
 JSON. The protocol, step ordering, and verifiers are TypeScript. Stable v1
-setup steps, repository synchronization, and the Paseo CLI dispatch run as
-wrapped shell steps. A step is ported to TypeScript only when it is changed for
+setup steps and repository synchronization run as wrapped shell steps. A step is ported to TypeScript only when it is changed for
 another reason; no milestone requires the shell steps to be gone (D3).
 
 For each worker, the CLI:
@@ -535,8 +534,7 @@ remain, but work does not continue automatically.
 
 Every plan therefore classifies changes:
 
-- schedule, repository, dispatch-helper, skill, and many configuration changes
-  are live;
+- repository and many configuration changes are live;
 - reload-safe Paseo configuration uses Paseo's reload behavior;
 - Paseo package, service definition, listen address, password, host reboot, and
   other non-reloadable changes require maintenance.

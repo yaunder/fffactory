@@ -164,52 +164,40 @@ root-owned release. `adoption` runs the dispatcher's adoption check in process
 ([dispatch §Adoption across targets](dispatch.md#adoption-across-targets)): for
 each repository the foreman's configuration (`/etc/fffactory/foreman.json`)
 carries, placed on any target, the active release's FFFlow checker, dropped to
-`factory`; it does not launch work. It answers `{"protocol_version": 1,
+`factory`; it does not launch work. It answers `{"protocol_version": 2,
 "state": "passed" | "failed", "failed_repositories": [...]}`, the keys of the
 repositories that did not pass in the configuration's order, exit 0 when
 passed and 2 when failed; `failed_repositories` is an addition, read as none
 from a release before it. The configuration missing, invalid or another
 host's is an error, exit 1. `reconcile` reads the
 canonical desired dispatch projection from standard input. An active projection
-installs the skill, and removes the Python dispatcher a release before
+removes the Python dispatcher a release before
 [#142](https://github.com/yaunder/fffactory/issues/142) installed at
 `/usr/local/bin/factory-dispatch`; every projection persists the desired and observed
 documents and reconciles the worker's
-[dispatch trigger](dispatch-trigger.md#the-dispatchtrigger-interface), which
-drops to `factory`; a not-requested projection removes the schedule, which is
-also how fffactory stops dispatch outside apply
+[dispatch trigger](dispatch-trigger.md#the-dispatchtrigger-interface), the
+foreman's tick timer, removing any legacy schedule and skill; a not-requested
+projection disables the timer, which is also how fffactory stops dispatch
+outside apply
 ([dispatch §Stopping dispatch](dispatch.md#stopping-dispatch)). `inspect` reads
-that result and checks the real schedule through the trigger, without changing
-it. Exit 2 means a
+that result and checks the real trigger, without changing it. Exit 2 means a
 genuine adoption/readiness pending state; malformed input or reconciliation
 failure exits 1. See [dispatch](dispatch.md).
 
 #### The dispatch projection document
 
 `reconcile` reads, and persists at `/var/lib/fffactory/dispatch.json` for the
-dispatcher, the dispatch projection (`DispatchProjection`,
+foreman's tick, the dispatch projection (`DispatchProjection`,
 `src/domain/dispatch-projection.ts`), as `tests/host/fixtures/dispatch-active.json`
 shows for the foreman's host:
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "requested": true,
   "active": true,
-  "blockers": [],
-  "schedule": {
-    "cron": "*/17 * * * *",
-    "timezone": "America/Chicago",
-    "provider": "codex",
-    "model": "configured-model",
-    "mode": "default",
-    "cwd": "/home/factory"
-  },
-  "lanes": {
-    "epic": 2,
-    "issue": 1
-  }
+  "blockers": []
 }
 ```
 
@@ -219,19 +207,20 @@ shows for the foreman's host:
 | `requested` | factory.json requests dispatch here: true on the [foreman](foreman.md#placement)'s host alone, while its dispatch is enabled. |
 | `active` | Every [dispatch gate](dispatch.md#gate-matrix) passed; only when requested. |
 | `blockers` | The gates keeping requested dispatch inactive; at least one when requested and inactive, none otherwise. |
-| `schedule` | The trigger's schedule (`cron`, `timezone`, `provider`, `model`, `mode`, `cwd`, every one a non-empty string, `cwd` absolute) when requested; `null` otherwise. |
-| `lanes` | The host's slots per lane, its `hosts[].lanes` ([instance configuration](instance-configuration.md#document-schema-version-2)): exactly `epic` and `issue`, each an integer 0 to 16, when requested; `null` otherwise ([dispatch §Capacity](dispatch.md#capacity)). |
 
-The keys come in that order, `epic` before `issue`, two-space indented with a
-final newline, and the parser takes only that canonical text: a missing,
-malformed or out-of-range field, `schedule` or `lanes` present without a
-request or `null` with one, or any other spelling of the same document is
-refused, and `reconcile` persists nothing and asks the trigger nothing (`invalid
-dispatch projection`). Adding `lanes` keeps protocol version 1: the CLI and the
-worker ship together, and apply's dispatch stage runs after the workers stage
-installed the release. A projection an earlier release persisted, without
-`lanes`, fails the dispatcher's tick, launching nothing, until the dispatch
-stage persists the new one ([dispatch §Activation](dispatch.md#activation)).
+The keys come in that order, two-space indented with a final newline, and the
+parser takes only that canonical text: a missing or malformed field, any other
+field, or any other spelling of the same document is refused, and `reconcile`
+persists nothing and asks the trigger nothing (`invalid dispatch projection`).
+The tick's interval and launch settings are the foreman's configuration's
+([foreman §Its configuration](foreman.md#its-configuration)), and every
+target's lanes its targets'. Protocol version 1's projection also carried
+`schedule` (the Paseo schedule's `cron`, `timezone`, `provider`, `model`,
+`mode` and `cwd`) and `lanes`; version 2 removed both
+([#220](https://github.com/yaunder/fffactory/issues/220),
+[Versioning](#versioning)). A projection a release before it persisted fails
+the foreman's tick, launching nothing, until the dispatch stage persists the
+new one ([dispatch §Activation](dispatch.md#activation)).
 The not-requested projection, `tests/host/fixtures/dispatch-not-requested.json`,
 is shown in [dispatch §Stopping dispatch](dispatch.md#stopping-dispatch).
 
@@ -243,7 +232,7 @@ as `tests/host/fixtures/dispatch-registered.json` shows:
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "state": "active",
   "blockers": [],
   "changed": true,
@@ -267,14 +256,14 @@ as `tests/host/fixtures/dispatch-registered.json` shows:
 | --- | --- |
 | `state` | `active`, `pending`, `not_requested` or `failed`; `none` (no result recorded) and `unreadable`, which carry nothing else. |
 | `blockers` | The dispatch gates blocking a pending (or failed) projection; empty for `active` and `not_requested`. |
-| `changed` | Whether reconciling changed the schedule or the release-owned dispatch assets; `active`, `pending` and `not_requested` only. `inspect` reports `false`. |
-| `reason` | A `failed` state's reason, in fffactory's words. |
-| `repository_registration` | Optional, last: what registering the placed checkouts present on disk did ([dispatch §Repository registration](dispatch.md#repository-registration)), the execution backend's document: `backend`, `changed` (whether any checkout was newly registered, apart from the schedule's) and each checkout's `path`, `state` (`registered`, `present`, `failed` with a `reason`, or `not_applicable`). Every `reconcile` of a projection for this worker records it, whatever the state; `inspect` returns the stored one unchanged. Absent when the worker could not read its repository manifest or the registration threw unexpectedly, and from a worker whose release predates registration: no registration. A malformed one reads as absent too, never invalidating the document. It never decides `state`, `blockers`, `changed` or the exit status. |
+| `changed` | Whether reconciling changed the trigger (the foreman's tick timer, or a legacy schedule or skill removed) or removed the retired Python dispatcher; `active`, `pending` and `not_requested` only. `inspect` reports `false`. |
+| `reason` | A `failed` state's reason, in fffactory's words: `dispatch trigger did not reconcile: REASON` from a reconcile, `dispatch trigger differs from its recorded state: REASON` from an inspection, naming what differs, such as `the legacy dispatch schedule remains` ([dispatch trigger §The foreman's tick timer](dispatch-trigger.md#the-foremans-tick-timer)). Printable ASCII on one line, 1 to 400 characters and not blank, as every reason a worker gives the CLI; the CLI reads a `failed` document with any other reason as unreadable, never showing it. |
+| `repository_registration` | Optional, last: what registering the placed checkouts present on disk did ([dispatch §Repository registration](dispatch.md#repository-registration)), the execution backend's document: `backend`, `changed` (whether any checkout was newly registered, apart from the trigger's) and each checkout's `path`, `state` (`registered`, `present`, `failed` with a `reason`, or `not_applicable`). Every `reconcile` of a projection for this worker records it, whatever the state; `inspect` returns the stored one unchanged. Absent when the worker could not read its repository manifest or the registration threw unexpectedly, and from a worker whose release predates registration: no registration. A malformed one reads as absent too, never invalidating the document. It never decides `state`, `blockers`, `changed` or the exit status. |
 
 The keys come in that order. Adding `repository_registration` keeps protocol
 version 1 ([Versioning](#versioning)): the CLI ignores fields it does not know,
-and `tests/host/fixtures/dispatch-before-registration.json`, an older worker's
-answer, still reads. The `WorkflowQueue` adapter returns the parsed document,
+and `tests/host/fixtures/dispatch-before-registration.json`, a document
+without it, still reads. The `WorkflowQueue` adapter returns the parsed document,
 registration included, from `reconcileDispatch`.
 
 Terminate reads a worker's current work through one more, read-only, fixed
@@ -294,23 +283,69 @@ one more, read-only command, run over SSH unprivileged as `fffactory-admin`, as
 /opt/fffactory/current/bin/fffactory host foreman inspect --json
 ```
 
-Four subcommands go neither over SSH nor through the activator, each run as
-`factory`: the dispatch skill runs `host dispatch run`, the foreman's dispatcher
-([dispatch run](#dispatch-run)); the Python dispatcher of a release before it
-runs `host agents` ([agents](#agents)); the log archive's timer runs `host
-collect --once` ([collect](#collect)); and the foreman's service runs `host
-foreman serve` ([foreman serve](#foreman-serve)).
+Five subcommands go neither over SSH nor through the activator, each run as
+`factory`: the foreman's tick service runs `host foreman tick`, the foreman's
+dispatcher ([foreman tick](#foreman-tick)); the foreman runs `host dispatch
+prepare` on a target ([dispatch prepare](#dispatch-prepare)); the Python
+dispatcher of a release before #142 runs `host agents` ([agents](#agents));
+the log archive's timer runs `host collect --once` ([collect](#collect)); and
+the foreman's service runs `host foreman serve` ([foreman serve](#foreman-serve)).
 
 ## Versioning
 
 Every document carries `protocol_version`, the protocol's major version,
-currently `1`. Adding a field keeps it, and readers ignore fields they do not
+currently `2`. Adding a field keeps it, and readers ignore fields they do not
 know. Removing, renaming or redefining a field, or adding a state value, needs
 a new major version. The CLI rejects any other major version
 (`unsupported_protocol`) before reading anything else, and names the fix: use
 the release factory.json pins. The apply and verify documents and `installation`
 first ship with E2's worker install stage, so they are part of version 1; no earlier release
 sent them.
+
+Version 2 ([#220](https://github.com/yaunder/fffactory/issues/220)) removed
+the dispatch projection's `schedule` and `lanes`
+([The dispatch projection document](#the-dispatch-projection-document)), so
+every document moved to it, each otherwise as version 1 had it. The CLI and
+the worker's release ship together, and a worker speaks the version of the
+release it runs. A release speaking version 2 brings a worker still on an
+earlier one forward in one apply, before any version-2 document reaches that
+release:
+
+- Its plan reads the worker's version-1 `host inspect` as
+  `unavailable:unsupported_protocol` and plans every control-plane change, as
+  for a worker it cannot inspect
+  ([control plane §Planned state](control-plane.md#planned-state)).
+- Apply still reads its agents before uploading, by its own release's
+  `host control-plane activity`, which reads no standard input, accepting that
+  release's version-1 [activity document](#the-activity-document) for the
+  pre-activation deferral alone: busy or unknown agents defer the install
+  ([control plane §Pre-activation deferral](control-plane.md#pre-activation-deferral)).
+- The workers stage uploads the running release's bundle and runs the
+  activator with that bundle's digest, which runs the bundle's own `host apply`
+  ([worker bootstrap §Activator](worker-bootstrap.md#activator)), never the
+  active release's: the host projection on its standard input is the first
+  version-2 document the worker is sent, and the new release answers it.
+- Every later stage, the repositories, control-plane and dispatch stages and
+  the verification, reaches the release that installed. A worker the deferral
+  leaves on its earlier release is sent nothing by those stages, not even the
+  repository stage's manifest, since that release's sync answers in version 1;
+  the verification reports its release left as is.
+- Until the dispatch stage removes the legacy schedule, it may still start the
+  earlier release's dispatcher, which reads the new release's documents. A
+  version-1 reader refuses them: the Python dispatcher of a release before
+  [#142](https://github.com/yaunder/fffactory/issues/142), 0.0.9's, fails its
+  tick at [agents](#agents)' version-2 document before it launches anything,
+  so no tick of the old path dispatches past the install.
+
+Status shows a worker still on an earlier release as speaking its version
+until apply installs the new one, and, run by the pinned release, names that
+apply as its next action ([status §Workers](status.md#workers)). Tested in `tests/application/upgrade.test.ts`
+(a version-1 worker through `fffactory upgrade`: planned for every change, the
+plan's and apply's inspections, its activity read and the upload the only
+commands before the activator, given the running release's digest, whose `host
+apply` answers; every later stage after it; busy or unreadable activity
+deferring the install) and `tests/bootstrap/activator.test.sh` (an older
+active release, the new bundle's `host apply` run).
 
 ## inspect
 
@@ -341,11 +376,11 @@ The hostname is the OS hostname, and the architecture the machine hardware
 name (`uname -m`). A value that is not a short token of letters, digits, `.`,
 `_` and `-` is reported as `unknown`.
 
-### Document, protocol version 1
+### Document, protocol version 2
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "release": { "state": "active", "version": "0.3.0", "sha256": "<64 hex digits>" },
   "configuration": { "state": "present", "sha256": "<64 hex digits>" },
@@ -424,7 +459,7 @@ on standard input and kept as `/var/lib/fffactory/host.json`:
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "factory_id": "fff-aaaa1111",
   "host_key": "builder-1",
   "hostname": "fff-aaaa1111-builder-1",
@@ -442,12 +477,10 @@ on standard input and kept as `/var/lib/fffactory/host.json`:
   "foreman": {
     "dispatch": {
       "enabled": true,
-      "cron": "*/15 * * * *",
-      "timezone": "UTC",
+      "interval": "15min",
       "provider": "claude",
       "model": "claude-sonnet-5",
-      "mode": "default",
-      "cwd": "/home/factory"
+      "mode": "default"
     },
     "repositories": [
       {
@@ -847,8 +880,10 @@ steps (3 minutes), from what `src/domain/foreman-installation.ts` defines. It
 installs the foreman's MCP server ([§foreman serve](#foreman-serve),
 [foreman §The MCP surface](foreman.md#the-mcp-surface)) on the host
 factory.json places the foreman on, whatever `foreman.dispatch.enabled` says,
-and on no other host. Unlike the collector's, the server's health is the
-install's.
+and on no other host, with its tick's service and timer
+([foreman §The tick](foreman.md#the-tick)), which it never enables or starts
+(removing them, it disables the timer).
+Unlike the collector's, the server's health is the install's.
 
 With `foreman` in the projection, in order:
 
@@ -865,11 +900,25 @@ With `foreman` in the projection, in order:
    target KEY has no lanes`, `the foreman's configuration would be invalid:
    PROBLEM`). It holds ARNs, never a secret value.
 2. `/etc/systemd/system/fffactory-foreman.service`, the text below.
-3. `systemctl daemon-reload`, `systemctl enable fffactory-foreman.service`,
+3. With `foreman.dispatch.interval` in the configuration, the tick's units
+   (`foremanTickUnitsOf`), the texts below:
+   `/etc/systemd/system/fffactory-foreman-tick.service`, then
+   `/etc/systemd/system/fffactory-foreman-tick.timer`, its `OnUnitInactiveSec`
+   the interval verbatim. With an interval, the step never enables, starts or
+   otherwise names the timer to systemd: `daemon-reload` below loads it, and
+   `dispatch reconcile` enables it
+   ([dispatch trigger §The foreman's tick timer](dispatch-trigger.md#the-foremans-tick-timer)).
+   A changed interval on a host whose timer is enabled needs no restart: the
+   reload has systemd re-read the timer, and a waiting timer recomputes its
+   next run from the new `OnUnitInactiveSec`. Without one, the tick's units
+   are removed as below, the timer disabled first (`systemctl disable --now`)
+   while its unit file is there, so no tick runs from a timer it no longer
+   has.
+4. `systemctl daemon-reload`, `systemctl enable fffactory-foreman.service`,
    then `systemctl restart fffactory-foreman.service`: every activation
    restarts it, so a new release serves at once on its own binary, and a
    changed configuration, which the server reads once at its start, is read.
-4. The service healthy: the host's tailnet IPv4 address asked of tailscaled
+5. The service healthy: the host's tailnet IPv4 address asked of tailscaled
    (`tailscale ip -4`, as the server asks it), then `GET
    http://<tailnet IPv4>:6768/health` with `/usr/bin/curl` until it answers
    `200` with `ok`, each request within 5 s, a refused connection or an HTTP
@@ -878,9 +927,11 @@ With `foreman` in the projection, in order:
    never through a proxy and with only `PATH` and `LANG` in its environment;
    then `systemctl is-active --quiet fffactory-foreman.service` must succeed.
 
-Without it, on a host where either file is present: `systemctl disable --now
-fffactory-foreman.service` while the unit file is there, then the
-configuration and the unit removed and, if the unit was there, `systemctl
+Without it, on a host where any of its files is present: `systemctl disable
+--now fffactory-foreman-tick.timer` while the timer's unit file is there (a
+tick in flight finishes), then `systemctl disable --now
+fffactory-foreman.service` while its unit file is there, then the
+configuration and every unit removed and, if any unit was there, `systemctl
 daemon-reload`. On a host where neither is, as on one that never had the
 foreman, the step changes nothing and runs nothing. So moving the foreman to
 another host removes it from the old one and installs it on the new one, each
@@ -946,16 +997,87 @@ WantedBy=multi-user.target
   [plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)'s,
   through [foreman inspect](#foreman-inspect).
 
+The tick's service (`FOREMAN_TICK_SERVICE_UNIT`):
+
+```ini
+[Unit]
+Description=fffactory foreman: one dispatch tick across the factory's targets
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+Type=oneshot
+User=factory
+Group=factory
+WorkingDirectory=~
+Environment=PATH=/home/factory/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/fffactory/current/bin/fffactory host foreman tick
+TimeoutStartSec=2h
+StateDirectory=fffactory-foreman-tick
+StateDirectoryMode=0755
+NoNewPrivileges=true
+PrivateTmp=true
+```
+
+The tick's timer (`foremanTickTimerUnit`), for an interval of `15min`:
+
+```ini
+[Unit]
+Description=Run the fffactory foreman's dispatch tick
+
+[Timer]
+OnActiveSec=60s
+OnUnitInactiveSec=15min
+Unit=fffactory-foreman-tick.service
+
+[Install]
+WantedBy=timers.target
+```
+
+- The service runs the active release's `host foreman tick` once, as
+  `factory`, from its home ([§foreman tick](#foreman-tick)). A oneshot never
+  runs twice at once, so ticks never overlap; a hung or failed tick never
+  reaches the foreman's server, nor a restart of the server a tick.
+- **`factory`'s PATH**, its own tools first (`RUNTIME_PATH`), the one
+  `paseo.service` gives Paseo's daemon and so every agent it launches, where
+  the dispatch skill of a release before the cutover ran its tick: systemd's
+  default PATH for a service lacks `~/.local/bin`, so the tick finds `gh`,
+  `git` and the repository programs as that one did.
+- **Stopped once it overruns 2 h** (`TimeoutStartSec`,
+  `FOREMAN_TICK_TIMEOUT`). A oneshot has no start timeout by default, and
+  the timer counts the interval from the last tick's end, so one hung tick
+  would block every later one. Each of the tick's commands has its own
+  deadline, 15 minutes at most (a preparation, a launch, a GitHub or Git
+  command), and a healthy tick takes minutes; 2 h leaves room for several
+  such deadlines back to back, while a hung tick costs at most a twelfth of
+  the longest interval (24h). systemd stops it as it stops any unit, its
+  locks released with its process; the service fails, and `last-tick.json`
+  keeps the tick before.
+- Its `StateDirectory`, `/var/lib/fffactory-foreman-tick`, is `factory`'s,
+  0755, holding the last tick's record
+  ([foreman §The last tick](foreman.md#the-last-tick)).
+- It has no `[Install]`: the timer starts it. Like the server, it names no
+  Paseo unit and has no `Requires`, `Requisite`, `BindsTo` or `PartOf`.
+- The timer starts the first tick 60 s after it is enabled, or after a boot
+  with it enabled (`OnActiveSec`), then each tick the interval after the last
+  one ended (`OnUnitInactiveSec`). Nothing else schedules it.
+
 Tests: `tests/domain/foreman-installation.test.ts` reads every directive above
-from the unit text, and makes the configuration from the foreman's host's
+from the units' text, the tick's from its interval and none without one (its
+PATH `RUNTIME_PATH`, which `tests/assets/steps/steps.test.ts` holds equal to
+`paseo.service`'s), and
+makes the configuration from the foreman's host's
 projection, its placed repositories and each target's keys with it, read back
 by the foreman's own parser, none on another host and none from targets the
 foreman could not read, nor from a target naming a repository not carried or
 one carried twice; `tests/host/foreman-step.test.ts`
 runs the step over a worker in a temporary directory with a scripted
-`systemctl`, `tailscale` and `curl` (installing, a rerun restarting, the health
-wait within the budget, removing, a host that never had it, every failure, the
-log free of configuration values), and runs the health check's own `curl`
+`systemctl`, `tailscale` and `curl` (installing, the tick's units written and
+the timer never named to systemd, a changed interval rewriting the timer, no
+interval removing them with the timer disabled first, a rerun restarting, the
+health wait within the budget, removing every unit with the timer disabled
+first, tick units left alone removed, a host that never had it, every failure,
+the log free of configuration values), and runs the health check's own `curl`
 command against a loopback stand-in that answers `ok` only after failing, and
 against nothing listening; `tests/host/apply.test.ts` runs it last inside
 `host apply` and its record, an unhealthy service failing the install before
@@ -1035,13 +1157,13 @@ This step runs inside `host apply`'s existing lock; no new mutating CLI is expos
 Tests: `tests/host/plugins.test.ts`, the native step cases in
 `tests/host/apply.test.ts`, and `tests/host/verify.test.ts`.
 
-### Document, protocol version 1
+### Document, protocol version 2
 
 `host apply` prints its record, which is also what it keeps:
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "state": "failed",
   "release": "0.3.0",
@@ -1100,11 +1222,11 @@ credentials, so they need root: `host apply` runs them in process after its
 steps, since only the activator gives root, and `host verify` run without root
 refuses (exit 1). They change nothing and never echo what a tool printed.
 
-### Document, protocol version 1
+### Document, protocol version 2
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "verified_at": "2026-09-30T12:09:00.000Z",
   "checks": [
@@ -1293,11 +1415,11 @@ archive section's own and never makes the work inspection incomplete: a backlog
 is reported, never judged, and never refuses a removal (S2). No source's name
 or content reaches the document, only counts and the checkpoint's last success.
 
-### Document, protocol version 1
+### Document, protocol version 2
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "complete": true,
   "repositories": [
@@ -1393,7 +1515,7 @@ error.
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "activity": { "kind": "active", "count": 1 },
   "agents": [
     { "id": "4f1c2a9e-0b7d-4c3e-9a51-6d2e8f0b1c3a", "state": "needs_input", "dispatched": true },
@@ -1424,32 +1546,21 @@ activity unknown and the worker to be replaced
 | --- | --- |
 | Exit 0 and a valid document | its `agents`, or, when `null`, unknown for its `activity`'s reason |
 | Exit 0 and a valid document without `agents` | unknown and outdated: "its release predates fffactory's agent states" |
-| Exit 0 and output that is not a valid document, or another major version | unknown: "Paseo activity returned invalid data" |
+| Exit 0 and a valid document of another major version | unknown: "Paseo activity answered in host protocol version N, not 2" |
+| Exit 0 and output that is not a valid document | unknown: "Paseo activity returned invalid data" |
 | Any other exit status, and every other transport outcome | unknown: "Paseo activity could not be read" |
 
 Unknown fails safe as busy does ([control plane §Pre-activation deferral](control-plane.md#pre-activation-deferral)).
+An action document of another major version fails the action the same way:
+"Paseo reload answered in host protocol version N, not 2".
 
-## dispatch run
-
-```text
-/opt/fffactory/current/bin/fffactory host dispatch run [--adoption-only]
-```
-
-The foreman's dispatcher ([dispatch §The dispatcher](dispatch.md#the-dispatcher)):
-the dispatch skill runs it on the foreman's host as `factory`, from the declared
-dispatch directory, with the active release's executable, and not through the
-activator, so a tick never waits on the host-operation lock and needs no root;
-the operator's fffactory never runs it. Its output is the dispatcher's, not a
-versioned protocol document: the agent running the skill prints it to its
-timeline.
-
-| Run | Exit and output |
-| --- | --- |
-| As `factory`, the tick ran | 0, its JSON summary on standard output |
-| As `factory`, `--adoption-only` | 0 when every repository the foreman's configuration carries passed the adoption check, 2 when any failed, the adoption report on standard output |
-| As `factory`, the tick failed | 1, nothing on standard output; `factory dispatch: <reason>` on one line on standard error |
-| As root | 1, nothing: `fffactory host dispatch run: run it as factory, never root; the dispatch skill runs it` on standard error |
-| With anything else | 1, nothing |
+Before activation alone, apply reads a worker on a release speaking version 1
+by the same command and the same table, a version-1 document its valid one and
+any other version, version 2 among them, `not 1`
+(`ControlPlane.versionOneAgents`, `parseVersionOneActivity`): version 2 changed
+no field of this document. Tested in
+`tests/infrastructure/paseo-control-plane.test.ts` and
+`tests/domain/control-plane.test.ts`.
 
 ## dispatch prepare
 
@@ -1546,7 +1657,7 @@ The Python dispatcher of a release before
 [#142](https://github.com/yaunder/fffactory/issues/142) read its agents here
 for its capacity check; until an upgraded worker's dispatch reconcile replaces
 it, it runs this on the new release (`TODO(re-evaluate when no worker runs a
-release from before #142)`). `host dispatch run` reads every target's runs
+release from before #142)`). The foreman's tick reads every target's runs
 through the dispatch-target port instead ([dispatch §Capacity](dispatch.md#capacity)). The operator's
 fffactory never runs it. It runs on the worker as `factory`, with the active
 release's executable, and not through the activator, so it never waits on the
@@ -1625,6 +1736,30 @@ and it never takes the host-operation lock. It reads
 | As root | 1, nothing: `run it as factory, never root; its service runs it` on standard error |
 | With anything else | 1, nothing |
 
+## foreman tick
+
+```text
+/opt/fffactory/current/bin/fffactory host foreman tick
+```
+
+One dispatch tick on the foreman's host
+([foreman §The tick](foreman.md#the-tick)). The operator's fffactory never runs
+it, and it is not run through the activator: the tick's service
+([§The foreman step](#the-foreman-step)) runs it as `factory`, with the active
+release's executable, and it never takes the host-operation lock. It records
+every tick in `/var/lib/fffactory-foreman-tick/last-tick.json`
+([foreman §The last tick](foreman.md#the-last-tick)). Its output is the
+journal's, not a versioned protocol document.
+
+| Run | Exit and output |
+| --- | --- |
+| As `factory`, the tick dispatched | 0, its JSON summary across targets ([dispatch §The dispatcher](dispatch.md#the-dispatcher)), indented by two spaces, on standard output |
+| As `factory`, the tick skipped (a gate unmet, the lock held) | 0; `fffactory host foreman tick: skipped: <reason>` on one line on standard output |
+| As `factory`, the tick failed | 1, nothing on standard output; `fffactory host foreman tick: <reason>` on one line on standard error |
+| As `factory`, its record not written | 1; after its outcome, `fffactory host foreman tick: the tick was not recorded: last-tick.json could not be written (<code>)` on standard error |
+| As root | 1, nothing, no record: `fffactory host foreman tick: run it as factory, never root; its timer runs it` on standard error |
+| With anything else | 1, nothing |
+
 ## foreman inspect
 
 ```text
@@ -1644,8 +1779,11 @@ reads every target the configuration names through the foreman's own reads
 concurrently, within its own budget, its password read by reference with the
 AWS CLI as `fffactory-admin` with the instance role alone
 (`ADMIN_INSTANCE_ROLE_AWS_ENV`: `HOME=/home/fffactory-admin`, no AWS
-configuration or credentials file), held only in memory. It changes nothing
-(`workerForemanInspector`, `src/host/foreman-inspect.ts`).
+configuration or credentials file), held only in memory. It also reads the
+foreman's tick as the MCP reads it ([foreman §The last tick](foreman.md#reading-it)):
+`/var/lib/fffactory-foreman-tick/last-tick.json` (0644 in a 0755 directory),
+and `systemctl show` and `systemctl list-timers` of the tick's timer. It
+changes nothing (`workerForemanInspector`, `src/host/foreman-inspect.ts`).
 
 `@unverified-intent`: that `fffactory-admin` reads each target's password with
 the instance role (IMDSv2, hop limit 1, which any local account reaches) and
@@ -1653,29 +1791,40 @@ reaches each target's execution backend over the tailnet as the foreman's
 service does is not yet proven on a live host; its tests run no AWS CLI and
 reach no tailnet. The first apply with a foreman placed is the first to run it.
 
-### Document, protocol version 1
+### Document, protocol version 2
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "service": "active",
   "configuration": { "state": "read" },
   "targets": [
     { "key": "builder-1", "state": "readable" },
     { "key": "builder-2", "state": "unknown", "reason": "Paseo could not be reached" }
-  ]
+  ],
+  "tick": {
+    "last": {
+      "state": "recorded",
+      "started": "2026-12-13T10:00:00.000Z",
+      "finished": "2026-12-13T10:00:42.000Z",
+      "outcome": "dispatched"
+    },
+    "timer": { "enabled": true, "active": "active", "next": "2026-12-13T10:15:42.000Z" }
+  }
 }
 ```
 
 | Field | Values |
 | --- | --- |
 | `hostname` | The OS hostname, as [inspect](#what-it-reads) reports it: `unknown` when it is not a short token. |
-| `service` | What `systemctl is-active fffactory-foreman.service` prints, among [inspect's service states](#document-protocol-version-1); else `unknown`. |
+| `service` | What `systemctl is-active fffactory-foreman.service` prints, among [inspect's service states](#document-protocol-version-2); else `unknown`. |
 | `configuration` | `{"state": "read"}`, or `{"state": "unreadable", "reason"}`: missing, unreadable or invalid, the reason the foreman's own (`/etc/fffactory/foreman.json is missing`), naming a field, never its value. |
 | `targets` | Every target the configuration names, in its order: `{"key", "state": "readable"}` once its runs were listed, or `{"key", "state": "unknown", "reason"}`, fffactory's reason (`Paseo could not be reached`, `reading the target timed out`, `Paseo password: reading its secret failed (AccessDeniedException)`), never an address, a password or a client's message. `null` exactly when the configuration was not read: an unconfigured foreman never reads as one with no targets. |
+| `tick` | The foreman's tick, read whether or not its configuration was ([foreman §The last tick](foreman.md#reading-it)). `last`: `{"state": "none"}` before the first tick; `{"state": "recorded", "started", "finished", "outcome"}`, the record's times and outcome (`dispatched`, `skipped`, `failed`), never its summary or reason, which can carry a command's output; or `{"state": "unreadable", "reason"}`, fffactory's reason (`last-tick.json could not be read (EACCES)`, `last-tick.json is invalid: PROBLEM`). `timer`: `enabled` (`true`, `false`, or `null` when systemd could not say), `active` (among the service states, else `unknown`), `next` (its next run in UTC, or `null`). |
 
-Keys keep this order (`foremanInspectionJson`, `src/domain/foreman.ts`). It
+Keys keep this order (`foremanInspectionJson`, `src/domain/foreman.ts`;
+the tick's, `inspectedTickFields`, `src/domain/foreman-tick.ts`). It
 carries states and fffactory's words, never an instruction: the next actions
 apply names it builds itself, from factory.json.
 
@@ -1700,13 +1849,25 @@ anything else is not read, in fffactory's words, the output never quoted:
 | Any other exit status | not read: `the foreman's inspection exited with status N` |
 | Every transport failure | not read, in [work inspect](#the-cli-side-2)'s words for it |
 
+A `tick` absent, as from a release before it, or malformed is read as not
+reported (`readInspectedTick`), never invalidating the inspection: apply's
+verification never reads it, and status shows the tick unknown
+([status §Foreman](status.md#foreman)).
+
 Tests: `tests/host/foreman-inspect.test.ts` (the service's state, every target
 readable or unknown, a throwing adapter's message never reported, a missing or
-invalid configuration, the password read as `fffactory-admin`),
-`tests/cli/host.test.ts` (the command, its refusals), and the shared fixtures
-`foreman-inspection.json` and `foreman-unconfigured.json` in
-`tests/host/protocol-contract.test.ts`, produced by the worker side byte for
-byte and read back by the CLI side over the transport.
+invalid configuration, the password read as `fffactory-admin`; the tick's
+timer asked of systemd, a failed tick's times and outcome reported without its
+reason, an unreadable record with why), `tests/domain/foreman.test.ts` and
+`tests/domain/foreman-tick.test.ts` (the tick after the targets, its fields in
+order, read back exactly; absent or malformed read as not reported, the rest
+still read), `tests/cli/host.test.ts` (the command, its refusals), and the shared fixtures
+`foreman-inspection.json` (a dispatched tick, the timer enabled) and
+`foreman-unconfigured.json` (no tick yet, the timer as the foreman step leaves
+it) in `tests/host/protocol-contract.test.ts`, produced by the worker side byte
+for byte and read back by the CLI side over the transport, and
+`foreman-before-tick.json`, a document without `tick`, read by the CLI side
+only.
 
 ## Layer mapping
 
@@ -1739,13 +1900,14 @@ byte and read back by the CLI side over the transport.
 | Worker | `src/host/install-lock.ts` | `flockExclusive`: the install lock over `flock(2)`, through libc. |
 | Worker | `src/host/credentials.ts` | `workerCredentials`: the `credentials` install step ([credential delivery](credential-delivery.md)). |
 | Worker | `src/host/collector-step.ts` | `workerCollectorStep`: the `collector` install step ([§The collector step](#the-collector-step)), given the execution backend's private files by `host apply`. |
-| Domain | `src/domain/foreman-installation.ts` | The foreman's service text, its deadlines and the configuration from the projection (`foremanConfigurationOf`). Pure. |
+| Domain | `src/domain/foreman-installation.ts` | The foreman's service text, its tick's service and timer text from the interval (`foremanTickUnitsOf`), its deadlines and the configuration from the projection (`foremanConfigurationOf`). Pure. |
+| Domain | `src/domain/foreman-tick.ts` | The last tick's record: its path (`LAST_TICK`), `lastTickJson` and `parseLastTick`. Pure. |
 | Worker | `src/host/foreman-step.ts` | `workerForemanStep`: the `foreman` install step ([§The foreman step](#the-foreman-step)), and the health check's `curl` command (`foremanHealthCommand`). |
 | Worker | `src/host/unit-step.ts` | What the `collector` and `foreman` steps share: `systemctl` within the step's budget, and root's files written, removed and looked at. |
 | Worker | `src/host/verify.ts` | `workerVerifier`: the verifiers and enrollment checks. |
-| Worker | `src/host/dispatch.ts` | Dispatch adoption, installation, reconciliation and checked observation through the dispatch trigger, with privilege drop, and registering the placed checkouts through the execution backend after the schedule. |
-| Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host dispatch run`, the dispatcher, `host dispatch prepare`, its preparation of one checkout on request (`prepareCheckout`, which the foreman's tick asks a target for), and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
-| Worker | `src/host/dispatch-trigger.ts`, `src/host/paseo-trigger.ts` | `DispatchTrigger` and its one selection point; `paseoTrigger`, the Paseo adapter running the schedule reconciler as `factory` ([dispatch trigger](dispatch-trigger.md)). |
+| Worker | `src/host/dispatch.ts` | Dispatch adoption, reconciliation and checked observation through the dispatch trigger, with privilege drop, and registering the placed checkouts through the execution backend after the trigger. |
+| Worker | `src/host/dispatcher.ts` | `workerDispatcher`: `host foreman tick`, the dispatcher's tick, recorded (`runForemanTick`), `host dispatch prepare`, its preparation of one checkout on request (`prepareCheckout`, which the foreman's tick asks a target for), and `rootAdoption`, the adoption check the activator's `dispatch adoption` runs ([dispatch §The dispatcher](dispatch.md#the-dispatcher)). |
+| Worker | `src/host/dispatch-trigger.ts`, `src/host/systemd-trigger.ts` | `DispatchTrigger` and its one selection point; `systemdTrigger`, the systemd adapter enabling or disabling the foreman's tick timer after removing the legacy schedule and skill ([dispatch trigger](dispatch-trigger.md)). |
 | Worker | `src/host/work.ts` | `workerWork`: the work inspection, over the worker's working trees under the repository root and the execution backend's workspace roots, as `factory`, read-only, and the archive's backlog, from the collector's checkpoint and its discovery (`discoverSources` in `src/host/collect.ts`), as root. |
 | Worker | `src/host/control-plane.ts` | `workerControlPlane`: the control-plane activity, install, reload and restart, and `host agents`: privilege, the projection and the password read by reference, the rest asked of the execution backend. |
 | Worker | `src/host/execution-backend.ts`, `src/host/paseo-backend.ts` | `ExecutionBackend` and its one selection point; `paseoBackend`, the Paseo adapter, with `paseoRuns` translating Paseo's agents into fffactory's states ([execution backend](execution-backend.md)). |
@@ -1755,7 +1917,7 @@ byte and read back by the CLI side over the transport.
 | Worker | `src/host/foreman-server.ts` | `workerForeman`: `host foreman serve`, the foreman's MCP server ([foreman §The MCP surface](foreman.md#the-mcp-surface)). |
 | Worker | `src/host/endpoint.ts` | `workerEndpoint`: all worker endpoints together. |
 | Worker | `assets/steps/` | The wrapped install steps, the pins and the plugin manifest. |
-| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch run, dispatch prepare, work, agents, collect and foreman serve operations. |
+| CLI adapter | `src/cli/commands/host.ts` | The fixed `fffactory host` inspect, apply, verify, repository, control-plane, dispatch, dispatch prepare, work, agents, collect, foreman serve, foreman tick and foreman inspect operations. |
 
 Tests: `tests/host/protocol-contract.test.ts` is the contract: four worker
 filesystems (`tests/host/worker-scenarios.ts`: installed with enrollment
@@ -1789,9 +1951,11 @@ argument echoed; with `--hold`, the document then a hold of
 invocation, and, in its own process with real signal handling,
 `support/prepare-hold-main.ts`, holding after its document until `SIGTERM` or
 `SIGHUP`, then exiting 143 or 129 at once), and `host collect`'s
-lines, exit statuses and refusals (root, no `--once`), and `host foreman
+lines, exit statuses and refusals (root, no `--once`), `host foreman
 serve`'s (its line, serving until its server closes, a failure's one line, root
-refused); `tests/host/collection.test.ts`
+refused), and `host foreman tick`'s (a dispatched tick's summary, a skipped
+one's line on standard output, a failed one's on standard error, an unrecorded
+one's line after its outcome, root and arguments refused); `tests/host/collection.test.ts`
 runs `host collect --once` itself against a loopback instance metadata service
 and stub STS and S3 ([collector §Credentials and publishing](collector.md#credentials-and-publishing)).
 `tests/host/dispatcher.test.ts` runs `host dispatch prepare` itself over the
@@ -1807,11 +1971,11 @@ the command the foreman sends (the fixed executable and arguments with
 `tests/host/fixtures/dispatch-not-requested.json`, the projection that stops
 dispatch ([dispatch §Stopping dispatch](dispatch.md#stopping-dispatch)): the
 CLI side builds it byte for byte, and the worker side parses it without loss.
-So is `tests/host/fixtures/dispatch-active.json`, the foreman's host's requested
-projection with its lanes ([The dispatch projection
-document](#the-dispatch-projection-document)); the worker's `dispatch reconcile`
-persists it in place of one differing only in its lanes
-(`tests/host/dispatch.test.ts`).
+So is `tests/host/fixtures/dispatch-active.json`, the foreman's host's requested,
+active projection ([The dispatch projection
+document](#the-dispatch-projection-document));
+`tests/domain/dispatch-projection.test.ts` refuses one carrying `schedule` or
+`lanes`, and version 1's.
 So is `tests/host/fixtures/projection-log-archive.json`, the host projection of
 a factory with the log archive: the CLI side projects it byte for byte, and the
 worker side parses it without loss and `host inspect` reports its control-plane
@@ -1828,11 +1992,11 @@ without quoting a value), and `tests/application/plan-control-plane.test.ts` a
 host added or removed, or a placement changed, planning no Paseo change.
 `tests/host/fixtures/dispatch-registered.json`, a reconcile's inspection with
 its repository registration, goes the first way: the worker's `dispatch
-reconcile` produces it byte for byte from a scripted schedule and Paseo, and the
+reconcile` produces it byte for byte from a scripted timer and Paseo, and the
 CLI reads it back without loss, and over the transport through the
 `WorkflowQueue` into the reconcile's inspection;
-`dispatch-before-registration.json`, an older worker's answer without it, is
-read by the CLI side only, as no registration.
+`dispatch-before-registration.json`, a document without it, is read by the CLI
+side only, as no registration.
 `tests/host/apply.test.ts` runs
 `host apply` over real bash stand-in steps in a temporary worker: the order in
 one process, each step's result recorded before the next, the logs streamed as
@@ -1908,8 +2072,10 @@ Claude Code 2.1.302 pins and Codex's requirements by
 credential references and the control-plane part's digest by
 [#68](https://github.com/yaunder/fffactory/issues/68); the `credentials` step by
 [#69](https://github.com/yaunder/fffactory/issues/69); `host agents` by
-[#100](https://github.com/yaunder/fffactory/issues/100); `host dispatch run` by
-[#142](https://github.com/yaunder/fffactory/issues/142); the projection's
+[#100](https://github.com/yaunder/fffactory/issues/100); the dispatcher by
+[#142](https://github.com/yaunder/fffactory/issues/142), its entry point the
+foreman's tick alone since
+[#221](https://github.com/yaunder/fffactory/issues/221); the projection's
 `log_archive` by [#118](https://github.com/yaunder/fffactory/issues/118); `host
 collect` by [#121](https://github.com/yaunder/fffactory/issues/121); the
 projection's `foreman` by [#195](https://github.com/yaunder/fffactory/issues/195),

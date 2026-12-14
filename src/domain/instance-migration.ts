@@ -11,7 +11,6 @@
  */
 import {
   type DispatchSettings,
-  dispatchRule,
   documentIssues,
   type FactoryInstance,
   type Foreman,
@@ -22,11 +21,37 @@ import {
   MIGRATED_SCHEMA_VERSION,
   SCHEMA_VERSION,
   type SchemaRule,
+  schemaVersion1DispatchRule,
 } from "./instance";
+
+/**
+ * Schema version 1's dispatch settings: version 2's without `interval`, which it never had, and
+ * with the Paseo schedule's `cron`, `timezone` and `cwd`, which version 2 does not have.
+ */
+export interface DispatchSettingsV1 extends Omit<DispatchSettings, "interval"> {
+  readonly cron?: string;
+  readonly timezone?: string;
+  readonly cwd?: string;
+}
+
+/** Schema version 1's dispatch fields schema version 2 does not have; `cron` becomes `interval`. */
+const DROPPED_DISPATCH_FIELDS = ["timezone", "cwd"] as const;
+export type DroppedDispatchField = (typeof DROPPED_DISPATCH_FIELDS)[number];
+
+/**
+ * What the foreman's schema-1 dispatch settings became, as the review shows it: the interval its
+ * `cron` gave, in the cron's place, none without a cron, and those of its `timezone` and `cwd` it
+ * declared, dropped, in that order.
+ */
+export interface MigratedDispatch {
+  /** A dispatch interval (`isDispatchInterval`), whose format cannot hold a secret. */
+  readonly interval?: string;
+  readonly dropped: readonly DroppedDispatchField[];
+}
 
 /** A schema-1 host: a schema-2 host without lanes that may declare its own dispatch settings. */
 export interface HostV1 extends Omit<Host, "lanes"> {
-  readonly dispatch?: DispatchSettings;
+  readonly dispatch?: DispatchSettingsV1;
 }
 
 /** A schema-1 factory.json: no `foreman`, and dispatch settings on any host. */
@@ -37,12 +62,12 @@ export interface FactoryInstanceV1
 }
 
 /**
- * Version 1's rule: version 2's, with `hosts[].dispatch`, without `foreman` or `hosts[].lanes`,
- * repeats allowed.
+ * Version 1's rule: version 2's, with `hosts[].dispatch` (without `interval`), without `foreman`
+ * or `hosts[].lanes`, repeats allowed.
  */
 const SCHEMA_VERSION_1: SchemaRule = {
   version: MIGRATED_SCHEMA_VERSION,
-  hostFields: { dispatch: dispatchRule },
+  hostFields: { dispatch: schemaVersion1DispatchRule },
   foreman: false,
   placesOnce: false,
 };
@@ -89,6 +114,8 @@ export interface RepeatedPlacement {
 export interface SchemaMigration {
   /** The host whose dispatch settings became the foreman's; absent when no host declared any. */
   readonly foreman?: HostKey;
+  /** What the foreman's dispatch settings became; present exactly when `foreman` is. */
+  readonly dispatch?: MigratedDispatch;
   /** Every other host that declared dispatch settings, none of them enabled: dropped. */
   readonly dropped: readonly HostKey[];
   /** The hosts given `MIGRATED_LANES`: every host, in order. */
@@ -104,7 +131,12 @@ export type MigrationToV2 =
       readonly migration: SchemaMigration;
     }
   /** Several hosts declare dispatch, and which one is the foreman is not for fffactory to guess. */
-  | { readonly kind: "ambiguous_dispatch"; readonly hosts: readonly HostKey[] };
+  | { readonly kind: "ambiguous_dispatch"; readonly hosts: readonly HostKey[] }
+  /**
+   * The foreman's host's cron has no interval (`intervalFromCron`): the cron, only when it is
+   * made of cron's own characters alone (`PRINTABLE_CRON`), so a pasted secret is never echoed.
+   */
+  | { readonly kind: "unmappable_cron"; readonly host: HostKey; readonly cron?: string };
 
 /** Why an ambiguous schema-1 document is refused, naming its hosts, whose keys were validated. */
 export function ambiguousDispatch(hosts: readonly HostKey[]): string {
@@ -112,6 +144,68 @@ export function ambiguousDispatch(hosts: readonly HostKey[]): string {
     `several hosts declare dispatch (${hosts.join(", ")}); schema version 2 has one foreman: ` +
     "keep dispatch on one host, with the release factory.json pins, then upgrade"
   );
+}
+
+/**
+ * Every N minutes (`*\/N` then four `*`), N without a leading zero (at most 59, checked apart), the
+ * fields apart by spaces or tabs.
+ */
+const EVERY_N_MINUTES = /^\*\/([1-9][0-9]?)[ \t]+\*[ \t]+\*[ \t]+\*[ \t]+\*$/;
+
+/** `* * * * *`: every minute. */
+const EVERY_MINUTE = /^\*([ \t]+\*){4}$/;
+
+/**
+ * The interval a schema-1 cron becomes (pure): `*\/N * * * *` is `Nmin` (N from 1 to 59) and
+ * `* * * * *` is `1min`; any other cron has none. Surrounding spaces and tabs are ignored.
+ */
+export function intervalFromCron(cron: string): string | undefined {
+  const fields = cron.replace(/^[ \t]+|[ \t]+$/g, "");
+  if (EVERY_MINUTE.test(fields)) return "1min";
+  const minutes = EVERY_N_MINUTES.exec(fields)?.[1];
+  return minutes !== undefined && Number(minutes) <= 59 ? `${minutes}min` : undefined;
+}
+
+/**
+ * A cron made of five fields of cron's own characters alone (digits, `*`, `,`, `/`, `-`), which
+ * cannot hold a pasted secret and so may be echoed; any other text is never shown.
+ */
+const PRINTABLE_CRON = /^[0-9*,/-]{1,20}([ \t]+[0-9*,/-]{1,20}){4}$/;
+
+/** Why a schema-1 foreman's cron refuses the migration, naming the cron when it may be shown. */
+export function unmappableCron(host: HostKey, cron?: string): string {
+  const named = cron === undefined ? "" : `, ${cron},`;
+  return (
+    `${host}'s hosts[].dispatch.cron${named} has no interval: schema version 2's foreman ticks ` +
+    "every foreman.dispatch.interval, which the migration takes only from a cron of the form " +
+    `*/N * * * * (N from 1 to 59) or * * * * *: set ${host}'s cron to that form, with the ` +
+    "release factory.json pins, then upgrade"
+  );
+}
+
+/**
+ * The foreman's dispatch settings as schema version 2 has them, by own entries: its `interval`,
+ * from its `cron`, in the cron's place, none without a cron, and its `timezone` and `cwd`
+ * dropped. Undefined when the cron has no interval.
+ */
+function migratedDispatch(dispatch: DispatchSettingsV1): DispatchSettings | undefined {
+  const interval = dispatch.cron === undefined ? undefined : intervalFromCron(dispatch.cron);
+  if (dispatch.cron !== undefined && interval === undefined) return undefined;
+  return Object.fromEntries(
+    Object.entries(dispatch).flatMap(([field, value]): [string, unknown][] => {
+      if (field === "cron") return [["interval", interval]];
+      return (DROPPED_DISPATCH_FIELDS as readonly string[]).includes(field) ? [] : [[field, value]];
+    }),
+  );
+}
+
+/** What the review shows of the foreman's migrated dispatch settings. */
+function migratedDispatchShown(foreman: Foreman, declared: DispatchSettingsV1): MigratedDispatch {
+  const interval = foreman.dispatch?.interval;
+  return {
+    ...(interval === undefined ? {} : { interval }),
+    dropped: DROPPED_DISPATCH_FIELDS.filter((field) => declared[field] !== undefined),
+  };
 }
 
 /** The host whose dispatch settings the foreman takes, or the hosts that make it ambiguous. */
@@ -124,6 +218,24 @@ function foremanHost(
   if (enabled.length > 1) return { ambiguous: enabled.map((host) => host.key) };
   if (declaring.length <= 1) return { host: declaring[0] };
   return { ambiguous: declaring.map((host) => host.key) };
+}
+
+/**
+ * The foreman schema version 2 places on `host`, with its dispatch settings migrated; none when no
+ * host declares dispatch; or the refusal of its cron, which has no interval.
+ */
+function migratedForeman(
+  host: HostV1 | undefined,
+): { readonly foreman?: Foreman } | Extract<MigrationToV2, { kind: "unmappable_cron" }> {
+  if (host?.dispatch === undefined) return {};
+  const dispatch = migratedDispatch(host.dispatch);
+  if (dispatch !== undefined) return { foreman: { host: host.key, dispatch } };
+  const cron = host.dispatch.cron ?? "";
+  return {
+    kind: "unmappable_cron",
+    host: host.key,
+    ...(PRINTABLE_CRON.test(cron) ? { cron } : {}),
+  };
 }
 
 /** Each repository a host places, once, in the order first placed, and those it repeated. */
@@ -161,19 +273,20 @@ function migratedHost(host: HostV1): { host: Host; repeated: string[] } {
  * - exactly one host's `dispatch.enabled` is true: that host, the others' settings dropped;
  * - none enabled and exactly one host declares `dispatch`: that host, disabled as declared;
  * - otherwise, refused, naming the enabled hosts, or, none enabled, every host declaring it.
+ *
+ * The foreman's dispatch gains `interval` from its `cron` (`intervalFromCron`), and a cron with
+ * none refuses the migration, naming the host (`unmappableCron`); a dropped host's cron is never
+ * read.
  */
 export function migrateToV2(v1: FactoryInstanceV1): MigrationToV2 {
   const hosts = v1.hosts ?? [];
   const picked = foremanHost(hosts);
   if ("ambiguous" in picked) return { kind: "ambiguous_dispatch", hosts: picked.ambiguous };
+  const placed = migratedForeman(picked.host);
+  if ("kind" in placed) return placed;
+  const { foreman } = placed;
+  const declared = picked.host?.dispatch;
   const migrated = hosts.map(migratedHost);
-  const foreman: Foreman | undefined =
-    picked.host?.dispatch === undefined
-      ? undefined
-      : {
-          host: picked.host.key,
-          dispatch: Object.fromEntries(Object.entries(picked.host.dispatch)),
-        };
   const entries = Object.entries(v1).map(([field, value]): [string, unknown] => {
     if (field === "schema_version") return [field, SCHEMA_VERSION];
     if (field === "hosts") return [field, migrated.map(({ host }) => host)];
@@ -186,7 +299,9 @@ export function migrateToV2(v1: FactoryInstanceV1): MigrationToV2 {
     kind: "migrated",
     instance,
     migration: {
-      ...(foreman === undefined ? {} : { foreman: foreman.host }),
+      ...(foreman === undefined || declared === undefined
+        ? {}
+        : { foreman: foreman.host, dispatch: migratedDispatchShown(foreman, declared) }),
       dropped: hosts
         .filter((host) => host.dispatch !== undefined && host.key !== foreman?.host)
         .map((host) => host.key),

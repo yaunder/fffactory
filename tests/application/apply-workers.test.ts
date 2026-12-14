@@ -282,7 +282,7 @@ describe("the workers stage (plan-apply §The workers stage)", () => {
 
   test("a worker still finishing its bootstrap is skipped", async () => {
     const waiting = installableWorker({
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: B1,
       state: "refused",
       reason: "bootstrap_incomplete",
@@ -330,7 +330,7 @@ describe("the workers stage (plan-apply §The workers stage)", () => {
 
   test("a worker another install is still running on is skipped, and the rollout goes on", async () => {
     const busy = installableWorker({
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: B1,
       state: "refused",
       reason: "busy",
@@ -457,7 +457,7 @@ describe("the SSH outcomes of an upload", () => {
 describe("a worker this apply created (plan-apply §Waiting for a new worker)", () => {
   const W1 = { key: "builder-1" as HostKey, hostname: B1 };
   const refusedBootstrap = installableWorker({
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: B1,
     state: "refused",
     reason: "bootstrap_incomplete",

@@ -1,4 +1,4 @@
-import { RUNTIME_ACCOUNT } from "../domain/readiness";
+import { RUNTIME_ACCOUNT, RUNTIME_PATH } from "../domain/readiness";
 
 /** The runtime account's home: its commands' HOME, and their working directory. */
 export const FACTORY_HOME = `/home/${RUNTIME_ACCOUNT}`;
@@ -15,7 +15,7 @@ export const AS_FACTORY = [
   "/usr/bin/env",
   "-i",
   `HOME=${FACTORY_HOME}`,
-  `PATH=${FACTORY_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
+  `PATH=${RUNTIME_PATH}`,
   "LANG=C.UTF-8",
   "DISABLE_UPDATES=1",
 ] as const;

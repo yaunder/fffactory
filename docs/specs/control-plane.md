@@ -69,7 +69,7 @@ The table is closed in `src/domain/change-classification.ts`:
 
 | Change | Class |
 | --- | --- |
-| `schedule`, `repository`, `dispatch-helper`, `skill`, `configuration` | live |
+| `repository`, `configuration` | live |
 | `paseo-configuration` | reload-safe |
 | `paseo-package`, `service-definition`, `listen-address`, `password`, `reboot` | maintenance |
 
@@ -86,6 +86,24 @@ agents are `finished`, `failed` or `stopped` gets its maintenance, and the
 restart that follows ends no turn. Busy or unknown activity defers that worker:
 there is no upload, activation, Paseo install or restart, and the worker
 remains on its complete current release. Unknown fails safe exactly like busy.
+
+A worker on a release from before [host protocol version 2](host-protocol.md#versioning)
+answers its inspection in version 1, which the plan observes as
+`unavailable:unsupported_protocol` and plans every change for. Its agents are
+still read before uploading: apply asks its own release, by the same
+`host control-plane activity`, which reads no standard input, and accepts that
+release's version-1 activity document, read-only, for this decision alone
+(`parseVersionOneActivity`, `ControlPlane.versionOneAgents`). Nothing in
+version 2 is sent to it first. Its agents are judged by the same rule: busy
+defers, an answer that cannot be read is unknown and defers like busy, and
+idle lets the workers stage install the new release, whose own activity the
+control-plane stage then reads before any restart. A worker answering in a
+newer version than this release's is not asked: its activity is unknown, `its
+release speaks a newer host protocol version`, and its maintenance deferred
+like any unknown one's, which fails safe (unreachable while the pin only moves
+forward). Tested in `tests/application/upgrade.test.ts` (a version-1 worker
+idle, busy, unreadable or from before agent states, and a version-3 one) and
+`tests/infrastructure/paseo-control-plane.test.ts`.
 The words are `maintenanceDeferral`'s (`src/domain/change-classification.ts`),
 whichever stage defers:
 
@@ -97,9 +115,17 @@ whichever stage defers:
 
 The workers stage skips the worker, `Paseo maintenance is deferred while
 agents may be busy`, with the deferral's own next action, so apply names it
-once. The dispatch stage sends the worker nothing, leaving its schedule as it
+once. The dispatch stage sends the worker nothing, leaving its trigger as it
 is ([dispatch §Skipped workers](dispatch.md#skipped-workers)), and the
 verification reports its release left as is, never absent: apply exits 2.
+A worker deferred while its release speaks another host protocol version is
+sent nothing by the repository stage either, since that release's sync would
+make its changes and then answer in a version this release cannot read: it is
+`skipped`, `Its release speaks host protocol version 1, not this release's 2:
+its repositories are synchronized once apply installs RELEASE`
+(`otherProtocolRepositories`, `src/domain/repository-placement.ts`), with the
+deferral's own next action, said once. A deferred worker speaking this
+release's version is synchronized by its current release as usual.
 A later apply that finds it idle plans from the old live state and completes
 the change.
 
@@ -176,14 +202,15 @@ agent could not be inspected` or `a Paseo agent's inspection was invalid`.
 Every Paseo call of one answer shares a 90-second budget, under the CLI's
 two-minute wait for it, so the worker answers, and frees the activator's lock,
 first: a call that would start past it, or outlasts it, has failed. `host
-agents` keeps the same budget, so a dispatch tick never hangs on Paseo.
+agents` keeps the same budget, so the Python dispatcher's tick of a release
+before [#142](https://github.com/yaunder/fffactory/issues/142) never hangs on
+Paseo.
 
 The activity document carries each agent's ID, state and whether dispatch
 launched it, and no Paseo status, field or label
 ([host protocol §The activity document](host-protocol.md#the-activity-document)).
 Nothing archives the agents dispatch launches: a finished one stays listed, and
-dispatch's duplicate check relies on that (Paseo archives only a schedule run's
-own agent, [dispatch trigger](dispatch-trigger.md)). Tested in
+dispatch's duplicate check relies on that. Tested in
 `tests/host/paseo-backend.test.ts` (each status, a `running` agent with and
 without a pending permission, only `running` agents inspected, an unknown
 status, a failed or unreadable list or inspection, the dispatched flag, the
@@ -339,8 +366,9 @@ install then fails safe: setup stores an empty reference and removes any
 fffactory does not reference (which `paseo-auth.sh`, with no reference, could
 not send), a password stored by hand with `paseo daemon set-password` included.
 
-`paseo-auth.sh` is only for fffactory's own Paseo CLI calls (activity, reload,
-the dispatch schedule, dispatch and repository registration): it reads that one host's reference, fetches
+`paseo-auth.sh` is only for fffactory's own Paseo CLI calls (the agents the
+activity call and `host agents` read, reload, the legacy dispatch schedule's
+check and removal, and repository registration): it reads that one host's reference, fetches
 the value directly from Secrets Manager, puts it only in `PASEO_PASSWORD` of
 the Paseo CLI it execs, and the daemon checks it against the hash. The value
 never enters an argument or log. This replaces v1's generated per-host secret
@@ -479,11 +507,11 @@ fffactory relies on these Paseo contracts, held by 0.20.3
   and says so on standard error; standard output is unchanged. A 0.20 `run`
   whose environment holds `PASEO_AGENT_ID` makes the new agent that agent's child
   (Paseo labels it `paseo.parent-agent-id`), and idle cleanup closes a parent and
-  its children together, so the launch drops it and `PASEO_WORKSPACE_ID`.
+  its children together, so the foreman's launch names no caller agent
+  ([execution backend §Launching](execution-backend.md#launching)).
   `run --background` is a deprecated alias of `--no-wait`
   from 0.12 and warns on standard error; 0.15.0's source dated its removal after
-  2027-04-01, which 0.20's minified CLI no longer shows
-  ([execution backend §Start](execution-backend.md#start)).
+  2027-04-01, which 0.20's minified CLI no longer shows.
 - `paseo project ls --json` prints a JSON array of the projects, one object per
   project with its `projectId`, `name`, `kind` (`git` for a Git checkout) and
   `path`. `paseo project create DIR --json` registers an existing directory and

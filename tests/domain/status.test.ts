@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ready } from "../../src/domain/check-result";
 import type { ForemanInspection } from "../../src/domain/foreman";
+import type { InspectedTick } from "../../src/domain/foreman-tick";
 import type { HostInspection } from "../../src/domain/host-protocol";
 import type { HostKey } from "../../src/domain/instance";
 import {
@@ -38,6 +39,7 @@ const WORKER = { key: KEY, hostname: HOSTNAME };
 const EXPECTED = {
   hostname: HOSTNAME,
   release: "0.3.0",
+  running: "0.3.0",
   configurationSha256: CONFIGURATION_SHA256,
   delivered: [],
 };
@@ -267,8 +269,8 @@ describe("readiness from a worker's inspection", () => {
 });
 
 describe("a worker that could not be inspected", () => {
-  function verdictOf(outcome: WorkerInspection) {
-    const { verdict, ...facts } = inspectionVerdict(outcome, EXPECTED);
+  function verdictOf(outcome: WorkerInspection, running = EXPECTED.running) {
+    const { verdict, ...facts } = inspectionVerdict(outcome, { ...EXPECTED, running });
     return { ...facts, status: verdict.status, summary: verdict.summary, next: verdict.nextAction };
   }
 
@@ -308,11 +310,23 @@ describe("a worker that could not be inspected", () => {
     expect(mismatch.next).toStartWith("Do not bypass this");
   });
 
+  test("a worker on an older protocol is brought forward by the pinned release's apply; any other fffactory names the pin (status §Workers)", () => {
+    expect(verdictOf({ kind: "unsupported_protocol", version: 1 })).toMatchObject({
+      status: "error",
+      summary: "It speaks host protocol version 1; this fffactory speaks version 2",
+      next: `Bring it to release 0.3.0 with \`fffactory apply\`, which plans every change for it${RERUN}`,
+    });
+    expect(verdictOf({ kind: "unsupported_protocol", version: 1 }, "0.4.0")).toMatchObject({
+      status: "error",
+      next: `Use fffactory 0.3.0, the release factory.json pins${RERUN}`,
+    });
+  });
+
   test("a missing ssh is not ready; a protocol it cannot read or a failure is an error", () => {
     expect(verdictOf({ kind: "client_missing" }).status).toBe("not_ready");
-    expect(verdictOf({ kind: "unsupported_protocol", version: 2 })).toMatchObject({
+    expect(verdictOf({ kind: "unsupported_protocol", version: 3 })).toMatchObject({
       status: "error",
-      summary: "It speaks host protocol version 2; this fffactory speaks version 1",
+      summary: "It speaks host protocol version 3; this fffactory speaks version 2",
       next: `Use fffactory 0.3.0, the release factory.json pins${RERUN}`,
     });
     expect(
@@ -515,7 +529,7 @@ describe("the foreman (status §Foreman)", () => {
     configuration: ForemanInspection["configuration"] = { state: "read" },
     service: ForemanInspection["service"] = "active",
   ): ForemanInspection => ({
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: HOSTNAME,
     service,
     configuration,
@@ -538,7 +552,43 @@ describe("the foreman (status §Foreman)", () => {
       service: "active",
       reason: null,
       targets,
+      tick: null,
     });
+  });
+
+  test("its tick, as its inspection reports it; none reported from a release before it", () => {
+    const tick: InspectedTick = {
+      last: {
+        state: "recorded",
+        started: "2026-12-13T10:00:00.000Z",
+        finished: "2026-12-13T10:00:03.000Z",
+        outcome: "failed",
+      },
+      timer: { enabled: true, active: "active", next: "2026-12-13T10:15:03.000Z" },
+    };
+    const inspection = { ...inspected([]), tick };
+    expect(foremanStatus(FOREMAN, { kind: "inspected", inspection }).tick).toEqual(tick);
+    expect(
+      foremanStatus(FOREMAN, { kind: "inspected", inspection: inspected([]) }).tick,
+    ).toBeNull();
+  });
+
+  test("a failed last tick is reported, never judged: the report stays ready", () => {
+    const check = ready({ id: "x", title: "X" }, "fine");
+    const inspection: ForemanInspection = {
+      ...inspected([]),
+      tick: {
+        last: {
+          state: "recorded",
+          started: "2026-12-13T10:00:00.000Z",
+          finished: "2026-12-13T10:00:03.000Z",
+          outcome: "failed",
+        },
+        timer: { enabled: false, active: "failed", next: null },
+      },
+    };
+    const foreman = foremanStatus(FOREMAN, { kind: "inspected", inspection });
+    expect(statusReport([check], [], foreman).status).toBe("ready");
   });
 
   test("a foreman whose configuration was not read has no targets, saying why", () => {
@@ -554,6 +604,7 @@ describe("the foreman (status §Foreman)", () => {
       service: "inactive",
       reason: "/etc/fffactory/foreman.json is missing",
       targets: null,
+      tick: null,
     });
   });
 
@@ -567,6 +618,7 @@ describe("the foreman (status §Foreman)", () => {
       service: "unknown",
       reason: "SSH could not reach it: timed out",
       targets: null,
+      tick: null,
     });
   });
 

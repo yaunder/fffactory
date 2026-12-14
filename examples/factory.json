@@ -45,12 +45,10 @@
     "host": "builder-1",
     "dispatch": {
       "enabled": false,
-      "cron": "*/15 * * * *",
-      "timezone": "UTC",
+      "interval": "15min",
       "provider": "claude",
       "model": "claude-sonnet-5",
-      "mode": "default",
-      "cwd": "/home/factory"
+      "mode": "default"
     }
   }
 }

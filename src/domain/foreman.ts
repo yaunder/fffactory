@@ -11,6 +11,12 @@
  */
 import { busyDispatched, type PerLane, perLane } from "./dispatch-policy";
 import {
+  type ForemanTick,
+  type InspectedTick,
+  inspectedTickFields,
+  readInspectedTick,
+} from "./foreman-tick";
+import {
   canonicalForemanTarget,
   canonicalRepository,
   type ForemanTarget,
@@ -208,8 +214,7 @@ export type TargetLanes =
 /** The dispatch settings dispatch status shows: enabled only while they say so; the rest as declared. */
 export interface ShownDispatch {
   readonly enabled: boolean;
-  readonly cron?: string;
-  readonly timezone?: string;
+  readonly interval?: string;
   readonly provider?: string;
   readonly model?: string;
 }
@@ -218,6 +223,8 @@ export interface DispatchStatus {
   /** The host the foreman is placed on. */
   readonly host: HostKey;
   readonly dispatch: ShownDispatch;
+  /** The last tick and the timer that starts the next, as read on the foreman's host. */
+  readonly tick: ForemanTick;
   readonly targets: readonly TargetLanes[];
 }
 
@@ -265,21 +272,25 @@ export function stuckAgents(reads: readonly TargetRead[]): TargetStuck[] {
   }));
 }
 
-/** Dispatch status: the foreman's placement and settings, and each target's lane occupancy. */
+/**
+ * Dispatch status: the foreman's placement and settings, its tick as read, and each target's lane
+ * occupancy.
+ */
 export function dispatchStatus(
   configuration: Pick<ForemanConfiguration, "host_key" | "dispatch">,
   reads: readonly TargetRead[],
+  tick: ForemanTick,
 ): DispatchStatus {
-  const { enabled, cron, timezone, provider, model } = configuration.dispatch;
+  const { enabled, interval, provider, model } = configuration.dispatch;
   return {
     host: configuration.host_key,
     dispatch: {
       enabled: enabled === true,
-      ...(cron === undefined ? {} : { cron }),
-      ...(timezone === undefined ? {} : { timezone }),
+      ...(interval === undefined ? {} : { interval }),
       ...(provider === undefined ? {} : { provider }),
       ...(model === undefined ? {} : { model }),
     },
+    tick,
     targets: reads.map(({ target, runs }) => {
       const slots = perLane((lane) => target.lanes[lane]);
       if (runs.kind === "unknown")
@@ -341,9 +352,11 @@ export type InspectedConfiguration =
   | { readonly state: "unreadable"; readonly reason: string };
 
 /**
- * `host foreman inspect`'s document: the host it ran on, the foreman's service state, and every
- * target its configuration names, read through the foreman's own reads. `targets` is null exactly
- * when the configuration was not read, so an unconfigured foreman never reads as one with none.
+ * `host foreman inspect`'s document: the host it ran on, the foreman's service state, every target
+ * its configuration names, read through the foreman's own reads, and its tick, without its summary
+ * or reason. `targets` is null exactly when the configuration was not read, so an unconfigured
+ * foreman never reads as one with none. `tick` is absent from a release before it (unreachable
+ * since version 2: the TODO at `HOST_PROTOCOL_VERSION`), and read as absent when malformed.
  */
 export interface ForemanInspection {
   readonly protocol_version: typeof HOST_PROTOCOL_VERSION;
@@ -351,6 +364,7 @@ export interface ForemanInspection {
   readonly service: ServiceState;
   readonly configuration: InspectedConfiguration;
   readonly targets: readonly InspectedTarget[] | null;
+  readonly tick?: InspectedTick;
 }
 
 /** `host foreman inspect` as the CLI had it: its document, or why it was not read. */
@@ -386,6 +400,7 @@ export function foremanInspectionJson(inspection: ForemanInspection): string {
           ? { key: target.key, state: "readable" }
           : { key: target.key, state: "unknown", reason: target.reason },
       ) ?? null,
+    ...(inspection.tick === undefined ? {} : { tick: inspectedTickFields(inspection.tick) }),
   };
   return JSON.stringify(document, null, 2);
 }
@@ -417,7 +432,15 @@ function readInspection(document: Fields): ForemanInspection {
       : array(document.targets, "targets").map((target, index) =>
           readInspectedTarget(target, `targets[${index}]`),
         );
-  return { protocol_version: HOST_PROTOCOL_VERSION, hostname, service, configuration, targets };
+  const tick = readInspectedTick(document.tick);
+  return {
+    protocol_version: HOST_PROTOCOL_VERSION,
+    hostname,
+    service,
+    configuration,
+    targets,
+    ...(tick === undefined ? {} : { tick }),
+  };
 }
 
 /** Reads `host foreman inspect`'s answer. Its problems name a field, never quote its value. */

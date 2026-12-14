@@ -148,7 +148,7 @@ keeps Terraform's state lock as well.
    ([below](#the-workers-stage)), Paseo control-plane changes derived from each
    worker's inspection, repository reconciliation for every declared worker,
    the complete requested dispatch projection, the foreman's host's lanes with
-   it (or schedule removal), and
+   it (or dispatch stopped), and
    end-to-end verification.
 5. The plan is printed, as the `Plan` section, then the plan saved, and a
    closing Next block applying exactly it:
@@ -172,8 +172,8 @@ keeps Terraform's state lock as well.
      Repositories     one worker at a time
        ~ builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts
      Dispatch         after every readiness gate
-       ~ builder-1   remove the factory dispatch schedule if it exists
-     Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule
+       ~ builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill
+     Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger
 
    Saved as plan k3x9q2ab, until 2026-09-30T13:00:00.000Z.
 
@@ -203,29 +203,42 @@ keeps Terraform's state lock as well.
    ([An empty factory](#an-empty-factory)). A saved plan contains the dispatch
    projection; a record without it is damaged and is never applied.
 
-   Each worker's Dispatch row names, before its schedule action, the
+   Each worker's Dispatch row names, before its trigger action, the
    repositories factory.json places on it, which dispatch reconcile registers
    through the worker's execution backend
    ([dispatch §Repository registration](dispatch.md#repository-registration)):
 
    ```text
      Dispatch         after every readiness gate
-       ~ builder-1   register 3 placed repositories as Paseo projects; remove the factory dispatch schedule if it exists
-       ~ builder-2   register 1 placed repository as a Paseo project; install the dispatcher and skill, then reconcile …
+       ~ builder-1   register 3 placed repositories as Paseo projects; stop any foreman's tick; remove any legacy dispatch schedule and skill
+       ~ builder-2   register 1 placed repository as a Paseo project; remove any legacy dispatch schedule and skill, then enable the foreman's tick …
    ```
 
-   A worker placing none has the schedule action alone, as above: with nothing
+   A worker placing none has the trigger action alone, as above: with nothing
    placed the backend is asked nothing, so there is nothing to register. The
    count is the Repositories row's, from factory.json, so a saved plan, bound to
    factory.json's text, records nothing more for it. Apply performs only what
    the reviewed plan described: dispatch reconcile registers the placed
    checkouts present on disk and nothing else, and never deletes a project.
 
-   The foreman's host's row ends with its lanes, after its schedule
-   (`…, cwd /home/factory, lanes epic 2 and issue 1`): a change of them alone
+   The trigger action is what `dispatch reconcile` does
+   ([dispatch §Activation](dispatch.md#activation)): on the foreman's host with
+   dispatch requested, `remove any legacy dispatch schedule and skill, then
+   enable the foreman's tick with PROVIDER/MODEL, mode MODE`; on any other
+   host, or with dispatch not requested, `stop any foreman's tick; remove any
+   legacy dispatch schedule and skill`, worded for a host that never carries
+   the tick too. Its launch settings are factory.json's `foreman.dispatch`,
+   which the dispatch projection no longer carries
+   ([host protocol §The dispatch projection document](host-protocol.md#the-dispatch-projection-document));
+   a saved plan records them as `launch` (`provider`, `model`, `mode`), `null`
+   when not requested. A record carrying the `schedule` a release before host
+   protocol version 2 saved in its place is unreadable, never applied.
+
+   The foreman's host's row ends with its lanes, after its launch settings
+   (`…, mode default, lanes epic 2 and issue 1`): a change of them alone
    changes this row, never the Control plane's
    ([dispatch §Activation](dispatch.md#activation)). A saved plan records them
-   with the dispatch projection, and a requested one without them is damaged.
+   beside the launch settings, and a requested one without them is damaged.
 
 ### An empty factory
 
@@ -651,9 +664,9 @@ worker's power while apply runs.
       ~ builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts
         builder-2   skipped: stopped
     Dispatch         after every readiness gate
-      ~ builder-1   remove the factory dispatch schedule if it exists
+      ~ builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill
         builder-2   skipped: stopped
-    Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule
+    Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger
   ```
 
   The start command repeats the `--instance` and `--profile` the plan was
@@ -1091,7 +1104,10 @@ After the checks above, and a saved plan's local freshness:
    creates no archive applies none, and has no such row.
 6. The workers stage ([above](#the-workers-stage)). It and every later stage
    send a stopped worker nothing ([Stopped workers](#stopped-workers)).
-7. The repository stage, exactly as shown in the plan, under the same lock.
+7. The repository stage, exactly as shown in the plan, under the same lock. A
+   worker whose maintenance was deferred while its release speaks another host
+   protocol version is sent nothing and `skipped`, with the deferral's next
+   action ([control plane §Pre-activation deferral](control-plane.md#pre-activation-deferral)).
 8. The control-plane stage installs the approved release assets and performs
    only the approved classified lifecycle action. It is independent of dispatch.
 9. The dispatch stage checks adoption without launching work, on the foreman's
@@ -1102,11 +1118,11 @@ After the checks above, and a saved plan's local freshness:
    ([dispatch §Adoption across targets](dispatch.md#adoption-across-targets)).
    It evaluates every
    independent gate, streams the approved desired projection through the fixed
-   activator, and observes the resulting real schedule. Pending and disabled
-   projections remove an existing schedule; all-passing requested projections
-   install the dispatch assets and activate it. A worker the workers stage
+   activator, and observes the resulting trigger: an active projection enables
+   the foreman's tick timer, and any other disables it
+   ([dispatch §Activation](dispatch.md#activation)). A worker the workers stage
    skipped (its maintenance deferred, offline, ...) or the tailnet no longer
-   locates is `skipped` before any gate: it is sent nothing, its schedule left
+   locates is `skipped` before any gate: it is sent nothing, its trigger left
    as it is, with the skip's reason and next action
    ([dispatch §Skipped workers](dispatch.md#skipped-workers)). Each reconciled
    worker's outcome (`active`, `pending` or `not_requested`, unchanged by it)
@@ -1381,8 +1397,8 @@ Instance  ~/test-factory/.fffactory/factory.json (nearest .fffactory/factory.jso
   Repositories     one worker at a time
     ~ test-builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts
   Dispatch         after every readiness gate
-    ~ test-builder-1   remove the factory dispatch schedule if it exists
-  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule
+    ~ test-builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill
+  Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger
 
 Apply this plan? Only "yes" applies it: yes
 
@@ -1771,7 +1787,8 @@ terminal.` There is no saved upgrade plan.
 2. factory.json is validated by its schema version's rule (`upgradeSource`,
    `src/application/upgrade.ts`): an invalid one is refused as `Invalid
    factory.json:` and each issue by field path, exit 1; a schema-1 one is
-   then migrated, and refused when its foreman's host is ambiguous.
+   then migrated, and refused when its foreman's host is ambiguous or its
+   foreman's cron has no interval.
 3. The pin is judged (`assessUpgrade`, `src/domain/release-compatibility.ts`),
    in [semantic versioning precedence](https://semver.org/#spec-item-11):
    - the running release: `factory.json already pins this release, 0.3.0:
@@ -1842,8 +1859,8 @@ factory.json's pin was not moved: it still pins the release it pinned.
      Repositories     one worker at a time
        ~ builder-1   reconcile 0 placed repositories as factory; preserve and report unmanaged checkouts
      Dispatch         after every readiness gate
-       ~ builder-1   remove the factory dispatch schedule if it exists
-     Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch schedule
+       ~ builder-1   stop any foreman's tick; remove any legacy dispatch schedule and skill
+     Verification     end to end: observe each worker's release, repositories, Paseo and actual dispatch trigger
 
    Move the pin and apply this plan? Only "yes" does: yes
    ```
@@ -1932,8 +1949,10 @@ This release reads and writes factory.json schema version 2
 ([instance configuration](instance-configuration.md#document-schema-version-2)).
 It reads a schema-1 document only here, to migrate it, by schema version 1's
 rule (`parseSchemaV1`, `src/domain/instance-migration.ts`): version 2's, with
-each host's `hosts[].dispatch` (the dispatch settings' rule) in place of
-`foreman`, and with a repository a host places more than once allowed. An
+each host's `hosts[].dispatch` (`enabled`, `provider`, `model` and `mode` by
+the dispatch settings' rule, without `interval`, which version 1 never had, and
+with the Paseo schedule's `cron` and `timezone`, non-blank, and `cwd`, an
+absolute path) in place of `foreman`, and with a repository a host places more than once allowed. An
 invalid one is refused before anything reaches AWS, each issue by its schema-1
 field path (`hosts[0].dispatch.cwd: must be an absolute path`).
 
@@ -1952,6 +1971,31 @@ nothing (`ambiguousDispatch`):
 
 ```text
 Refusing to upgrade: several hosts declare dispatch (builder-1, builder-2); schema version 2 has one foreman: keep dispatch on one host, with the release factory.json pins, then upgrade
+```
+
+The foreman's settings gain `interval`, its tick cadence
+([instance configuration](instance-configuration.md#document-schema-version-2)),
+from its `cron` (`intervalFromCron`), written in the `cron`'s place; its
+`timezone` and `cwd`, which schema version 2 does not have, are dropped
+([#220](https://github.com/yaunder/fffactory/issues/220)):
+
+| Schema version 1 `cron` | Schema version 2 `interval` |
+| --- | --- |
+| `*/N * * * *`, N from 1 to 59 without a leading zero | `Nmin` (`*/15 * * * *` is `15min`) |
+| `* * * * *` | `1min` |
+| None | None |
+| Any other | Refused |
+
+Fields may be apart by several spaces or tabs, and surrounding ones are
+ignored. Only the foreman's `cron` is read; a dropped host's never refuses. An
+ambiguous foreman is refused first. Any other cron refuses the migration, enabled
+or not, since schema version 2 keeps only the interval, on standard error, exit
+1, before anything reaches AWS, writing nothing (`unmappableCron`), naming the
+cron only when it is five fields of digits, `*`, `,`, `/` and `-` alone, so a
+pasted secret is never echoed:
+
+```text
+Refusing to upgrade: builder-1's hosts[].dispatch.cron, 0 9 * * 1-5, has no interval: schema version 2's foreman ticks every foreman.dispatch.interval, which the migration takes only from a cron of the form */N * * * * (N from 1 to 59) or * * * * *: set builder-1's cron to that form, with the release factory.json pins, then upgrade
 ```
 
 Every other field is copied by own entries, in its place: `schema_version`
@@ -1980,17 +2024,23 @@ the pin move, approved with it by the one question:
   Pin         factory.json's release pin moves from 0.2.0 to 0.3.0, written once you approve this plan, before anything is applied
   Schema      factory.json moves from schema version 1 to 2 with the pin, its schema-1 text kept first as /work/repo/.fffactory/factory.json.schema-1.bak
   Foreman     placed on builder-1, from its hosts[].dispatch; dispatch settings dropped, none enabled, from builder-2
+  Interval    15min, from builder-1's hosts[].dispatch.cron, in its place; its timezone and cwd dropped: schema version 2 has neither
   Lanes       one slot per lane, epic 1 and issue 1, written on builder-1, builder-2: the slots dispatch had
   Placement   builder-1 places product once: schema version 2 refuses a repeated placement
 ```
 
 With no host declaring dispatch the `Foreman` row says `none: no host declares
-hosts[].dispatch`; the `Lanes` row, beside it, names every host given lanes,
+hosts[].dispatch`. The `Interval` row says what the foreman's settings became
+(`MigratedDispatch`): the interval its `cron` gave, in its place, or `none:
+builder-1's hosts[].dispatch has no cron`, then those of its `timezone` and
+`cwd` it declared, dropped; it is shown only with a foreman that had a cron or
+either field. The `Lanes` row, beside it, names every host given lanes,
 and is shown only when factory.json declares a host; the `Placement` row is
 shown only for a repeated placement.
-The rows name host and repository keys, which passed their format checks, and
-no dispatch setting: the `Dispatch` row shows the foreman's schedule as it
-shows any.
+The rows name host and repository keys, which passed their format checks, the
+interval, which the migration made, and no other dispatch setting, never the
+cron: the `Dispatch` row shows the foreman's launch settings
+as it shows any.
 
 The schema-1 text is kept as `<factory.json>.schema-1.bak`, beside it, where
 instance discovery, which matches only `factory.json`, never selects it. It is
@@ -2105,7 +2155,7 @@ unchanged by where the plan was made.
 | Domain | `src/domain/plan.ts` | Plan IDs, the CLI/pin match guard, reading a JSON plan's resource changes and comparing them with a record's (`sameChanges`), `ChangeKind` and `changeTally`, `PlanReview` (`factoryPlanReview`, each worker's dispatch with the repositories it registers, `ReviewedDispatch`), `UnexpectedPlan`, the D11 refusals, the refusal to resize a stopped or stopping worker, or any while the EC2 inventory cannot be read (`resizeRefusal`), the saved plan record and its two kinds (`SavedFactoryPlan`, `SavedBootstrapPlan`), its freshness rule as `StaleReason`s (`planStaleness`, `stateStaleness`, `stoppedStaleness`, `archiveStaleness`, and `bootstrapStaleness`), `PlannedArchive` and the record's `creates_archive`, `FACTORY_STATE_KEY`, `PLAN_TTL_MS`. Pure; no text layout. |
 | Domain | `src/domain/backend-bootstrap.ts` | The create-only rule a bootstrap or log archive plan is read back by (`createOnlyRefusal`), and the log archive's readiness (`ArchiveReadiness`, `missingArchiveHardening`, `unreadyArchive`). Pure. |
 | Domain | `src/domain/release-compatibility.ts` | `RELEASE_COMPATIBILITY`, release precedence, upgrade's assessment of the pin, the schema version check (`schemaVersionChange`: schema version 1 migrated), the base generation and schema D11 refusals, the `PinMove` an upgrade shows (`pinMove`: a pin that is not a plain release is never carried). Pure. |
-| Domain | `src/domain/instance-migration.ts` | Schema version 1's rule (`parseSchemaV1`, over `documentIssues` and `SchemaRule` in `src/domain/instance.ts`), `migrateToV2`, the lanes it gives every host (`MIGRATED_LANES`) and the `SchemaMigration` the review shows, the ambiguity's words (`ambiguousDispatch`), and the backup's path (`schemaBackupPath`). Pure. |
+| Domain | `src/domain/instance-migration.ts` | Schema version 1's rule (`parseSchemaV1`, over `documentIssues` and `SchemaRule` in `src/domain/instance.ts`), `migrateToV2`, the lanes it gives every host (`MIGRATED_LANES`) and the `SchemaMigration` the review shows, with what the foreman's dispatch settings became (`MigratedDispatch`), the ambiguity's words (`ambiguousDispatch`), and the backup's path (`schemaBackupPath`). Pure. |
 | Domain | `src/domain/operation.ts` | The operation record, its key, stage transitions (upgrade's `pin` stage too), workers, repositories and control-plane outcomes. Pure. |
 | Domain | `src/domain/repository-placement.ts` | The per-worker repository manifest, fixed worker protocol commands, and completed-result parser. Pure. |
 | Domain | `src/domain/stable-host-keys.ts` | `recordedHostKeys`, reading the factory root's `host_keys` output. |
@@ -2363,9 +2413,12 @@ generation refusal and a pin at the generation's release; the schema version
 check before validation, schema version 1 migrated and any other earlier one
 refused; the pin move never carrying a prerelease pin),
 `tests/domain/instance-migration.test.ts` (schema version 1's rule: `hosts[].dispatch`
-by the dispatch settings' rule at its schema-1 path, `foreman` refused, a
-repeated placement allowed; `migrateToV2`'s every row, the refusal's hosts and
-words, a repeated placement placed once, every other field copied by own
+by the dispatch settings' rule at its schema-1 path, `foreman` and
+`hosts[].dispatch.interval` refused, a repeated placement allowed;
+`migrateToV2`'s every row, the refusal's hosts and words, every cron mapped to
+its interval or none, the interval written in the cron's place, the timezone
+and directory dropped, an unmappable
+foreman's cron refused, named only when printable, a dropped host's never read, a repeated placement placed once, every other field copied by own
 entries in its place, every host given one slot per lane where schema version
 2's host has them, the migrated document valid and complete under schema
 version 2; the backup's path), `tests/infrastructure/filesystem-instance-store.test.ts`
@@ -2375,8 +2428,9 @@ never following a link, a dangling one, a directory and a link to a file holding
 the same text each `other`, and surfacing any other failure),
 `tests/cli/presentation/plan.test.ts` (the pin move's preview naming both
 releases and never echoing a prerelease pin; a migration's rows, with and
-without a foreman, its `Lanes` row naming every host given lanes and absent
-without a host),
+without a foreman, its `Interval` row naming the cron's interval or none and
+only the fields dropped, absent with neither, its `Lanes` row naming every host
+given lanes and absent without a host),
 `tests/domain/plan.test.ts` (the guard's wording for an earlier and a later pin),
 `tests/application/upgrade.test.ts` (the pin move shown with the plan for the
 running release, written under the lock once approved and before Terraform
@@ -2396,8 +2450,9 @@ document that is not JSON or not a valid schema-2 one; from
 schema version 1: the migration shown beside the pin move in one review, the
 plan made from the migrated document, the backup kept then the schema-2
 document written under the lock, every host written with one slot per lane, a
-repeated placement placed once, ambiguous
-dispatch and an invalid schema-1 document refused before AWS, a backup with
+repeated placement placed once, the foreman's `interval: "15min"` written from
+`*/15 * * * *`, ambiguous dispatch, an unmappable cron and an invalid schema-1
+document refused before AWS, a backup with
 other text refused before the plan, as a dangling link, a directory or a link to
 a file holding the same text are, one with the same text kept, neither
 written once factory.json changed, a backup appearing during approval failing
@@ -2415,7 +2470,7 @@ naming no plan ID and rerunning `fffactory upgrade`, no terminal, a held lock
 refusing it, each with
 the pin notice before the Next block, nothing to upgrade and the other refusals
 without reaching AWS; a schema-1 factory.json's migration rows, its `Lanes`
-row among them, backup and schema-2 document carrying lanes, its ambiguous dispatch and invalid document refused before
+row among them, backup and schema-2 document carrying lanes, its ambiguous dispatch, unmappable cron and invalid document refused before
 AWS, and a backup holding other text refused; usage),
 `tests/cli/schema-version.test.ts` (`upgrade` alone reading a schema-1
 document, by its own rule),

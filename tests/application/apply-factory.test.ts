@@ -146,7 +146,7 @@ describe("fffactory apply (plan-apply §Apply)", () => {
         dispatch: builders.map((builder) => ({
           ...builder,
           requested: false,
-          schedule: null,
+          launch: null,
           lanes: null,
         })),
         stopped: [],

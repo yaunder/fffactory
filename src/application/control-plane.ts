@@ -26,6 +26,13 @@ export interface ControlPlane {
    */
   agents(worker: WorkerAddress): Promise<AgentsObservation>;
   /**
+   * The agents of a worker whose release speaks host protocol version 1, read-only by the same
+   * activity command, which sends it nothing, and its version-1 answer accepted: for the
+   * pre-activation deferral alone, so an upgrade from such a release never installs under busy
+   * agents (`docs/specs/control-plane.md` §Pre-activation deferral).
+   */
+  versionOneAgents(worker: WorkerAddress): Promise<AgentsObservation>;
+  /**
    * Installs the release-owned package, settings (the password as its hash only), auth wrapper
    * and service without lifecycle action.
    */

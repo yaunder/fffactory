@@ -10,7 +10,7 @@
 import { randomUUID } from "node:crypto";
 import { type FileHandle, mkdir, open, rename, rm, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { WORKER_PATHS } from "../domain/host-protocol";
+import { HOST_PROTOCOL_VERSION, WORKER_PATHS } from "../domain/host-protocol";
 import { type HostProjection, parseHostProjection } from "../domain/host-projection";
 import {
   type HostApplyRecord,
@@ -370,7 +370,7 @@ async function install(
   const { root, release } = system;
   const releaseDirectory = join(root, WORKER_PATHS.releases, release);
   const record = recorder(system, {
-    protocol_version: 1,
+    protocol_version: HOST_PROTOCOL_VERSION,
     hostname: tokenOr(system.hostname(), "unknown"),
     state: "running",
     release,
@@ -425,7 +425,7 @@ export function workerApplier(
     async apply() {
       const hostname = tokenOr(system.hostname(), "unknown");
       const refusal = (reason: RefusalReason, message: string): HostApplyResult => ({
-        protocol_version: 1,
+        protocol_version: HOST_PROTOCOL_VERSION,
         hostname,
         state: "refused",
         reason,

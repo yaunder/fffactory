@@ -1,19 +1,30 @@
 /**
  * The `foreman` install step (`docs/specs/host-protocol.md` §The foreman step): with the host
- * projection's `foreman`, on the foreman's host alone, the foreman's configuration and its systemd
- * service, written as root, then systemd reloaded and the service enabled and restarted, so every
- * activation serves from the release it made active; it succeeds only once the service is active
- * and its health endpoint answers `ok` on the host's tailnet address within the step's budget.
- * Without it, it disables and stops the service and removes the unit and the configuration; on a
- * host that never had the foreman it does nothing. Runs only inside locked `host apply`.
+ * projection's `foreman`, on the foreman's host alone, the foreman's configuration, its systemd
+ * service and, with its dispatch interval, its tick's service and timer, written as root, then
+ * systemd reloaded and the service enabled and restarted, so every activation serves from the
+ * release it made active; it succeeds only once the service is active and its health endpoint
+ * answers `ok` on the host's tailnet address within the step's budget. It never enables or starts
+ * the tick's timer: `dispatch reconcile` owns that (`systemd-trigger.ts`). Without the foreman,
+ * it disables the timer and the service, and removes the units and the configuration; on a host
+ * that never had the foreman it does nothing. Runs only inside locked `host apply`.
  */
-import { FOREMAN_CONFIGURATION, FOREMAN_PORT, foremanConfigurationText } from "../domain/foreman";
+import {
+  FOREMAN_CONFIGURATION,
+  FOREMAN_PORT,
+  type ForemanConfiguration,
+  foremanConfigurationText,
+} from "../domain/foreman";
 import {
   FOREMAN_COMMAND_TIMEOUT_MS,
   FOREMAN_HEALTH_DEADLINE_MS,
   FOREMAN_SERVICE,
+  FOREMAN_TICK_PATHS,
+  FOREMAN_TICK_SERVICE,
+  FOREMAN_TICK_TIMER,
   FOREMAN_UNIT,
   foremanConfigurationOf,
+  foremanTickUnitsOf,
 } from "../domain/foreman-installation";
 import type { HostProjection } from "../domain/host-projection";
 import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
@@ -99,18 +110,55 @@ async function healthy(system: WorkerSystem, remaining: Remaining, run: Systemct
   });
 }
 
-/** Configuration first, so the server finds it, then the unit, then the service restarted. */
+/**
+ * The tick's units removed, its timer disabled and stopped first while its file is there; a tick in
+ * flight finishes. Whether either unit was there.
+ */
+async function removeTick(root: string, run: Systemctl): Promise<boolean> {
+  const [servicePath, timerPath] = FOREMAN_TICK_PATHS;
+  const timer = await present(root, timerPath);
+  const service = await present(root, servicePath);
+  if (timer) await run("disable", "--now", FOREMAN_TICK_TIMER);
+  await remove(root, timerPath);
+  await remove(root, servicePath);
+  return timer || service;
+}
+
+/** The tick's units from the interval, never enabled; without one, those there removed. */
+async function installTick(
+  root: string,
+  run: Systemctl,
+  configuration: ForemanConfiguration,
+  note: StepLog["note"],
+): Promise<void> {
+  const units = foremanTickUnitsOf(configuration);
+  if (units === undefined) {
+    if (await removeTick(root, run))
+      await note("foreman: no dispatch interval; the tick's units removed");
+    return;
+  }
+  for (const unit of units) await write(root, unit.path, unit.text);
+  await note(
+    `foreman: ${FOREMAN_TICK_SERVICE} and ${FOREMAN_TICK_TIMER} written; the timer is not enabled`,
+  );
+}
+
+/**
+ * Configuration first, so the server finds it, then the units, then the service restarted; the
+ * tick's timer is left as it is.
+ */
 async function install(
   system: WorkerSystem,
   remaining: Remaining,
   run: Systemctl,
-  text: string,
+  configuration: ForemanConfiguration,
   note: StepLog["note"],
 ): Promise<void> {
-  await write(system.root, FOREMAN_CONFIGURATION, text);
+  await write(system.root, FOREMAN_CONFIGURATION, foremanConfigurationText(configuration));
   await note("foreman: foreman.json written");
   await write(system.root, FOREMAN_UNIT.path, FOREMAN_UNIT.text);
   await note(`foreman: ${FOREMAN_SERVICE} written`);
+  await installTick(system.root, run, configuration, note);
   await run("daemon-reload");
   await run("enable", FOREMAN_SERVICE);
   await run("restart", FOREMAN_SERVICE);
@@ -122,20 +170,24 @@ async function install(
 }
 
 /**
- * The service disabled and stopped while its unit file is there, then the configuration and the
- * unit removed and systemd reloaded. Nothing there, nothing is done.
+ * The tick's timer, then the service, disabled and stopped while its unit file is there, then the
+ * configuration and every unit removed and systemd reloaded. Nothing there, nothing is done.
  */
 async function uninstall(system: WorkerSystem, run: Systemctl, note: StepLog["note"]) {
   const { root } = system;
   const unit = await present(root, FOREMAN_UNIT.path);
-  if (!unit && !(await present(root, FOREMAN_CONFIGURATION))) {
+  const configuration = await present(root, FOREMAN_CONFIGURATION);
+  const tick =
+    (await present(root, FOREMAN_TICK_PATHS[0])) || (await present(root, FOREMAN_TICK_PATHS[1]));
+  if (!unit && !configuration && !tick) {
     await note("foreman: not placed on this host; no service to remove");
     return;
   }
+  await removeTick(root, run);
   if (unit) await run("disable", "--now", FOREMAN_SERVICE);
   await remove(root, FOREMAN_CONFIGURATION);
   await remove(root, FOREMAN_UNIT.path);
-  if (unit) await run("daemon-reload");
+  if (unit || tick) await run("daemon-reload");
   await note("foreman: not placed on this host; its service removed");
 }
 
@@ -157,12 +209,6 @@ export async function workerForemanStep(
   return refusals(() =>
     configured.kind === "absent"
       ? uninstall(system, run, log.note)
-      : install(
-          system,
-          remaining,
-          run,
-          foremanConfigurationText(configured.configuration),
-          log.note,
-        ),
+      : install(system, remaining, run, configured.configuration, log.note),
   );
 }

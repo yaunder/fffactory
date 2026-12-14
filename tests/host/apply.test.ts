@@ -104,7 +104,7 @@ async function worker(options: { os?: string; bootstrapped?: boolean } = {}) {
 
 function verification(): Verification {
   return {
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: WORKER_HOSTNAME,
     verified_at: NOW.toISOString(),
     checks: [{ id: "toolchain", status: "passed", summary: "Every tool runs" }],
@@ -162,7 +162,7 @@ describe("host apply, installing (host protocol §apply)", () => {
     expect(await ran()).toEqual(STEP_NAMES);
     expect(runs()).toBe(1);
     expect(result).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: WORKER_HOSTNAME,
       state: "succeeded",
       release: RELEASE,
@@ -785,7 +785,7 @@ describe("host apply, one install at a time", () => {
       const { verifier, runs } = fakeVerifier();
       const result = await workerApplier(applySystem(), verifier).apply();
       expect(result).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         hostname: WORKER_HOSTNAME,
         state: "refused",
         reason: "busy",
@@ -936,7 +936,7 @@ describe("the worker endpoint", () => {
     const endpoint = workerEndpoint(
       applySystem({ run }),
       workerCollection(localCollectionSystem(RELEASE, root)),
-      { environment: {}, cwd: () => root },
+      { environment: {} },
     );
     expect(endpoint.isRoot()).toBe(true);
     expect((await endpoint.inspect()).release).toEqual({ state: "none" });

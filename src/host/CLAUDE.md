@@ -1,9 +1,9 @@
 # src/host: the worker side of the host protocol
 
 What `fffactory host <subcommand>` does on a worker, where the operator's fffactory runs it
-over SSH as `fffactory-admin`, all but those run as `factory`: `host dispatch run`, which the
-dispatch skill runs on the foreman's host, `host dispatch prepare`, which the foreman runs, `host agents`, which a release's Python dispatcher before #142 runs, and
-`host collect --once`, which the log archive's timer runs (`docs/specs/host-protocol.md`).
+over SSH as `fffactory-admin`, all but those run as `factory`: `host foreman tick`, which the
+foreman's tick timer runs on the foreman's host, `host dispatch prepare`, which the foreman runs,
+`host agents`, which a release's Python dispatcher before #142 runs, and `host collect --once`, which the log archive's timer runs (`docs/specs/host-protocol.md`).
 Rules:
 
 - Read the worker through a `WorkerSystem`, never fixed paths or `process`: its `root`
@@ -18,8 +18,14 @@ Rules:
 - Run systems tools through the injected `ProcessRunner` with a fixed environment and a
   timeout, by absolute path where a worker has one. The one exception is the dispatcher
   (`dispatcher.ts`), which runs `gh`, `git` and the release's repository programs in the
-  environment and directory it was started with (`DispatchCaller`), as the Python dispatcher
-  did; its skip reasons carry a command's error, as that one's did.
+  environment it was started with (`DispatchCaller`, that environment alone: no directory since
+  the dispatch settings lost `cwd`), as the Python dispatcher did; its skip reasons carry a
+  command's error, as that one's did.
+- `factory`'s PATH with its own tools first, as Paseo's agents have it, is
+  `domain/readiness.ts`'s `RUNTIME_PATH` wherever a command or unit is given it (`AS_FACTORY`,
+  the dispatcher's, Paseo's adapters', the foreman's tick service), never a copy; the shell
+  assets that cannot import it (`paseo.service`, `harness.sh`, `setup-host.sh`) are held equal to
+  it by `tests/assets/steps/steps.test.ts`.
 - `apply`, repository reconciliation, and `verify` run as root. `host apply` runs only
   through the activator, which gives it
   no arguments and the host projection on standard input. It holds the install lock
@@ -50,20 +56,19 @@ Rules:
   backend's `runs` within the activity's budget, read as agents (`workerAgents`, so no run's
   launched work reaches the document), prints the activity document, and exits 1
   when the agents are unknown, so that dispatcher fails safe.
-- `dispatcher.ts` is the dispatcher (`docs/specs/dispatch.md` §The dispatcher), `host dispatch
-  run [--adoption-only]`, run as `factory` by the dispatch skill on the foreman's host, never
-  through the activator, so a tick never waits on the install lock; it refuses root, as `host
-  agents` does, in both the command and here (so nothing it creates in `factory`'s files becomes
-  root's). It is the Python `factory-dispatch`, ported faithfully and extended across targets:
-  keep its GitHub and Git commands, their arguments, environment and order, its skip reasons,
+- `dispatcher.ts` is the dispatcher (`docs/specs/dispatch.md` §The dispatcher), whose tick `host
+  foreman tick` runs (below), as `factory` from the foreman's tick service, never through the
+  activator, so a tick never waits on the install lock; it refuses root, as `host agents` does, in
+  both the command and here (so nothing it creates in `factory`'s files becomes root's). It is
+  the Python `factory-dispatch`, ported faithfully and extended across targets: keep its GitHub and Git commands, their arguments, environment and order, its skip reasons,
   summary and exit codes as they are unless the spec changes them. Its rules are
   `domain/dispatch-policy.ts`'s; it reads commands' output as the shared `ProcessRunner` decodes
   it, stripped (`toolText`), and tells a skippable refusal (`DispatchError`) from what fails the
   tick. It reads the foreman's configuration (`foreman-read.ts`'s `readForemanConfiguration`,
   missing, invalid or placing the foreman on another host a failure) for its factory ID, its
-  repositories and its targets with their lanes, never the host's manifest, host configuration
-  or the dispatch projection's `lanes` (left unread, its TODO), the projection read only for its
-  schedule, active, and the declared directory. It holds `DISPATCH_LOCK`, in `factory`'s own
+  repositories and its targets with their lanes, never the host's manifest or host configuration, and its
+  launch settings from it too, the dispatch projection read only for being this host's and
+  active, from any directory. It holds `DISPATCH_LOCK`, in `factory`'s own
   state directory, from before it reads the targets to its end, and, while Paseo's home is
   there, the Python dispatcher's lock the adapter names (`RETIRED_DISPATCH_LOCK`, its TODO), so a
   Python tick an upgrade overtook still excludes it. It reads every target's runs once through
@@ -87,12 +92,19 @@ Rules:
   `TARGET_BUDGET_MS`, a launch `COMMAND_TIMEOUT_MS`, and the clock), on a host `hostTargets` and
   `systemClock`, which it takes as a parameter only so its tests can give fakes. Its summary is
   `targetsDispatchSummary`'s, per target per lane. It names no backend's command, flag, label or
-  environment. `--adoption-only` runs the adoption check alone over the configuration's
-  repositories; `rootAdoption` is the same check, in process for the activator's `dispatch
+  environment. `rootAdoption` is its adoption check, in process for the activator's `dispatch
   adoption`, as root, each check dropped to `factory`, over the same configuration's
   repositories, placed on any target (the configuration missing, invalid or another host's
   thrown, never a default), naming each that failed, one whose check could not start or ran out
   of time among them; never the host's manifest.
+- `host foreman tick` (`runForemanTick`, `docs/specs/foreman.md` §The tick) runs the tick
+  (`tickAcross`) as `factory` from the tick's service, never through the activator, refusing root
+  in the command and here, where it records nothing. Its gates legitimately unmet (the
+  configuration missing or another host's; the projection missing or not active for this host)
+  and a held dispatch lock `skipped` (`NotToTick`), never failed; either document there but
+  unreadable or invalid is a defect, `failed`, never skipped. Every tick, dispatched, skipped or
+  failed, writes `domain/foreman-tick.ts`'s record into `LAST_TICK` (`readable-files.ts`),
+  whole or not at all, 0644; a record it cannot write is said apart and never undoes the tick.
 - `host dispatch prepare ALIAS --json` is the dispatcher's preparation of one placed checkout on
   request (`docs/specs/host-protocol.md` §dispatch prepare), run as `factory` by the foreman,
   never through the activator; it refuses root, in the command and here. `prepareCheckout` is the
@@ -117,8 +129,9 @@ Rules:
   edits or deletes a comment.
 - The worker reaches its execution backend only through `ExecutionBackend` and its trigger only
   through `DispatchTrigger`, each chosen in one place, and the foreman another host's only through
-  `DispatchTarget`; `paseo-backend.ts`, `paseo-remote.ts` and `paseo-trigger.ts` are the only code
-  here naming Paseo's behavior (`tests/execution-backend-boundary.test.ts`;
+  `DispatchTarget`; `paseo-backend.ts` and `paseo-remote.ts` are the only code here naming Paseo's
+  behavior (the systemd trigger removes the legacy schedule through the
+  `LegacySchedule` `paseo-backend.ts` gives it, never naming Paseo's CLI) (`tests/execution-backend-boundary.test.ts`;
   #93's quarantined names aside). A second backend or trigger is another adapter, never a branch
   in an endpoint.
 - `execution-backend.ts` is the worker's one execution-backend interface, `ExecutionBackend`
@@ -126,21 +139,21 @@ Rules:
   its workspace roots, each with its depth, and its private files, as data, running nothing;
   `host work inspect` searches the roots after the repository root, the `collector` step hides
   the files, and `domain/` takes both as input, naming no backend's path),
-  `registerRepositories`, the runs group `startRun(request)` and `runs(work or lane?)`
+  `registerRepositories`, `runs()`, every run with whether dispatch launched it
   (`domain/run.ts`'s types; the endpoint reads runs as agents), and the maintenance group
   `install(projection, password)`, `reload`, `restart` (`done` for a backend with no daemon). Stop and connect stay
-  off it until a caller needs them (the spec's TODO). `executionBackend(system, budgetMs,
-  environment?)` is the one place a backend is chosen, hardwired to Paseo until a second adapter
-  exists (its TODO); every command the backend runs falls within that budget, and `environment`,
-  given only by the dispatcher, is the process it acts for. Registration only adds: it never
+  off it until a caller needs them (the spec's TODO). It starts no run: every launch goes to a
+  dispatch target through `DispatchTarget`. `executionBackend(system, budgetMs)` is the one place
+  a backend is chosen, hardwired to Paseo until a second adapter exists (its TODO); every command
+  the backend runs falls within that budget. Registration only adds: it never
   deletes, renames or archives what the backend holds, and never reloads or restarts it. Results
   are in fffactory's states and words.
 - `paseo-backend.ts`, the Paseo adapter, is the only worker code naming Paseo's CLI, setup
   program, unit, bcrypt cost or paths (`tests/execution-backend-boundary.test.ts`); its layout is
   `~factory/.paseo/worktrees`, 3 levels down, and `~factory/.paseo/config.json`. It runs the
   Paseo CLI only as `factory` through the active release's `paseo-auth.sh` (`paseoCli`): from
-  root by `runuser` and `env -i` with `FACTORY_ENV`, otherwise the wrapper itself in the caller's
-  environment its selection was given, or `FACTORY_ENV`; `RETIRED_DISPATCH_LOCK` names the Python
+  root by `runuser` and `env -i` with `FACTORY_ENV`, otherwise the wrapper itself with
+  `FACTORY_ENV`; `RETIRED_DISPATCH_LOCK` names the Python
   dispatcher's lock in Paseo's home, which the dispatcher also takes until no worker runs a
   release from before #142. `paseoAgentState` is the one place Paseo's agent statuses are
   known: it translates a status and its count of pending permissions into
@@ -149,13 +162,10 @@ Rules:
   anything it cannot read; no Paseo status, field or label reaches a
   result. A launch identity is Paseo labels (`factory-dispatch`, `factory-repository`, its
   number by its kind, `factory-epic` or `factory-issue`, `factory-lane`, `factory-dispatched-at`),
-  named once (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`, a launch's together `launchLabels`), never seen by a caller: a work's runs are the
-  list labelled for it,
-  its lane left out so a run launched before lanes still counts, and never an epic's for an
-  issue, whatever its number, and a lane's the list labelled `factory-lane=<lane>`, never a
-  row's labels (Paseo's list prints them only from 0.20). `startRun` is `run --no-wait --json` in
-  a new branch-off worktree workspace, from the checkout, in the caller's environment without
-  `PASEO_AGENT_ID` and `PASEO_WORKSPACE_ID`, its handle the printed `agentId`. Registration is
+  named once (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`, a launch's together `launchLabels`), which the
+  remote adapter launches with; its runs mark as dispatched the list labelled
+  `factory-dispatch=true`, never a row's labels (Paseo's list prints them only from 0.20).
+  Registration is
   `project ls --json`, then `project create PATH --json` for each checkout not listed; a failed
   list fails every checkout, a failed create only its own. Install hashes the password (bcryptjs
   at Paseo's cost) and invokes only the active release's setup program, the reference and the
@@ -165,7 +175,7 @@ Rules:
   `DispatchTarget` (`docs/specs/execution-backend.md` §A remote target), a host-side seam
   beside `ExecutionBackend`, not on it: `runs()`, the target's runs with what each `needs_input`
   run waits on, or `unknown` with fffactory's reason, never an empty list; `startRun(request)`,
-  the worker backend's own `RunRequest` started on the target, `started` with its handle or
+  a `RunRequest` (`domain/run.ts`) started on the target, `started` with its handle or
   `failed` with fffactory's reason; and `prepare(repository)`, the foreman configuration's
   repository record prepared by the target's own `host dispatch prepare`, its `prepared` or
   `refused`, or `unknown` with fffactory's reason (`TargetPreparation`).
@@ -205,7 +215,12 @@ Rules:
   default; `readTargets` reads every target through `DispatchTarget` concurrently, each within its
   own budget on the injected `Clock` (`clock.ts`), never waiting past it, a port that throws or rejects unknown
   in its own words, never the error's; `foremanReads` answers the three reads, each reading every
-  target afresh, by `domain/foreman.ts`'s rules. It names no backend and takes the port for each
+  target afresh, by `domain/foreman.ts`'s rules, dispatch status also the tick it is given.
+  `readTick` is the foreman's tick as read on its host (`docs/specs/foreman.md` §The last tick):
+  `LAST_TICK` under the root, none without it, unreadable with the system's code or the
+  reader's problem, and the tick's timer asked of `systemctl show` and `list-timers` with
+  `inspect.ts`'s environment and deadline, read-only, each answer not had leaving it unknown; it
+  never throws. It names no backend and takes the port for each
   target as a parameter, so its tests give fakes.
 - `dispatch-target.ts` also holds `dispatchTarget(target, options)`, the one place a target's
   adapter is chosen, hardwired to `paseoRemote` until a second adapter exists (its TODO), and
@@ -221,7 +236,8 @@ Rules:
   `FOREMAN_PORT` alone, never every address or loopback. fastmcp is imported only once a server
   starts and given a silent logger; cross-origin headers are off and the legacy SSE endpoint
   disabled. Its tools are read-only, take no arguments and answer `foreman-read.ts`'s reads as
-  JSON text; add no tool that acts without replacing the authorization seam (its TODO).
+  JSON text, `dispatch_status` with the tick `readTick` reads under its system's root; add no
+  tool that acts without replacing the authorization seam (its TODO).
   `foremanSeams` is a host's wiring: tailscaled, `hostTargets` (`dispatchTarget`, each
   target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`,
   `secret-value.ts`, never `AWS_ENV`, whose home is root's), `systemClock`; tests give their own seams. Given
@@ -229,9 +245,11 @@ Rules:
 - `foreman-inspect.ts` is `host foreman inspect` (`docs/specs/host-protocol.md` §foreman
   inspect), run unprivileged over SSH as `fffactory-admin` by apply's verification and `fffactory
   status`, never through the activator or as root: `workerForemanInspector` reports the service's state
-  (`inspect.ts`'s `service`) and every target through `foreman-read.ts`'s `readTargets`, each
-  `readable` or `unknown` with its reason, `targets` null when the configuration is not read. It
-  reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`).
+  (`inspect.ts`'s `service`), every target through `foreman-read.ts`'s `readTargets`, each
+  `readable` or `unknown` with its reason, `targets` null when the configuration is not read, and
+  the tick (`readTick`) without the last tick's summary or reason, which can carry a command's
+  output (`inspectedTick`). It reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`),
+  never by the tick.
 - `peer-identity.ts` is the foreman's authorization seam (`docs/specs/foreman.md`
   §Authorization): `tailnetAuthorization` over the `PeerIdentities` port, asked for every
   request, accepts a user's device and refuses a tagged node, an unresolved peer and a failing
@@ -244,16 +262,26 @@ Rules:
 - `dispatch-trigger.ts` is the worker's `DispatchTrigger` (`docs/specs/dispatch-trigger.md`), a
   worker-side seam beside `ExecutionBackend`, not an `application/` port: `reconcile(projection)`
   to the projection the endpoint persisted first, and `inspect()` against it, each answering a
-  `TriggerInspection` (`active`, `absent`, `drift` with the trigger's identity, or `unknown` with
-  fffactory's reason; only `active` and `absent` match). `dispatchTrigger(system, timeoutMs)` is
-  the one place a trigger is chosen, hardwired to Paseo until a second adapter exists (its TODO).
-- `paseo-trigger.ts`, the Paseo trigger, runs the active release's `dispatch-schedule.sh` as
-  `factory` (`runuser`, `env -i`) over the persisted projection, `--apply` or `--check`, and is
-  the only worker code setting `PASEO_HOME` and `FACTORY_PASEO_BIN` (the auth wrapper's path). It
-  believes the reconciler's `{host, status, schedule_id}`, read from the last non-empty line of
-  its stdout, only when its exit agrees with its status, and a reconcile's only when it names the
-  projection's host and declared state; anything else is `unknown`. No other reconciler output
-  reaches an inspection.
+  `TriggerInspection` (`active`, `absent`, `drift` with the trigger's identity and what differs in
+  fffactory's words, or `unknown` with fffactory's reason; only `active` and `absent` match).
+  `dispatchTrigger(system, timeoutMs)` is the one place a trigger is chosen, hardwired to the
+  foreman's tick timer, given `paseoLegacySchedule`, until a second adapter exists (its TODO).
+- `systemd-trigger.ts`, the systemd trigger (`systemdTrigger`, `docs/specs/dispatch-trigger.md`
+  §The foreman's tick timer), runs as root through the activator: every reconcile first removes
+  the legacy schedule (through the `LegacySchedule` port it is given) and the legacy skill
+  (`LEGACY_SKILL_PATHS`, the final link never followed, even to a directory elsewhere), then `/usr/bin/systemctl enable --now` the
+  tick's timer for an active projection only once nothing legacy remains, or `disable --now` it
+  for any other while its unit file is there, else `stop` it while systemd still reports it
+  active, whatever the cleanup found; it answers the timer as
+  `systemctl show` reports it. Inspection reads the persisted projection, then names each
+  difference in order (`the legacy dispatch schedule remains`, `the legacy dispatch skill
+  remains`, the timer's), each part it cannot read `unknown`. It never restarts the timer: the
+  `foreman` step's `daemon-reload` moves a waiting timer to a changed interval. The legacy cleanup
+  carries its TODO (the release after 0.1.0).
+- `paseo-backend.ts` also holds `paseoLegacySchedule`, the legacy dispatch schedule as the
+  systemd trigger asks it: `schedule ls --json` for every schedule named `factory-dispatch` or a
+  name beginning with it, each deleted by an ID Paseo accepts (`schedule delete ID --json`), as
+  `factory` through the auth wrapper within one budget, its failures in fffactory's words.
 - `secret-value.ts` reads a delivered secret by its ARN with `/usr/bin/aws` as root, for the
   `credentials` step and the control-plane install (`AWS_ENV`), and as `factory` for the
   foreman's targets (`INSTANCE_ROLE_AWS_ENV`: `factory`'s home, no AWS configuration or
@@ -265,23 +293,25 @@ Rules:
   command ended (`ended`), never its output.
 - `host dispatch` runs only through the activator's fixed `adoption`, `reconcile` and
   `inspect` actions and shares that lock. Adoption is `dispatcher.ts`'s `rootAdoption`, its
-  answer naming the repositories that failed (`failed_repositories`). It installs only the
-  active release's assets (the skill; it removes the Python dispatcher an earlier release left at
-  `/usr/local/bin/factory-dispatch`, its TODO),
+  answer naming the repositories that failed (`failed_repositories`). It installs no asset: an
+  active reconcile removes the Python dispatcher an earlier release left at
+  `/usr/local/bin/factory-dispatch` (its TODO), and the trigger the legacy skill,
   persists canonical desired and observed state, and drops to `factory` for FFFlow and
   repository commands. It reaches the trigger only through `DispatchTrigger` from the one
   selection point, naming no trigger command or environment: on a reconcile it inspects the
   trigger only when the persisted projection is the one received, persists it, then reconciles
   unless that inspection matched; inspection checks the trigger before reporting active. It
   takes the selection point as a parameter only so its tests can give a fake trigger
-  (`tests/support/fake-dispatch-trigger.ts`).
+  (`tests/support/fake-dispatch-trigger.ts`). A failure carries the trigger's reason (`dispatch
+  trigger did not reconcile: REASON`, `dispatch trigger differs from its recorded state:
+  REASON`).
   After the trigger, every reconcile registers the manifest's placed checkouts present on disk
   as directories, none reached through a link from the repository root down, as sync refuses
   them, through the backend `executionBackend` chooses, never Paseo directly, and records the
   result as
   `repository_registration`; it never changes the state, blockers or `changed`. No manifest is
   no checkouts; an unreadable or invalid one, or a registration that throws, records no
-  registration, and the schedule's result is still persisted.
+  registration, and the trigger's result is still persisted.
 - `host work inspect` runs only through the activator's fixed `work inspect` operation and
   shares that lock. It lists directories as root but runs every Git command as `factory`
   (`runuser`, `env -i`) with `GIT_OPTIONAL_LOCKS=0`, no fsmonitor and no LFS filter, so it
@@ -333,8 +363,8 @@ Rules:
   reads `log_archive`: with it, `/etc/fffactory/collector.json` and the service and timer
   `domain/collector-installation.ts` defines, the service hiding the backend's private files,
   which `apply.ts` takes from the layout of the backend the one selection point chooses and
-  passes in, written by root (`root-files.ts`, shared with
-  `credentials.ts`), then `/usr/bin/systemctl daemon-reload` and `enable --now` of the timer;
+  passes in, written by root (`readable-files.ts`, shared with `credentials.ts` and the
+  foreman's tick record, which `factory` writes), then `/usr/bin/systemctl daemon-reload` and `enable --now` of the timer;
   without it, the timer disabled and a run stopped (each only while its unit file is there), the
   files removed and systemd reloaded, the state directory kept, and nothing at all where none of
   them is. It never starts, inspects or waits for a collection: the collector's health is never
@@ -348,8 +378,12 @@ Rules:
   `domain/foreman-installation.ts` defines, then `daemon-reload`, `enable` and `restart` on every
   run, so a new release serves; it succeeds only once `curl` (`foremanHealthCommand`, retrying
   within `FOREMAN_HEALTH_DEADLINE_MS` and the step's budget) gets `ok` from `/health` on the
-  tailnet address `tailscaled.ts` reports and the unit is active. Without it, the service
-  disabled and stopped while its unit is there, both files removed, nothing where neither is.
+  tailnet address `tailscaled.ts` reports and the unit is active. With the dispatch interval it
+  also writes the tick's service and timer (`foremanTickUnitsOf`) before the reload, and never
+  enables, starts or names the timer to systemd (`dispatch reconcile` owns it); without one, those
+  there are removed, the timer disabled first. Without the foreman, the tick's timer then the
+  service disabled and stopped while their units are there, every file removed, nothing where
+  none is.
   The server's health is the install's, unlike the collector's; it is still not `verify.ts`'s or
   `WORKER_SERVICES`'. Its log holds systemctl's output and its own lines, never a configuration
   value or the address. Change the unit's directives and the spec's unit text together.

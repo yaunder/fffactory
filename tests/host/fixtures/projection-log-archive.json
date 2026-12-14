@@ -1,5 +1,5 @@
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "factory_id": "fff-aaaa1111",
   "host_key": "builder-1",
   "hostname": "fff-aaaa1111-builder-1",

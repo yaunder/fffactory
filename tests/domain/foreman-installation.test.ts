@@ -10,9 +10,18 @@ import {
   FOREMAN_SERVICE,
   FOREMAN_SERVICE_UNIT,
   FOREMAN_STOP_TIMEOUT,
+  FOREMAN_TICK_PATHS,
+  FOREMAN_TICK_SERVICE,
+  FOREMAN_TICK_SERVICE_UNIT,
+  FOREMAN_TICK_TIMEOUT,
+  FOREMAN_TICK_TIMER,
   FOREMAN_UNIT,
   foremanConfigurationOf,
+  foremanTickTimerUnit,
+  foremanTickUnits,
+  foremanTickUnitsOf,
 } from "../../src/domain/foreman-installation";
+import { FOREMAN_TICK_STATE, FOREMAN_TICK_STATE_DIRECTORY } from "../../src/domain/foreman-tick";
 import {
   FOREMAN_CONFIGURATION,
   foremanConfigurationText,
@@ -28,6 +37,7 @@ import type {
   SecretReference,
 } from "../../src/domain/instance";
 import { INSTALL_STEPS } from "../../src/domain/installation";
+import { RUNTIME_PATH } from "../../src/domain/readiness";
 
 /** The unit's lines in `section`, as `[key, value]`, in order; comments and blanks left out. */
 function directives(unit: string, section: string): [string, string][] {
@@ -78,7 +88,12 @@ const PLACED: FactoryInstance = {
   ],
   foreman: {
     host: "builder-2" as HostKey,
-    dispatch: { model: "claude-sonnet-5", enabled: true, cron: "*/15 * * * *" },
+    dispatch: {
+      model: "claude-sonnet-5",
+      interval: "15min",
+      enabled: true,
+      mode: "default",
+    },
   },
 };
 
@@ -153,6 +168,94 @@ describe("the foreman's service (host protocol §The foreman step)", () => {
   });
 });
 
+describe("the foreman's tick units (host protocol §The foreman step, foreman §The tick)", () => {
+  const service = (key: string) => values(FOREMAN_TICK_SERVICE_UNIT, "Service", key);
+  const timer = (interval: string, key: string) =>
+    values(foremanTickTimerUnit(interval), "Timer", key);
+
+  test("are system units installed by name, the service first, never worker services", () => {
+    expect(FOREMAN_TICK_SERVICE).toBe("fffactory-foreman-tick.service");
+    expect(FOREMAN_TICK_TIMER).toBe("fffactory-foreman-tick.timer");
+    expect(FOREMAN_TICK_PATHS).toEqual([
+      "/etc/systemd/system/fffactory-foreman-tick.service",
+      "/etc/systemd/system/fffactory-foreman-tick.timer",
+    ]);
+    expect(foremanTickUnits("15min")).toEqual([
+      { path: FOREMAN_TICK_PATHS[0], text: FOREMAN_TICK_SERVICE_UNIT },
+      { path: FOREMAN_TICK_PATHS[1], text: foremanTickTimerUnit("15min") },
+    ]);
+    for (const name of [FOREMAN_TICK_SERVICE, FOREMAN_TICK_TIMER, "fffactory-foreman-tick"])
+      expect(WORKER_SERVICES as readonly string[]).not.toContain(name);
+  });
+
+  test("the service runs one tick of the active release's `host foreman tick` as factory, from its home", () => {
+    expect(service("Type")).toEqual(["oneshot"]);
+    expect(service("User")).toEqual(["factory"]);
+    expect(service("Group")).toEqual(["factory"]);
+    expect(service("WorkingDirectory")).toEqual(["~"]);
+    expect(service("ExecStart")).toEqual([
+      "/opt/fffactory/current/bin/fffactory host foreman tick",
+    ]);
+    expect(service("NoNewPrivileges")).toEqual(["true"]);
+    expect(service("PrivateTmp")).toEqual(["true"]);
+  });
+
+  test("the service searches factory's own tools first, as Paseo's daemon and its agents do", () => {
+    expect(service("Environment")).toEqual([
+      "PATH=/home/factory/.local/bin:/usr/local/bin:/usr/bin:/bin",
+    ]);
+    expect(service("Environment")).toEqual([`PATH=${RUNTIME_PATH}`]);
+  });
+
+  test("a tick that hangs is stopped within 2 h, well inside the longest interval, so the timer ticks again", () => {
+    expect(service("TimeoutStartSec")).toEqual(["2h"]);
+    expect(FOREMAN_TICK_TIMEOUT).toBe("2h");
+  });
+
+  test("the service keeps the last tick in its own state directory, readable by an unprivileged inspection", () => {
+    expect(service("StateDirectory")).toEqual([FOREMAN_TICK_STATE_DIRECTORY]);
+    expect(`/var/lib/${service("StateDirectory")[0]}`).toBe(FOREMAN_TICK_STATE);
+    expect(service("StateDirectoryMode")).toEqual(["0755"]);
+  });
+
+  test("the service follows tailscaled, has no tie to the execution backend and no install section", () => {
+    expect(values(FOREMAN_TICK_SERVICE_UNIT, "Unit", "After")).toEqual([
+      "network-online.target tailscaled.service",
+    ]);
+    expect(values(FOREMAN_TICK_SERVICE_UNIT, "Unit", "Wants")).toEqual(["network-online.target"]);
+    expect(FOREMAN_TICK_SERVICE_UNIT).not.toContain("paseo");
+    for (const key of ["Requires", "Requisite", "BindsTo", "PartOf"])
+      expect(values(FOREMAN_TICK_SERVICE_UNIT, "Unit", key)).toEqual([]);
+    // The timer starts it; nothing enables the service itself.
+    expect(FOREMAN_TICK_SERVICE_UNIT).not.toContain("[Install]");
+  });
+
+  test.each(["15min", "1h", "1h 30min", "90s"])(
+    "the timer starts the first tick 60 s after it is enabled, then each %s after the last ended",
+    (interval) => {
+      expect(timer(interval, "OnActiveSec")).toEqual(["60s"]);
+      expect(timer(interval, "OnUnitInactiveSec")).toEqual([interval]);
+      expect(timer(interval, "Unit")).toEqual([FOREMAN_TICK_SERVICE]);
+      expect(values(foremanTickTimerUnit(interval), "Install", "WantedBy")).toEqual([
+        "timers.target",
+      ]);
+      // Nothing else schedules it: no calendar, no boot or startup offset of its own.
+      for (const key of ["OnCalendar", "OnBootSec", "OnStartupSec", "Persistent"])
+        expect(timer(interval, key)).toEqual([]);
+    },
+  );
+
+  test("are made from the foreman's interval alone, and none without one", () => {
+    const [, projection] = projectHosts(PLACED, FACTORY_ID, RELEASE);
+    if (projection === undefined) throw new Error("expected the foreman's host's projection");
+    const configured = foremanConfigurationOf(projection);
+    if (configured.kind !== "configured") throw new Error("expected a configuration");
+    expect(foremanTickUnitsOf(configured.configuration)).toEqual(foremanTickUnits("15min"));
+    const { interval: _, ...dispatch } = configured.configuration.dispatch;
+    expect(foremanTickUnitsOf({ ...configured.configuration, dispatch })).toBeUndefined();
+  });
+});
+
 describe("the foreman's configuration from the host projection (host protocol §The foreman step)", () => {
   test("is what the foreman's host is told: its placement, dispatch settings, repositories and targets", () => {
     const [, projection] = projectHosts(PLACED, FACTORY_ID, RELEASE);
@@ -161,10 +264,15 @@ describe("the foreman's configuration from the host projection (host protocol §
     expect(configured).toEqual({
       kind: "configured",
       configuration: {
-        protocol_version: 1,
+        protocol_version: 2,
         factory_id: FACTORY_ID,
         host_key: "builder-2" as HostKey,
-        dispatch: { enabled: true, cron: "*/15 * * * *", model: "claude-sonnet-5" },
+        dispatch: {
+          enabled: true,
+          interval: "15min",
+          model: "claude-sonnet-5",
+          mode: "default",
+        },
         repositories: [PRODUCT],
         targets: [
           {
@@ -184,6 +292,13 @@ describe("the foreman's configuration from the host projection (host protocol §
       },
     });
     if (configured.kind !== "configured") throw new Error("expected a configuration");
+    // Declared out of factory.json's order, carried in it: the interval right after enabled.
+    expect(Object.keys(configured.configuration.dispatch)).toEqual([
+      "enabled",
+      "interval",
+      "model",
+      "mode",
+    ]);
     // What the step writes, the foreman reads back exactly.
     const text = foremanConfigurationText(configured.configuration);
     expect(parseForemanConfiguration(text)).toEqual({

@@ -25,6 +25,7 @@ import {
   type TargetRuns,
   type TargetStuck,
 } from "../../src/domain/foreman";
+import { LAST_TICK, lastTickJson } from "../../src/domain/foreman-tick";
 import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
 import type { Release } from "../../src/domain/instance";
 import type { WorkerRuns } from "../../src/domain/run";
@@ -47,6 +48,7 @@ import {
 import { INSTANCE_ROLE_AWS_ENV } from "../../src/host/secret-value";
 import type { ProcessOptions, ProcessOutcome } from "../../src/infrastructure/local-tool-probe";
 import { readTarget } from "../support/fake-dispatch-target";
+import { systemctl } from "./worker-scenarios";
 
 const RELEASE = "0.0.12" as Release;
 const FACTORY = "fff-aaaa1111" as FactoryId;
@@ -86,7 +88,26 @@ const STUCK: TargetStuck[] = [
 
 const STATUS: DispatchStatus = {
   host: BUILDER,
-  dispatch: { enabled: true, cron: "*/15 * * * *", provider: "claude" },
+  dispatch: { enabled: true, interval: "15min", provider: "claude" },
+  tick: {
+    last: {
+      state: "recorded",
+      started: "2026-12-13T10:00:00.000Z",
+      finished: "2026-12-13T10:00:42.000Z",
+      outcome: "dispatched",
+      summary: {
+        host: "fff-aaaa1111-builder-1",
+        cap: { [BUILDER]: { epic: 1, issue: 1 } },
+        running: { [BUILDER]: { epic: 0, issue: 0 } },
+        unknown: [{ key: SPARE, reason: "Paseo could not be reached" }],
+        considered: [{ repository: "product", epic: 101 }],
+        skipped: [],
+        started: [{ repository: "product", epic: 101, target: BUILDER, agent_id: "a1" }],
+        running_after: { [BUILDER]: { epic: 1, issue: 0 } },
+      },
+    },
+    timer: { enabled: true, active: "active", next: "2026-12-13T10:15:42.000Z" },
+  },
   targets: [
     { key: BUILDER, kind: "listed", slots: { epic: 1, issue: 1 }, busy: { epic: 1, issue: 0 } },
     {
@@ -353,7 +374,7 @@ function configuredTarget(key: HostKey): ConfiguredTarget {
 }
 
 const CONFIGURATION: ForemanConfiguration = {
-  protocol_version: 1,
+  protocol_version: 2,
   factory_id: FACTORY,
   host_key: BUILDER,
   dispatch: { enabled: false },
@@ -409,6 +430,38 @@ describe("host foreman serve (foreman §The MCP surface)", () => {
     expect(textOf(await client.callTool({ name: "runs_across_workers" }))).toEqual([
       { key: BUILDER, kind: "listed", runs: [] },
     ]);
+  });
+
+  test("dispatch status reads the last tick under its root and the timer from systemd", async () => {
+    const root = await worker(foremanConfigurationText(CONFIGURATION));
+    const skipped = {
+      started: "2026-12-13T10:00:00.000Z",
+      finished: "2026-12-13T10:00:01.000Z",
+      outcome: "skipped",
+      reason: "dispatch is not active for this host",
+    } as const;
+    await mkdir(dirname(join(root, LAST_TICK)), { recursive: true });
+    await writeFile(join(root, LAST_TICK), lastTickJson(skipped));
+    const run = systemctl("active", {
+      unitFile: "enabled",
+      active: "active",
+      next: 1797185421127128,
+    });
+    const result = served(
+      await workerForeman({ root, run, release: RELEASE }, await seams()).serveForeman(),
+    );
+    const client = await connected(result.url);
+    expect(textOf(await client.callTool({ name: "dispatch_status" }))).toEqual({
+      host: BUILDER,
+      dispatch: { enabled: false },
+      tick: {
+        last: { state: "recorded", ...skipped },
+        timer: { enabled: true, active: "active", next: "2026-12-13T18:10:21.127Z" },
+      },
+      targets: [
+        { key: BUILDER, kind: "listed", slots: { epic: 1, issue: 1 }, busy: { epic: 0, issue: 0 } },
+      ],
+    });
   });
 
   test("closed settles once it stops", async () => {

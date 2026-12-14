@@ -20,12 +20,11 @@ import {
   type TargetPreparation,
 } from "../../src/domain/dispatch-preparation";
 import type { ForemanTarget } from "../../src/domain/host-projection";
-import type { HostKey, Release, Repository, SecretReference } from "../../src/domain/instance";
+import type { HostKey, Repository, SecretReference } from "../../src/domain/instance";
 import type { RunRequest, RunStart, WorkerRuns } from "../../src/domain/run";
 import { SecretMaterial } from "../../src/domain/secrets";
 import type { Clock } from "../../src/host/clock";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
-import { paseoBackend } from "../../src/host/paseo-backend";
 import {
   PREPARATION_BUDGET_MS,
   PREPARATION_COLUMNS,
@@ -34,7 +33,6 @@ import {
   paseoRemote,
 } from "../../src/host/paseo-remote";
 import type { SecretValue } from "../../src/host/secret-value";
-import type { ProcessRunner } from "../../src/infrastructure/local-tool-probe";
 import {
   agentSnapshot,
   CHECKOUT_WORKSPACE,
@@ -47,7 +45,6 @@ import {
   WORKTREE_DIRECTORY,
 } from "../support/fake-paseo-daemon";
 import { eventually } from "../support/processes";
-import { system } from "./worker-scenarios";
 
 const ROOT = join(import.meta.dir, "../..");
 /** A bearer-safe password, as the client sends it at the upgrade. */
@@ -590,7 +587,7 @@ describe("anything it cannot read is unknown with a reason, never an empty list"
   });
 });
 
-/** A request to start a run, as the dispatcher makes it (`paseo-backend.test.ts`'s). */
+/** A request to start a run, as the dispatcher's tick makes it. */
 const REQUEST: RunRequest = {
   launch: { kind: "epic", repository: "product", workItem: 101, attempt: "20261109T070503Z" },
   checkout: "/workspace/repos/product",
@@ -639,25 +636,19 @@ const LAUNCH_REQUESTS = [
   },
 ];
 
-/** The local adapter's `paseo run` arguments for `request`, after the auth wrapper. */
-async function localLaunch(request: RunRequest): Promise<readonly string[]> {
-  let launched: readonly string[] = [];
-  const run: ProcessRunner = async (argv) => {
-    launched = argv;
-    return { kind: "exited", exitCode: 0, stdout: '{"agentId":"agent-1"}\n', stderr: "" };
-  };
-  const worker = {
-    ...system("/worker"),
-    run,
-    now: () => new Date(0),
-    isRoot: () => false,
-    readInput: async () => "",
-    release: "0.3.0" as Release,
-    lock: async () => ({ release: () => {} }),
-  };
-  await paseoBackend(worker, 60_000, { HOME: "/home/factory" }).startRun(request);
-  return launched.slice(launched.findIndex((arg) => arg.endsWith("/paseo-auth.sh")) + 1);
-}
+/**
+ * `paseo run`'s arguments for `REQUEST`, after the auth wrapper: the launch the Python dispatcher
+ * and then the worker's own adapter made with Paseo's CLI, top-level and without waiting, before
+ * every launch went through `DispatchTarget`.
+ */
+const PASEO_RUN = [
+  ...["run", "--no-wait", "--json", "--provider", "codex/configured-model", "--mode", "default"],
+  ...["--new-workspace", "worktree", "--worktree-mode", "branch-off"],
+  ...["--new-branch", "dispatch/epic-101-20261109T070503Z", "--base", "origin/main"],
+  ...["--cwd", "/workspace/repos/product"],
+  ...Object.entries(LABELS).flatMap(([name, value]) => ["--label", `${name}=${value}`]),
+  "/fff:work-epic 101\n\nWork it.",
+];
 
 /** `paseo run`'s switches, which take no value. */
 const SWITCHES = new Set(["--no-wait", "--json"]);
@@ -705,8 +696,8 @@ function runFlags(argv: readonly string[]) {
  * `chunk-JPNJ6ZEH.js` and the provider parse of `chunk-SVL2NWWI.js`), through the same pinned
  * `DaemonClient` the CLI bundles: the worktree workspace from `--cwd`, branching `--new-branch`
  * off `--base`, then the agent in that workspace's directory, `provider/model` split at its first
- * slash, `--mode` its mode, the labels and the prompt. No caller agent: the local launch drops
- * `PASEO_AGENT_ID`, the only thing the CLI names one from.
+ * slash, `--mode` its mode, the labels and the prompt. No caller agent: the launch was made
+ * without `PASEO_AGENT_ID`, the only thing the CLI names one from.
  */
 async function cliRun(url: string, argv: readonly string[]): Promise<void> {
   const { flag, labels, prompt } = runFlags(argv);
@@ -759,10 +750,9 @@ describe("launching on a remote target (§Launching)", () => {
     expect(await settled(at)).toBe(0);
   });
 
-  test("its requests are the local adapter's `paseo run` launch's, field for field", async () => {
-    const argv = await localLaunch(REQUEST);
+  test("its requests are `paseo run`'s for the same launch, field for field", async () => {
     const cli = daemon();
-    await cliRun(cli.url, argv);
+    await cliRun(cli.url, PASEO_RUN);
     const remoteDaemon = daemon();
     expect((await remote(remoteDaemon).startRun(REQUEST)).kind).toBe("started");
     expect(sent(remoteDaemon)).toEqual(sent(cli));

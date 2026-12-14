@@ -15,7 +15,7 @@ import {
   parseDispatchInspection,
   type DispatchProjection,
 } from "../domain/dispatch-projection";
-import { remoteCommand, WORKER_PATHS } from "../domain/host-protocol";
+import { HOST_PROTOCOL_VERSION, remoteCommand, WORKER_PATHS } from "../domain/host-protocol";
 import type { WorkerAddress } from "../domain/tailnet";
 
 export const WORKFLOW_TIMEOUT_MS = 15 * 60_000;
@@ -43,24 +43,24 @@ function adoptionResult(outcome: HostCommandOutcome): WorkflowAdoption {
 
 function reconcileResult(outcome: HostCommandOutcome): WorkflowReconcile {
   if (outcome.kind !== "completed")
-    return { kind: "failed", reason: `dispatch schedule reconcile ${outcome.kind}` };
+    return { kind: "failed", reason: `dispatch reconcile ${outcome.kind}` };
   const inspection = parseDispatchInspection(outcome.stdout);
   if (inspection === undefined)
-    return { kind: "failed", reason: "dispatch schedule reconcile returned invalid data" };
+    return { kind: "failed", reason: "dispatch reconcile returned invalid data" };
   if (
     inspection.state === "failed" ||
     inspection.state === "unreadable" ||
     inspection.state === "none"
   )
-    return { kind: "failed", reason: "dispatch schedule did not reconcile" };
+    return { kind: "failed", reason: "dispatch did not reconcile" };
   if (
     inspection.state !== "active" &&
     inspection.state !== "pending" &&
     inspection.state !== "not_requested"
   )
-    return { kind: "failed", reason: "dispatch schedule reconcile returned no state" };
+    return { kind: "failed", reason: "dispatch reconcile returned no state" };
   if (outcome.exitCode !== dispatchInspectionExitCode(inspection))
-    return { kind: "failed", reason: `dispatch schedule reconcile exited ${outcome.exitCode}` };
+    return { kind: "failed", reason: `dispatch reconcile exited ${outcome.exitCode}` };
   return { kind: "reconciled", changed: inspection.changed, inspection };
 }
 
@@ -81,11 +81,12 @@ export function ffflowGithubWorkflowQueue(transport: HostTransport): WorkflowQue
     },
     async inspectDispatch(worker): Promise<DispatchInspection> {
       const outcome = await run(worker, INSPECT_DISPATCH_COMMAND);
-      if (outcome.kind !== "completed") return { protocol_version: 1, state: "unreadable" };
+      if (outcome.kind !== "completed")
+        return { protocol_version: HOST_PROTOCOL_VERSION, state: "unreadable" };
       const inspection = parseDispatchInspection(outcome.stdout);
       return inspection !== undefined && outcome.exitCode === dispatchInspectionExitCode(inspection)
         ? inspection
-        : { protocol_version: 1, state: "unreadable" };
+        : { protocol_version: HOST_PROTOCOL_VERSION, state: "unreadable" };
     },
   };
 }

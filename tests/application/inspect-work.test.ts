@@ -18,7 +18,7 @@ function worker(): WorkerAddress {
 }
 
 const DOCUMENT: WorkInspection = {
-  protocol_version: 1,
+  protocol_version: 2,
   hostname: NAME,
   complete: true,
   repositories: [],
@@ -65,8 +65,8 @@ describe("inspecting a worker's work (host-protocol §work inspect, CLI side)", 
       [completed("", 1), "the work inspection exited with status 1"],
       [completed("not json"), "its answer is not a work inspection: the output is not JSON"],
       [
-        completed(JSON.stringify({ protocol_version: 2 })),
-        "the work inspection speaks protocol version 2",
+        completed(JSON.stringify({ protocol_version: 3 })),
+        "the work inspection speaks protocol version 3",
       ],
       [
         completed(workInspectionJson({ ...DOCUMENT, hostname: "fff-aaaa1111-other" })),

@@ -1,26 +1,15 @@
 /**
  * The worker's `ExecutionBackend` (`docs/specs/execution-backend.md` §The `ExecutionBackend`
  * contract) as an in-memory fake, and a stand-in for its selection point, so the worker's
- * endpoints are tested without any backend's commands: it answers as given,
- * keeps to the run contract (asked for some work's runs, only the dispatched runs launched for
- * it, by `launchedFor`; asked for a lane's, only the dispatched runs in it, by `inLane`), and
- * records every call and every budget and environment it was selected with. Its layout is
+ * endpoints are tested without any backend's commands: it answers as given, and records every
+ * call and every budget it was selected with. Its layout is
  * Paseo's unless given, so what a worker reads and writes by it stays byte for byte what the
  * Paseo backend's gives.
  */
 import type { ControlPlaneAction } from "../../src/domain/control-plane";
 import type { HostProjection } from "../../src/domain/host-projection";
 import { repositoryRegistration } from "../../src/domain/repository-registration";
-import {
-  inLane,
-  type Lane,
-  type LaunchedWork,
-  launchedFor,
-  type Run,
-  type RunRequest,
-  type RunStart,
-  type WorkerRuns,
-} from "../../src/domain/run";
+import type { WorkerRuns } from "../../src/domain/run";
 import type { SecretMaterial } from "../../src/domain/secrets";
 import type {
   BackendLayout,
@@ -30,9 +19,7 @@ import type {
 
 export type BackendCall =
   | { readonly method: "registerRepositories"; readonly checkouts: readonly string[] }
-  | { readonly method: "runs"; readonly work?: LaunchedWork }
-  | { readonly method: "runs"; readonly lane: Lane }
-  | { readonly method: "startRun"; readonly request: RunRequest }
+  | { readonly method: "runs" }
   | {
       readonly method: "install";
       readonly projection: HostProjection;
@@ -45,8 +32,6 @@ export type BackendCall =
 export interface BackendAnswers {
   /** Every run the backend holds, or how to read them afresh at each call. */
   readonly runs?: WorkerRuns | (() => Promise<WorkerRuns>);
-  /** How a start ends, or how to start the run (by default, started as `run-1`). */
-  readonly startRun?: RunStart | ((request: RunRequest) => Promise<RunStart>);
   readonly layout?: BackendLayout;
   readonly install?: ControlPlaneAction;
   readonly reload?: ControlPlaneAction;
@@ -64,18 +49,6 @@ export const PASEO_LAYOUT: BackendLayout = {
 
 const DONE: ControlPlaneAction = { kind: "done" };
 
-const runsCall = (asked?: LaunchedWork | Lane): BackendCall => {
-  if (asked === undefined) return { method: "runs" };
-  return typeof asked === "string"
-    ? { method: "runs", lane: asked }
-    : { method: "runs", work: asked };
-};
-
-/** The runs the contract keeps when asked for a lane's or a work's. */
-const keptFor = (runs: readonly Run[], asked: LaunchedWork | Lane) =>
-  typeof asked === "string" ? inLane(runs, asked) : launchedFor(runs, asked);
-const STARTED: RunStart = { kind: "started", handle: { id: "run-1" } };
-
 /**
  * A backend answering `answers` (by default no runs, nothing registered, every action done, and
  * Paseo's layout).
@@ -83,23 +56,15 @@ const STARTED: RunStart = { kind: "started", handle: { id: "run-1" } };
 export function fakeExecutionBackend(answers: BackendAnswers = {}) {
   const calls: BackendCall[] = [];
   const budgets: number[] = [];
-  const environments: (Readonly<Record<string, string>> | undefined)[] = [];
   const backend: ExecutionBackend = {
     async registerRepositories(checkouts) {
       calls.push({ method: "registerRepositories", checkouts: [...checkouts] });
       return repositoryRegistration("paseo", []);
     },
-    async startRun(request) {
-      calls.push({ method: "startRun", request });
-      const start = answers.startRun ?? STARTED;
-      return typeof start === "function" ? start(request) : start;
-    },
-    async runs(asked) {
-      calls.push(runsCall(asked));
+    async runs() {
+      calls.push({ method: "runs" });
       const answer = answers.runs ?? { kind: "listed", runs: [] };
-      const runs = typeof answer === "function" ? await answer() : answer;
-      if (asked === undefined || runs.kind !== "listed") return runs;
-      return { kind: "listed", runs: keptFor(runs.runs, asked) };
+      return typeof answer === "function" ? answer() : answer;
     },
     layout() {
       calls.push({ method: "layout" });
@@ -118,10 +83,9 @@ export function fakeExecutionBackend(answers: BackendAnswers = {}) {
       return answers.restart ?? DONE;
     },
   };
-  const select: BackendSelection = (_system, budgetMs, environment) => {
+  const select: BackendSelection = (_system, budgetMs) => {
     budgets.push(budgetMs);
-    environments.push(environment);
     return backend;
   };
-  return { backend, select, calls, budgets, environments };
+  return { backend, select, calls, budgets };
 }

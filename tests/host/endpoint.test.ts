@@ -31,7 +31,7 @@ describe("the composed worker endpoint", () => {
     const endpoint = workerEndpoint(
       worker,
       workerCollection(localCollectionSystem("0.3.0" as Release, root)),
-      { environment: {}, cwd: () => root },
+      { environment: {} },
     );
 
     const results = await Promise.allSettled([
@@ -50,9 +50,9 @@ describe("the composed worker endpoint", () => {
       endpoint.inspectWork(),
       endpoint.agents(),
       endpoint.collect(),
-      endpoint.runDispatch(false),
       endpoint.serveForeman(),
       endpoint.inspectForeman(),
+      endpoint.runForemanTick(),
     ]);
 
     expect(endpoint.isRoot()).toBe(false);
@@ -68,20 +68,26 @@ describe("the composed worker endpoint", () => {
     });
     // No collector.json under this root: the collector is not configured.
     expect(results[14]).toEqual({ status: "fulfilled", value: { kind: "not_configured" } });
-    // As factory, the dispatcher: no repository manifest under this root, so the tick fails.
-    expect(results[15]).toMatchObject({ status: "fulfilled", value: { kind: "failed" } });
     // No foreman.json under this root: the foreman serves nothing, an error.
-    expect(results[16]).toEqual({
+    expect(results[15]).toEqual({
       status: "fulfilled",
       value: { kind: "failed", reason: "/etc/fffactory/foreman.json is missing" },
     });
     // Nor does its inspection read any target, saying why.
-    expect(results[17]).toMatchObject({
+    expect(results[16]).toMatchObject({
       status: "fulfilled",
       value: {
         configuration: { state: "unreadable", reason: "/etc/fffactory/foreman.json is missing" },
         targets: null,
       },
     });
+    // Nor does the foreman's tick run, skipped with why and recorded under this root.
+    expect(results[17]).toMatchObject({
+      status: "fulfilled",
+      value: { tick: { outcome: "skipped", reason: "/etc/fffactory/foreman.json is missing" } },
+    });
+    expect(results[17]?.status === "fulfilled" && results[17].value).not.toHaveProperty(
+      "unrecorded",
+    );
   });
 });

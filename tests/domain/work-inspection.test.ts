@@ -158,7 +158,7 @@ describe("the work inspection document (host-protocol §work inspect)", () => {
     });
   });
 
-  test("an older worker's document, without the archive, still reads: its backlog is not reported", () => {
+  test("a document without the archive still reads: its backlog is not reported", () => {
     const text = workInspectionJson(inspection([repository()]));
     expect(Object.keys(JSON.parse(text))).not.toContain("archive");
     const parsed = parseWorkInspection(text);
@@ -200,10 +200,10 @@ describe("the work inspection document (host-protocol §work inspect)", () => {
   });
 
   test("rejects another major version before reading anything else", () => {
-    expect(parseWorkInspection('{"protocol_version":2,"repositories":"?"}')).toEqual({
+    expect(parseWorkInspection('{"protocol_version":1,"repositories":"?"}')).toEqual({
       ok: false,
       kind: "unsupported_version",
-      version: 2,
+      version: 1,
     });
   });
 

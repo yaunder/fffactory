@@ -8,7 +8,7 @@
  */
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { WORKER_PATHS } from "../domain/host-protocol";
+import { HOST_PROTOCOL_VERSION, WORKER_PATHS } from "../domain/host-protocol";
 import {
   ANTHROPIC_KEY_FILE,
   CLAUDE_MANAGED_SETTINGS,
@@ -227,7 +227,7 @@ export function workerVerifier(system: VerifySystem): HostVerifier {
         Promise.all(ENROLLMENTS.map(({ id }) => check.enrollment(id))),
       ]);
       return {
-        protocol_version: 1,
+        protocol_version: HOST_PROTOCOL_VERSION,
         hostname,
         verified_at: system.now().toISOString(),
         checks: [account, toolchain, workspace, agents, plugins, tailscaled],

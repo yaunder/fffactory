@@ -34,7 +34,7 @@ const COMPLETED = (
 ): HostCommandOutcome => ({
   kind: "completed",
   exitCode: state === "synchronized" ? 0 : 1,
-  stdout: repositoryInspectionJson({ protocol_version: 1, state, unmanaged }),
+  stdout: repositoryInspectionJson({ protocol_version: 2, state, unmanaged }),
 });
 
 function stage(
@@ -124,7 +124,7 @@ describe("the repository stage", () => {
           kind: "completed",
           exitCode: 1,
           stdout: repositoryInspectionJson({
-            protocol_version: 1,
+            protocol_version: 2,
             state: "synchronized",
             unmanaged: [],
           }),

@@ -13,30 +13,32 @@
  *
  * A worker an earlier stage skipped (its maintenance deferred, the workers stage skipping it,
  * the tailnet no longer locating it) is skipped here too, before any gate: it is sent nothing,
- * so its existing schedule stays as it is until a later apply reconciles it. Its gates would
- * read its unverified release as failing and turn off a schedule that was dispatching fine.
+ * so its existing trigger stays as it is until a later apply reconciles it. Its gates would
+ * read its unverified release as failing and turn off a trigger that was dispatching fine.
  * A worker whose machine is stopped is sent nothing either, and reported `stopped`: not a skip.
  *
- * A reconciled worker's outcome carries the repository registration its dispatch reconcile
- * reported (`docs/specs/dispatch.md` §Repository registration), never changing its kind: a
- * checkout that failed to register is a gap a rerun closes (`registrationGap`), never a failure.
- * An older worker reports none, and so carries none.
+ * A reconciled worker's outcome carries the repository registration its dispatch reconcile reported
+ * (`docs/specs/dispatch.md` §Repository registration), never changing its kind: a checkout that
+ * failed to register is a gap a rerun closes (`registrationGap`), never a failure. A release before
+ * registration reports none, and so carries none (unreachable since version 2: the TODO at
+ * `HOST_PROTOCOL_VERSION`).
  */
+
+import { dispatchProjection } from "../domain/dispatch-projection";
 import {
   type AdoptionState,
   type DispatchGateResult,
+  describeDispatch,
   dispatchNextActions,
   dispatchState,
-  describeDispatch,
   type PaseoHealth,
 } from "../domain/dispatch-readiness";
+import type { DispatchSettings } from "../domain/instance";
 import type { EnrollmentState } from "../domain/readiness";
 import type { RepositoryReadiness } from "../domain/repository-placement";
+import type { RepositoryRegistration } from "../domain/repository-registration";
 import type { WorkerIdentity } from "../domain/rollout";
 import type { WorkerAddress } from "../domain/tailnet";
-import { dispatchProjection } from "../domain/dispatch-projection";
-import type { DispatchSettings, Lanes } from "../domain/instance";
-import type { RepositoryRegistration } from "../domain/repository-registration";
 import type { WorkflowAdoption, WorkflowQueue } from "./workflow-queue";
 
 export interface DispatchStageDependencies {
@@ -82,11 +84,6 @@ export interface GatedDispatchWorker {
    * foreman's on the foreman's host, none on every other.
    */
   readonly settings: DispatchSettings | undefined;
-  /**
-   * The host's `hosts[].lanes`, which a requested projection carries (`docs/specs/dispatch.md`
-   * §Capacity); a projection not requested carries none, whatever the host's.
-   */
-  readonly lanes: Lanes | undefined;
   /** The workers stage installed and verified the release on it. */
   readonly releaseHealthy: boolean;
   /** The GitHub credential's state from the worker's verification. */
@@ -105,7 +102,8 @@ export interface DispatchStageRequest {
 
 /**
  * What dispatch reconcile reported registering on a reconciled worker: absent when it reported
- * nothing, as a worker whose release predates registration does.
+ * nothing, as a release before registration did (unreachable since version 2: the TODO at
+ * `HOST_PROTOCOL_VERSION`).
  */
 interface Registered {
   readonly registration?: RepositoryRegistration;
@@ -113,7 +111,7 @@ interface Registered {
 
 /** One worker's dispatch reconciliation outcome. */
 export type DispatchOutcome =
-  /** factory.json does not request dispatch here; any existing schedule was removed. */
+  /** factory.json does not request dispatch here; any existing trigger was turned off. */
   | (WorkerIdentity & Registered & { readonly kind: "not_requested" })
   /** Every gate passes: dispatch is active. `changed` is false when it already was. */
   | (WorkerIdentity &
@@ -131,15 +129,15 @@ export type DispatchOutcome =
         readonly summary: string;
         readonly nextActions: readonly string[];
       })
-  /** Reconciling the schedule did not complete; the schedule may be unchanged. */
+  /** Reconciling the trigger did not complete; the trigger may be unchanged. */
   | (WorkerIdentity & {
       readonly kind: "failed";
       readonly summary: string;
       readonly nextAction: string;
     })
-  /** An earlier stage skipped the worker: it was sent nothing, its schedule left as it is. */
+  /** An earlier stage skipped the worker: it was sent nothing, its trigger left as it is. */
   | (WorkerIdentity & { readonly kind: "skipped" } & DispatchSkip)
-  /** Its machine is stopped: sent nothing, its schedule left as it is, and not a skip. */
+  /** Its machine is stopped: sent nothing, its trigger left as it is, and not a skip. */
   | (WorkerIdentity & { readonly kind: "stopped" });
 
 export interface DispatchStage {
@@ -190,7 +188,10 @@ function pending(
   };
 }
 
-/** The registration a reconciled worker's inspection reported, none from an older worker. */
+/**
+ * The registration a reconciled worker's inspection reported, if any (the TODO at
+ * `HOST_PROTOCOL_VERSION`).
+ */
 function registeredBy(
   inspection: Extract<ReconciledDispatch, { readonly kind: "reconciled" }>["inspection"],
 ): Registered {
@@ -202,6 +203,18 @@ function registeredBy(
 type DesiredDispatchState = ReturnType<typeof dispatchState>;
 type ReconciledDispatch = Awaited<ReturnType<WorkflowQueue["reconcileDispatch"]>>;
 
+/**
+ * Where a failed reconcile's cause is: the worker's reason, which `fffactory status` shows
+ * (`Dispatch: REASON`, `docs/specs/status.md` §Workers), naming the trigger's part that failed.
+ */
+function failedReconcileAction(hostname: string): string {
+  return (
+    `Read the dispatch reason \`fffactory status\` shows for ${hostname}: the foreman's tick ` +
+    "timer, a legacy dispatch schedule or skill left over, or Paseo " +
+    "(`systemctl status paseo.service`); then rerun `fffactory apply`"
+  );
+}
+
 function reconciledOutcome(
   worker: WorkerIdentity,
   state: DesiredDispatchState,
@@ -212,7 +225,7 @@ function reconciledOutcome(
       ...worker,
       kind: "failed",
       summary: `Reconciling dispatch on ${worker.hostname} failed: ${result.reason}`,
-      nextAction: `Check \`systemctl status paseo.service\` on ${worker.hostname}, then rerun \`fffactory apply\``,
+      nextAction: failedReconcileAction(worker.hostname),
     };
   const registered = registeredBy(result.inspection);
   if (state.kind === "not_requested" && result.inspection.state === "not_requested")
@@ -234,7 +247,7 @@ function reconciledOutcome(
       state.kind === "not_requested"
         ? `Dispatch on ${worker.hostname} was not deactivated`
         : `Dispatch on ${worker.hostname} did not reach its gated state`,
-    nextAction: `Check Paseo on ${worker.hostname}, then rerun \`fffactory apply\``,
+    nextAction: `Compare the dispatch \`fffactory status\` shows for ${worker.hostname} with factory.json, then rerun \`fffactory apply\``,
   };
 }
 
@@ -271,13 +284,7 @@ async function reconcile(
   );
   const active = state.kind === "active";
   const blockers = state.kind === "pending" ? state.blocking.map(({ gate }) => gate) : [];
-  const desired = dispatchProjection(
-    worker.hostname,
-    entry.settings,
-    entry.lanes,
-    active,
-    blockers,
-  );
+  const desired = dispatchProjection(worker.hostname, requested, active, blockers);
   const result = await deps.workflowQueue.reconcileDispatch(entry.address, desired);
   return reconciledOutcome(worker, state, result);
 }

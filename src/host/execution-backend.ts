@@ -8,7 +8,7 @@
 import type { ControlPlaneAction } from "../domain/control-plane";
 import type { HostProjection } from "../domain/host-projection";
 import type { RepositoryRegistration } from "../domain/repository-registration";
-import type { Lane, LaunchedWork, RunRequest, RunStart, WorkerRuns } from "../domain/run";
+import type { WorkerRuns } from "../domain/run";
 import type { SecretMaterial } from "../domain/secrets";
 import type { WorkRoot } from "../domain/work-inspection";
 import type { ApplySystem } from "./apply";
@@ -38,20 +38,11 @@ export interface ExecutionBackend {
    */
   registerRepositories(checkouts: readonly string[]): Promise<RepositoryRegistration>;
   /**
-   * Starts a run for `request`'s launch identity, in a fresh workspace made from its checkout, on
-   * a new branch from its base: its handle, or why not in fffactory's words. The dispatcher
-   * launches through `DispatchTarget` since #210; this stays the reference the remote launch is
-   * proved against (`tests/host/paseo-remote.test.ts`).
+   * The runs the backend holds, in fffactory's states, each with whether dispatch launched it.
+   * Unknown, with fffactory's reason, when any of it cannot be read. Runs are launched only on a
+   * dispatch target, through `DispatchTarget`, never here.
    */
-  // TODO(re-evaluate when phase 6 removes host dispatch run): drop startRun and runs by work or lane, or keep them as the remote launch proof's reference alone
-  startRun(request: RunRequest): Promise<RunStart>;
-  /**
-   * The runs the backend holds, in fffactory's states, each with whether dispatch launched it;
-   * given a work, only the runs dispatch launched for it, in any state, each with that work, and
-   * given a lane, only the runs dispatch launched in it, in any state, each with that lane (none
-   * launched before lanes). Unknown, with fffactory's reason, when any of it cannot be read.
-   */
-  runs(asked?: LaunchedWork | Lane): Promise<WorkerRuns>;
+  runs(): Promise<WorkerRuns>;
   /**
    * Installs the backend's software for the host `projection` describes, with the password the
    * projection references, read by the caller (none when it references none). Never starts or
@@ -67,18 +58,10 @@ export interface ExecutionBackend {
   restart(): Promise<ControlPlaneAction>;
 }
 
-/**
- * Chooses the worker's backend on `system`, every command it runs within `budgetMs` from now.
- * `environment` is the one of the process it acts for, which a backend run as that process runs
- * its commands in; without it, the backend's own.
- */
-export type BackendSelection = (
-  system: ApplySystem,
-  budgetMs: number,
-  environment?: Readonly<Record<string, string>>,
-) => ExecutionBackend;
+/** Chooses the worker's backend on `system`, every command it runs within `budgetMs` from now. */
+export type BackendSelection = (system: ApplySystem, budgetMs: number) => ExecutionBackend;
 
 /** The worker's execution backend: the one place it is chosen. */
 // TODO(re-evaluate when a second execution backend adapter is built): select the backend from factory.json's hosts[].execution_backend
-export const executionBackend: BackendSelection = (system, budgetMs, environment) =>
-  paseoBackend(system, budgetMs, environment);
+export const executionBackend: BackendSelection = (system, budgetMs) =>
+  paseoBackend(system, budgetMs);

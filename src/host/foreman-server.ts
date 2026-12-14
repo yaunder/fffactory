@@ -21,7 +21,12 @@ import type { ApplySystem } from "./apply";
 import { type DispatchTarget, hostTargets } from "./dispatch-target";
 import { errorCode } from "./failures";
 import { type Clock, systemClock } from "./clock";
-import { type ForemanReads, foremanReads, readForemanConfiguration } from "./foreman-read";
+import {
+  type ForemanReads,
+  foremanReads,
+  readForemanConfiguration,
+  readTick,
+} from "./foreman-read";
 import { type Authorize, type PeerIdentities, tailnetAuthorization } from "./peer-identity";
 import { INSTANCE_ROLE_AWS_ENV } from "./secret-value";
 import { type TailnetAddress, tailscaled } from "./tailscaled";
@@ -33,7 +38,7 @@ export const FOREMAN_TOOLS = {
   stuck_agents:
     "Every worker's agents waiting on a person (needs_input), each with the work it was launched for when reported and what it waits on: a tool it asks to use or a question, by name, title and detail. A worker the foreman cannot read is unknown with its reason.",
   dispatch_status:
-    "The host the foreman is placed on, its dispatch settings (enabled, cron, timezone, provider, model), and per worker its dispatch slots per lane against its busy dispatched runs. A worker the foreman cannot read shows its slots and its reason, its busy runs unknown.",
+    "The host the foreman is placed on, its dispatch settings (enabled, interval, provider, model), its tick, and per worker its dispatch slots per lane against its busy dispatched runs. The tick is the last one, when it started and finished, its outcome and its summary or why it was skipped or failed (state none before the first, unreadable with why), and its timer: whether it is enabled, its active state and its next run. A worker the foreman cannot read shows its slots and its reason, its busy runs unknown.",
 } as const;
 
 type ToolName = keyof typeof FOREMAN_TOOLS;
@@ -204,14 +209,14 @@ const failed = (reason: string): ForemanServing => ({ kind: "failed", reason });
 async function serve(
   configuration: ForemanConfiguration,
   host: string,
-  system: Pick<ApplySystem, "release">,
+  system: Pick<ApplySystem, "root" | "run" | "release">,
   seams: ForemanSeams,
 ): Promise<ForemanServing> {
-  const reads = foremanReads(configuration, {
-    budgetMs: seams.budgetMs,
-    clock: seams.clock,
-    targetOf: seams.targetOf,
-  });
+  const reads = foremanReads(
+    configuration,
+    { budgetMs: seams.budgetMs, clock: seams.clock, targetOf: seams.targetOf },
+    () => readTick(system),
+  );
   const started = await startForemanServer({
     reads,
     authorize: tailnetAuthorization(seams.identities),

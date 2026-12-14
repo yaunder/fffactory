@@ -1,4 +1,4 @@
-import type { FactoryInstance } from "../domain/instance";
+import type { FactoryInstance, HostKey } from "../domain/instance";
 import type { ChangeType } from "../domain/change-classification";
 import type { PlanTarget, PlannedControlPlane } from "../domain/plan";
 import {
@@ -35,8 +35,26 @@ const EVERY_CHANGE = [
   ...CONFIGURATION_CHANGES,
 ] as const satisfies readonly ChangeType[];
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: every observation state fails closed in one exhaustive planner
+/**
+ * The control-plane plan, and the workers whose inspection answered in another host protocol
+ * version than this release's, `unavailable:unsupported_protocol` in the plan, each with the
+ * version it answered in: apply still reads an older one's agents before activating, in its own
+ * version, and defers a newer one's maintenance unasked (`docs/specs/control-plane.md`
+ * §Pre-activation deferral).
+ */
+export interface ControlPlaneObservation {
+  readonly planned: PlannedControlPlane[];
+  readonly otherProtocol: ReadonlyMap<HostKey, number>;
+}
+
 export async function planControlPlane(
+  ...args: Parameters<typeof observeControlPlane>
+): Promise<PlannedControlPlane[]> {
+  return (await observeControlPlane(...args)).planned;
+}
+
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: every observation state fails closed in one exhaustive planner
+export async function observeControlPlane(
   deps: ControlPlanePlanDependencies,
   target: PlanTarget,
   tag: string,
@@ -44,9 +62,10 @@ export async function planControlPlane(
   assetsSha256: string,
   created: ReadonlySet<string> = new Set(),
   stopped: ReadonlySet<string> = new Set(),
-): Promise<PlannedControlPlane[]> {
+): Promise<ControlPlaneObservation> {
   let view: Awaited<ReturnType<TailnetPeers["view"]>> | undefined;
   const planned: PlannedControlPlane[] = [];
+  const otherProtocol = new Map<HostKey, number>();
   for (const host of instance.hosts ?? []) {
     const hostname = hostName(target.factoryId, host.key);
     // A stopped worker is sent nothing, not even an inspection: apply skips it.
@@ -89,6 +108,7 @@ export async function planControlPlane(
       });
       continue;
     }
+    if (inspection.kind === "unsupported_protocol") otherProtocol.set(host.key, inspection.version);
     if (inspection.kind !== "inspected") {
       planned.push({
         key: host.key,
@@ -114,7 +134,7 @@ export async function planControlPlane(
       ],
     });
   }
-  return planned;
+  return { planned, otherProtocol };
 }
 
 /**

@@ -37,12 +37,10 @@ places the foreman with a top-level `foreman`:
   "host": "builder-1",
   "dispatch": {
     "enabled": true,
-    "cron": "*/15 * * * *",
-    "timezone": "UTC",
+    "interval": "15min",
     "provider": "claude",
     "model": "claude-sonnet-5",
-    "mode": "default",
-    "cwd": "/home/factory"
+    "mode": "default"
   }
 }
 ```
@@ -53,42 +51,51 @@ places the foreman with a top-level `foreman`:
   declares. Validation reports any other as
   `foreman.host: references undeclared host "KEY"`, quoting the key once it
   passed its format check; the JSON Schema cannot express this rule.
-- `foreman.dispatch` holds the dispatch settings schema version 1 kept in
-  `hosts[].dispatch`, unchanged: `enabled`, `cron`, `timezone`, `provider`,
-  `model`, `mode` and `cwd`. With `enabled: true`, completeness requires every
-  other field, reported as `foreman.dispatch.cron` and so on; no runtime
-  default is ever applied
+- `foreman.dispatch` holds `enabled`, `interval`, the foreman's tick cadence,
+  which schema version 1 did not have: a systemd time span of space-separated
+  `<integer><unit>` components, units `s`, `min` and `h`, from 1min to 24h,
+  such as `15min` or `1h 30min`, and the launch settings `provider`, `model`
+  and `mode` schema version 1 kept in `hosts[].dispatch`
+  ([instance configuration](instance-configuration.md#document-schema-version-2)).
+  With `enabled: true`, completeness requires every other field, reported as
+  `foreman.dispatch.interval`, `foreman.dispatch.provider` and so on; no
+  runtime default is ever applied
   ([instance configuration §Completeness](instance-configuration.md#completeness)).
+  The Paseo schedule's `cron`, `timezone` and `cwd`, which version 1 had, are
+  refused as unrecognized fields
+  ([#220](https://github.com/yaunder/fffactory/issues/220)).
 - `hosts[].dispatch` is gone: schema version 2 rejects it as an unknown field.
 
 Dispatch is requested on the foreman's host alone, with `foreman.dispatch`, and
 only while `foreman.dispatch.enabled` is true. Every other host gets the
-not-requested projection, so apply's dispatch stage removes any schedule it had
+not-requested projection, so apply's dispatch stage stops any foreman's tick
+it had
 ([dispatch §Requested versus active](dispatch.md#requested-versus-active)).
-The foreman's host dispatches with its own slots: its `hosts[].lanes`
-([instance configuration](instance-configuration.md#document-schema-version-2))
-travel in its dispatch projection beside the schedule, and every other host's
-projection carries none
-([dispatch §Activation](dispatch.md#activation)). The plan's Dispatch row
-shows the foreman's host requested, with its schedule and its lanes, and each
-other host's schedule removed; a change of its lanes alone plans a dispatch
-reconcile, no Paseo change; it also changes the foreman's host's host
-projection, whose targets carry every host's lanes
-([§What the foreman is told](#what-the-foreman-is-told)). The worker's dispatch
-sees no difference but the lanes: the foreman's host gets the dispatch
-projection a host requesting dispatch got before, with its lanes added, and
-every other the one a host requesting none got. `status` judges each worker's observed dispatch
-against the same rule, so a schedule still active on a host that is not the
-foreman's does not match factory.json until apply removes it
+The dispatch projection carries the request and its gates alone: the tick's
+interval and launch settings reach the foreman's host in its configuration,
+and every host's slots, its `hosts[].lanes`
+([instance configuration](instance-configuration.md#document-schema-version-2)),
+in the configuration's targets
+([§What the foreman is told](#what-the-foreman-is-told),
+[dispatch §Activation](dispatch.md#activation)). The plan's Dispatch row
+shows the foreman's host requested, with its launch settings and its lanes, and
+each other host's tick stopped; a change of a host's lanes alone changes the
+foreman's host's host projection, whose targets carry every host's lanes,
+plans no Paseo change and leaves every dispatch projection as it was. `status` judges each worker's observed
+dispatch against the same rule, so a trigger still active on a host that is
+not the foreman's does not match factory.json until apply removes it
 ([status §Readiness](status.md#readiness)).
 
 A factory.json of schema version 1 gets its foreman from `fffactory upgrade`,
 which migrates it: the foreman is placed on the host whose `hosts[].dispatch`
 is enabled, or, none enabled, on the one host declaring it, with that host's
-settings as they were, and no foreman when no host declares any; every other
-host's settings, none enabled, are dropped. Several hosts declaring dispatch are
-refused, naming them, before anything reaches AWS, since which is the foreman
-is not fffactory's to guess. The upgrade's review shows where the foreman is
+settings as they were, but for `interval` derived from its `cron` (`*/N * * * *`
+becomes `Nmin`, `* * * * *` becomes `1min`) in the cron's place and its
+`timezone` and `cwd` dropped, and no foreman when no host
+declares any; every other host's settings, none enabled, are dropped. Several
+hosts declaring dispatch are refused, naming them, before anything reaches AWS,
+since which is the foreman is not fffactory's to guess, and so is a foreman's
+`cron` of any other form, naming it. The upgrade's review shows where the foreman is
 placed and whose settings are dropped
 ([plan and apply §From schema version 1](plan-apply.md#from-schema-version-1)).
 
@@ -118,12 +125,10 @@ them:
 "foreman": {
   "dispatch": {
     "enabled": true,
-    "cron": "*/15 * * * *",
-    "timezone": "UTC",
+    "interval": "15min",
     "provider": "claude",
     "model": "claude-sonnet-5",
-    "mode": "default",
-    "cwd": "/home/factory"
+    "mode": "default"
   },
   "repositories": [
     {
@@ -202,17 +207,15 @@ holding no secret value.
 
 ```json
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "factory_id": "fff-aaaa1111",
   "host_key": "builder-1",
   "dispatch": {
     "enabled": true,
-    "cron": "*/15 * * * *",
-    "timezone": "UTC",
+    "interval": "15min",
     "provider": "claude",
     "model": "claude-sonnet-5",
-    "mode": "default",
-    "cwd": "/home/factory"
+    "mode": "default"
   },
   "repositories": [
     {
@@ -239,7 +242,9 @@ holding no secret value.
 - `dispatch` is `foreman.dispatch` as factory.json declares it, read by
   factory.json's own rule, its fields kept as declared and none defaulted
   (`{}` when factory.json declares none), and written in factory.json's field
-  order whatever order it was given, so the file's text is canonical.
+  order whatever order it was given, so the file's text is canonical:
+  `interval` right after `enabled`. `interval` is an added field, so the
+  protocol version stays 1.
 - `repositories` are the host projection's, each read by factory.json's own
   rule (`readRepository`), in its field order, and no key twice
   (`repositories name a repository twice`).
@@ -306,8 +311,10 @@ the tailnet grant
   `finished`
   ([research §#169's six questions](../research/paseo-0.20.x.md#169s-six-questions)).
 - **Dispatch status** (`dispatchStatus`): the host the foreman is placed on;
-  its dispatch settings, `enabled` only while they say `true`, with `cron`,
-  `timezone`, `provider` and `model` as declared and left out when not; and per
+  its dispatch settings, `enabled` only while they say `true`, with `interval`,
+  `provider` and `model` as declared and left out when not;
+  its tick, the last one and its timer, as read on the foreman's host
+  ([§The last tick](#the-last-tick), `tick`); and per
   target its `slots` per lane, from its `lanes`, against `busy`, its
   dispatched runs in that lane the busy rule counts (`busyDispatched`, the
   dispatcher's own, [dispatch §Capacity](dispatch.md#capacity)), so a finished
@@ -316,15 +323,14 @@ the tailnet grant
 
 ## Dispatching across targets
 
-The dispatcher's tick, `host dispatch run`, still runs on the foreman's host on
-its dispatch schedule (moving it into the foreman's service is phase 6's), and
-dispatches across every target
-([dispatch §The dispatcher](dispatch.md#the-dispatcher)):
+The dispatcher's tick runs on the foreman's host, from its tick timer, as
+`host foreman tick` ([§The tick](#the-tick)), the one path that dispatches,
+and dispatches across every target
+([dispatch §The dispatcher](dispatch.md#the-dispatcher)). The tick:
 
 - it reads its repositories, its targets and every target's lanes from the
   foreman's configuration ([§Its configuration](#its-configuration)), never
-  the host's repository manifest or the dispatch projection's `lanes`, and
-  names its factory from it;
+  the host's repository manifest, and names its factory from it;
 - it runs each repository's FFFlow adoption check on its own host, which needs
   no checkout, and reads GitHub and each repository's remote there, so a host
   placing no repository runs the tick as well;
@@ -358,6 +364,161 @@ a refused or unknown preparation trying the next candidate; no other target
 after a failed launch, which still takes its slot; and the marker naming the
 target.
 
+## The tick
+
+`fffactory host foreman tick`
+([host protocol §foreman tick](host-protocol.md#foreman-tick)) runs one
+dispatch tick on the foreman's host as `factory`, across targets
+([§Dispatching across targets](#dispatching-across-targets),
+`src/host/dispatcher.ts`). It runs from any directory, its service starting
+it in `factory`'s home, and launches each run
+with `provider`, `model` and `mode` from `/etc/fffactory/foreman.json`'s
+`dispatch` ([§Its configuration](#its-configuration)): the dispatch projection
+carries none since host protocol version 2
+([#220](https://github.com/yaunder/fffactory/issues/220)). One lacking any of
+them fails the tick (`the foreman's dispatch settings lack model and mode`),
+never a default. Besides:
+
+- **Gates that skip.** It requires the foreman's configuration naming
+  its host and the active persisted dispatch projection
+  ([dispatch §The dispatcher](dispatch.md#the-dispatcher), steps 1 and 2).
+  One rule says which unmet gate skips and which fails: `skipped` (exit 0) is
+  only a gate legitimately unmet, `failed` (exit 1, the tick's service failed)
+  a defect on the foreman's host. Either way it launches nothing and reads no
+  target or issue.
+  - Skipped, with the reason: no configuration (`/etc/fffactory/foreman.json
+    is missing`), one naming another host (`the foreman's configuration is for
+    another host`), or `dispatch is not active for this host` (no projection,
+    or one not this host's, not requested or not active).
+  - Failed, with the reason: either document there but unreadable or invalid,
+    an error and never a default (`/etc/fffactory/foreman.json could not be
+    read (CODE)`, `… is invalid: PROBLEM`, `/var/lib/fffactory/dispatch.json
+    could not be read (CODE)`, `invalid dispatch projection`), a projection a
+    release before host protocol version 2 persisted among them, until apply's
+    dispatch stage persists the new one.
+- **The lock, without waiting.** It takes `dispatch.lock`, and the Python
+  dispatcher's lock while `/home/factory/.paseo` is there (TODO #142); either
+  held, it is `skipped` with `another dispatch
+  tick holds its lock`, holding neither, so a tick still running at a cutover
+  never overlaps it.
+- **Its record.** Every tick, dispatched, skipped or failed, writes
+  `last-tick.json` (below); run as root it records nothing.
+
+Anything that fails the tick after its gates
+([dispatch §The dispatcher](dispatch.md#the-dispatcher): a `gh` answer that is
+not JSON, a login or comments it cannot read) is `failed` with its reason.
+
+### The last tick
+
+`/var/lib/fffactory-foreman-tick/last-tick.json` (`LAST_TICK`), in the tick
+service's `StateDirectory` (`FOREMAN_TICK_STATE`), written whole or not at
+all (a flushed private copy renamed over it), 0644 in a 0755 directory, so an
+unprivileged inspection can read it. Each tick replaces it.
+
+```json
+{
+  "protocol_version": 2,
+  "started": "2026-12-13T10:00:00.000Z",
+  "finished": "2026-12-13T10:00:42.000Z",
+  "outcome": "dispatched",
+  "summary": { "host": "fff-aaaa1111-builder-1", "cap": {}, "running": {}, "unknown": [], "considered": [], "skipped": [], "started": [], "running_after": {} }
+}
+```
+
+- `started` and `finished` are the tick's start and end, as
+  `Date.toISOString` writes them.
+- `outcome` is `dispatched`, `skipped` or `failed`. A dispatched tick carries
+  `summary`, the tick's JSON summary as printed
+  ([dispatch §The dispatcher](dispatch.md#the-dispatcher)); a skipped or
+  failed one carries `reason` in its place.
+- `lastTickJson` writes it, one final newline; `parseLastTick` reads it back
+  exactly, refusing another protocol version and naming a malformed field
+  without quoting a value. It reads the summary's shape (its host, per-target
+  counts and lists), not each entry.
+
+A record it cannot write (`last-tick.json could not be written (CODE)`) never
+undoes the tick: the tick's outcome is still printed, then the reason.
+
+#### Reading it
+
+The MCP's `dispatch_status` ([§The MCP surface](#the-mcp-surface)),
+[`host foreman inspect`](host-protocol.md#foreman-inspect) and, through it,
+[`fffactory status`](status.md#foreman) report the tick as read on the
+foreman's host (`readTick`, `src/host/foreman-read.ts`): the last tick and the
+timer that starts the next. Neither part ever fails the read it belongs to.
+
+The last tick (`last`, `lastTickOf`) is one of:
+
+| `state` | When | Carries |
+| --- | --- | --- |
+| `none` | No record: no tick has run yet (`NO_TICK`) | nothing else |
+| `recorded` | The record read | its `started`, `finished`, `outcome`, and `summary` or `reason`, as recorded |
+| `unreadable` | The record there but unreadable or invalid | `reason`: `last-tick.json could not be read (CODE)`, or `last-tick.json is invalid: PROBLEM`, naming a field, never quoting a value |
+
+An unreadable record is never reported as an empty summary or as no tick.
+A `reason`, and a summary's skipped entries, can carry a command's error, so
+only `dispatch_status` carries them; [inspect](host-protocol.md#foreman-inspect)
+and status carry the tick's fffactory words and states alone.
+
+The timer (`timer`, `tickTimer`) is what systemd says of
+`fffactory-foreman-tick.timer`, read-only, each question within 5 s with the
+system's own environment, as [inspect](host-protocol.md#what-it-reads) asks its
+services:
+
+- `enabled`: `true` while `systemctl show TIMER
+  --property=UnitFileState,ActiveState` says `enabled` or `enabled-runtime`,
+  `false` for any other unit file state (`disabled`, none for a timer not
+  installed, `masked`, ...), `null` when systemctl could not answer;
+- `active`: its `ActiveState`, among the service states inspect knows, else
+  `unknown`;
+- `next`: its next run, UTC, as `Date.toISOString` writes it, from `systemctl
+  list-timers --all --output=json TIMER` (its entry's `next`, microseconds since
+  the epoch, which systemd computes for a monotonic timer too); `null` when it
+  has none (not enabled, inactive, a tick running) or systemctl could not
+  answer.
+
+Both questions were observed unprivileged on a factory host (systemd 252,
+Amazon Linux 2023): `show` of a timer never loaded still answers its unit file
+state, and `list-timers` lists only a loaded timer, so a timer not enabled has
+no next run.
+
+A tick systemd stops at `TimeoutStartSec` writes no record, so the previous
+tick's stays. Its `finished` dates it: a record older than the interval while
+the timer is enabled and active says the ticks since did not record. Nothing
+judges it.
+
+### Enabled by dispatch reconcile
+
+The `foreman` install step writes the tick's service and timer on the
+foreman's host ([host protocol §The foreman step](host-protocol.md#the-foreman-step)),
+and never enables or starts the timer: it runs in apply's workers stage,
+before the dispatch stage's gates. The trigger is `dispatch reconcile`'s
+([dispatch trigger §The foreman's tick timer](dispatch-trigger.md#the-foremans-tick-timer)):
+an active projection, once every gate passes, removes the legacy Paseo
+schedule and skill, then enables and starts the timer; any other projection,
+teardown's stop included, disables and stops it, a tick in flight finishing.
+So the timer is enabled exactly while dispatch is active on the foreman's
+host, a one-worker factory's too, and `host foreman tick` is the one path
+that dispatches.
+
+Tested in `tests/host/dispatcher.test.ts` (the foreman's tick: dispatching
+with foreman.json's launch settings and recording it; the record whole, 0644
+and replaced; each lock held skipping it before anything runs, recorded; each
+gate skipping it, launching nothing, recorded; each gate's document unreadable
+or invalid failing it, a protocol-version-1 projection among them, launching
+nothing, recorded; launch settings lacking failing it; a failed tick recorded;
+a record it cannot write said apart; root recording nothing; `host dispatch
+run` launching with the same settings and recording no tick),
+`tests/host/foreman-read.test.ts` (a missing configuration said apart from one
+unreadable or invalid; the tick read: none before the first, a dispatched and a
+failed record, a record unreadable or invalid with why, the timer's exact
+`systemctl` questions, and systemctl exiting non-zero, timing out or throwing
+leaving the timer unknown), `tests/domain/foreman-tick.test.ts` (the record's path, text, field order and
+reader; the record as a reader finds it; the timer from systemctl's answers,
+each unit file state, an unknown active state and every answer that gives no
+next run), `tests/host/endpoint.test.ts` (the tick wired, skipped without a
+configuration) and `tests/cli/host.test.ts` (its output and exit codes).
+
 ## The MCP surface
 
 `fffactory host foreman serve`
@@ -384,7 +545,7 @@ read's shape, reading every target afresh at each call:
 | --- | --- |
 | `runs_across_workers` | `runsAcrossWorkers` |
 | `stuck_agents` | `stuckAgents` |
-| `dispatch_status` | `dispatchStatus` |
+| `dispatch_status` | `dispatchStatus`, with the tick read on its host ([§The last tick](#reading-it)) |
 
 No tool acts: none answers a prompt, launches, pauses or ticks.
 
@@ -477,7 +638,11 @@ the first to exercise whois as `factory`
 | The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host | domain (pure) | `src/domain/host-projection.ts` |
 | The foreman's configuration and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
 | Reading the configuration and every target within its budget (`readForemanConfiguration`, `readTargets`, `foremanReads`) | host | `src/host/foreman-read.ts` |
-| The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher)) |
+| The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`), run by `host foreman tick` (`runForemanTick`: its gates skipping, the lock without waiting, its record) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher), [§The tick](#the-tick)) |
+| The last tick's record, its path, text and reader (`LAST_TICK`, `lastTickJson`, `parseLastTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
+| The tick as read: the record as a reader finds it, the timer from systemctl's answers, and the tick as the inspection carries it (`lastTickOf`, `NO_TICK`, `tickTimer`, `ForemanTick`, `inspectedTick`, `inspectedTickFields`, `readInspectedTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
+| Reading the tick on the foreman's host: the record under the worker's root, the timer asked of systemd (`readTick`) | host | `src/host/foreman-read.ts` |
+| `host foreman tick` | cli | `src/cli/commands/host.ts` |
 | Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
 | The MCP server, its tools, health and refusals (`startForemanServer`), and `host foreman serve`'s composition (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
 | The authorization seam (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts` |
@@ -489,21 +654,24 @@ the first to exercise whois as `factory`
 | The inspection's document and apply's rule over it (`foremanInspectionJson`, `parseForemanInspection`, `targetReach`, `foremanVerdict`) | domain (pure) | `src/domain/foreman.ts` |
 | Running it and judging it in apply's verification (`inspectForeman`, `verifyForeman`) | application | `src/application/inspect-foreman.ts`, `src/application/verify-factory.ts` |
 | `status` showing it, reported and never judged (`ForemanStatus`, `foremanStatus`, `foremanUnread`; `factoryStatus` running the same inspection) | domain + application | `src/domain/status.ts`, `src/application/status.ts` ([status §Foreman](status.md#foreman)) |
-| The foreman's service and its configuration from the projection (`FOREMAN_SERVICE_UNIT`, `foremanConfigurationOf`) | domain (pure) | `src/domain/foreman-installation.ts` |
-| The `foreman` install step: configuration, unit, restart and health, or removal (`workerForemanStep`) | host | `src/host/foreman-step.ts` |
+| The foreman's service, its tick's service and timer from the interval, and its configuration from the projection (`FOREMAN_SERVICE_UNIT`, `FOREMAN_TICK_SERVICE_UNIT`, `foremanTickTimerUnit`, `foremanTickUnitsOf`, `foremanConfigurationOf`) | domain (pure) | `src/domain/foreman-installation.ts` |
+| The `foreman` install step: configuration, units, restart and health, the tick's timer never enabled, or removal (`workerForemanStep`) | host | `src/host/foreman-step.ts` |
 
 Tests: `tests/domain/instance.test.ts` (the foreman's rule, the declared host,
-`hosts[].dispatch` unknown, completeness, `dispatchSettingsOf`, and
+`hosts[].dispatch` unknown, `foreman.dispatch.interval`'s grammar and bounds,
+completeness requiring it and the launch settings with `enabled`, `cron`,
+`timezone` and `cwd` unknown, `dispatchSettingsOf`, and
 `readDispatchSettings` keeping every field the rule accepts, in its order),
 `tests/domain/instance-schema.test.ts` (the JSON Schema agrees, and
 `examples/factory.json` places its foreman), `tests/domain/plan.test.ts`
 (dispatch requested on the foreman's host alone, with its lanes),
 `tests/application/apply-factory-pipeline.test.ts` (the foreman's host
-activated with its lanes, another host's schedule removed with none; a lane
-change planning no Paseo change), `tests/application/status.test.ts`
-(a schedule left on another host does not match factory.json),
+activated, another host's tick stopped; a lane change planning no Paseo change
+and leaving the dispatch projection as it was), `tests/application/status.test.ts`
+(a trigger left on another host does not match factory.json),
 `tests/domain/instance-migration.test.ts` (each row of the migration's rule and
-its refusal), `tests/application/upgrade.test.ts` (the plan made from the
+its refusal, the foreman's interval in its cron's place, its timezone and
+directory dropped, and an unmappable cron's refusal), `tests/application/upgrade.test.ts` (the plan made from the
 migrated document requesting dispatch on the foreman's host alone),
 `tests/domain/host-removal.test.ts` (the foreman's host removed leaving a valid
 v2 document without `foreman`, the last host too; another host's removal keeping
@@ -522,23 +690,25 @@ projection alone and never its control-plane part; malformed targets, dispatch
 settings, repositories and placements refused without quoting a value),
 `tests/host/protocol-contract.test.ts` and
 `tests/host/fixtures/projection-foreman.json` (the CLI and the worker agree on
-it), `tests/application/plan-control-plane.test.ts` (a host added or removed,
+it, `interval` among the dispatch settings), `tests/application/plan-control-plane.test.ts` (a host added or removed,
 the foreman's dispatch settings changed, or a placement changed, planning no
 Paseo change), `tests/application/status.test.ts` (status digesting
 the foreman's host's projection with its targets) and
 `tests/application/apply-factory-pipeline.test.ts` (a lane change reaching the
 foreman's host's projection in its targets alone), `tests/domain/foreman.test.ts`
 (the configuration read back exactly, its text canonical whatever the dispatch
-settings' order, dispatch settings never defaulted, each placed repository
+settings' order, `interval` carried right after `enabled`, dispatch settings never defaulted, each placed repository
 and each target's keys carried in order, each missing or malformed field, a
 repository twice, and a target naming one twice or one not carried invalid
 without quoting a value; each read's shape,
 every target listed or unknown with its reason; lane occupancy by the busy
-rule against the configured slots) and `tests/host/foreman-read.test.ts` (the
+rule against the configured slots; dispatch status's `interval` and its tick as
+read, none, unreadable or failed, never an empty summary) and `tests/host/foreman-read.test.ts` (the
 configuration read under the worker's root, missing, unreadable or invalid an
 error; every target read concurrently over fake ports, one slow, one failing,
 one unknown, the others answered, each within its own budget on a fake clock
-and the system's; each read reading every target afresh),
+and the system's; each read reading every target afresh, dispatch status the
+tick too),
 `tests/domain/foreman.test.ts` (port 6768; the one tailnet IPv4 address, never
 every address, loopback, IPv6, another range or several),
 `tests/host/foreman-server.test.ts` (through the MCP SDK's client, on loopback
@@ -547,7 +717,8 @@ shape afresh; a user accepted, a tagged node and an unresolved peer refused
 with 403 before anything is read, a peer refused mid-session reading nothing
 more, a browser page refused asking nothing; health and `/ping` answering without
 identity, `/ready` not served; listening on the address given alone and a taken port refused;
-`host foreman serve`'s composition over fake seams, its configuration missing
+`host foreman serve`'s composition over fake seams, `dispatch_status` reading
+the last tick under its root and the timer from a scripted `systemctl`, its configuration missing
 or invalid and no tailnet address each listening nowhere; the production
 seams' port, tailscaled call and the password's read as `factory` with the
 instance role alone; and the server compiled as `scripts/build.ts` compiles,
@@ -579,4 +750,8 @@ in the projection and its install step by
 [#199](https://github.com/yaunder/fffactory/issues/199)
 ([phase 4](../roadmap/factory-foreman/phases/phase-4.md)); where every
 repository is placed by [#205](https://github.com/yaunder/fffactory/issues/205)
-([phase 5](../roadmap/factory-foreman/phases/phase-5.md)).
+([phase 5](../roadmap/factory-foreman/phases/phase-5.md)); the last tick read by
+`dispatch_status`, `host foreman inspect` and status by
+[#218](https://github.com/yaunder/fffactory/issues/218); the tick the one
+dispatch path by [#221](https://github.com/yaunder/fffactory/issues/221)
+([phase 6](../roadmap/factory-foreman/phases/phase-6.md)).

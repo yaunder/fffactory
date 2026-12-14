@@ -2,7 +2,8 @@
  * `host foreman inspect` on the foreman's host (`docs/specs/host-protocol.md` §foreman inspect):
  * the foreman's service state and every target its configuration names, read through the
  * foreman's own reads over fake `DispatchTarget`s, each readable or unknown with its reason; its
- * configuration under a temporary worker root; `systemctl` answered by a scripted runner. The
+ * configuration and last tick under a temporary worker root; `systemctl` answered by a scripted
+ * runner, the tick's timer among its answers. The
  * production seams read each target's password as `fffactory-admin`, with the instance role alone.
  */
 import { afterEach, describe, expect, test } from "bun:test";
@@ -14,7 +15,9 @@ import {
   FOREMAN_CONFIGURATION,
   type ForemanConfiguration,
   foremanConfigurationText,
+  foremanInspectionJson,
 } from "../../src/domain/foreman";
+import { LAST_TICK, lastTickJson } from "../../src/domain/foreman-tick";
 import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
 import type { WorkerRuns } from "../../src/domain/run";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
@@ -24,6 +27,11 @@ import { foremanSeams } from "../../src/host/foreman-server";
 import { ADMIN_INSTANCE_ROLE_AWS_ENV } from "../../src/host/secret-value";
 import type { ProcessOptions, ProcessOutcome } from "../../src/infrastructure/local-tool-probe";
 import { readTarget } from "../support/fake-dispatch-target";
+import {
+  DORMANT_TIMER,
+  type ScriptedTimer,
+  systemctl as scriptedSystemctl,
+} from "./worker-scenarios";
 
 const FACTORY = "fff-aaaa1111" as FactoryId;
 const BUILDER = "builder-1" as HostKey;
@@ -41,7 +49,7 @@ function configuredTarget(key: HostKey): ConfiguredTarget {
 }
 
 const CONFIGURATION: ForemanConfiguration = {
-  protocol_version: 1,
+  protocol_version: 2,
   factory_id: FACTORY,
   host_key: BUILDER,
   dispatch: { enabled: true },
@@ -65,21 +73,44 @@ async function worker(configuration: string | undefined): Promise<string> {
   return root;
 }
 
-/** `systemctl is-active` printing `state`, as it does whatever the state; recording each call. */
-function systemctl(state: string) {
+/**
+ * `systemctl is-active` printing `state`, as it does whatever the state, and the tick's timer as
+ * `timer` says; recording each call.
+ */
+function systemctl(state: string, timer: ScriptedTimer = DORMANT_TIMER) {
   const calls: { argv: readonly string[]; options?: ProcessOptions }[] = [];
-  const run = async (argv: readonly string[], _timeoutMs: number, options?: ProcessOptions) => {
+  const answer = scriptedSystemctl(state, timer);
+  const run = async (argv: readonly string[], timeoutMs: number, options?: ProcessOptions) => {
     calls.push({ argv, ...(options === undefined ? {} : { options }) });
-    const outcome: ProcessOutcome = {
-      kind: "exited",
-      exitCode: state === "active" ? 0 : 3,
-      stdout: `${state}\n`,
-      stderr: "",
-    };
-    return outcome;
+    return answer(argv, timeoutMs, options);
   };
   return { calls, run };
 }
+
+const SYSTEM_ENV = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" };
+
+/** The tick's timer asked of systemd, read-only, as every inspection asks it. */
+const TIMER_CALLS = [
+  {
+    argv: [
+      "systemctl",
+      "show",
+      "fffactory-foreman-tick.timer",
+      "--property=UnitFileState,ActiveState",
+    ],
+    options: { env: SYSTEM_ENV },
+  },
+  {
+    argv: ["systemctl", "list-timers", "--all", "--output=json", "fffactory-foreman-tick.timer"],
+    options: { env: SYSTEM_ENV },
+  },
+];
+
+/** No tick has run; the timer is written and never enabled, as the foreman step leaves it. */
+const DORMANT_TICK = {
+  last: { state: "none" },
+  timer: { enabled: false, active: "inactive", next: null },
+} as const;
 
 /** builder-1 answers, spare-1 is unknown, reviewer-1's adapter throws, quoting what it must not. */
 function targets(key: HostKey): DispatchTarget {
@@ -110,7 +141,7 @@ describe("host foreman inspect (host protocol §foreman inspect)", () => {
       SEAMS,
     ).inspectForeman();
     expect(inspection).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: "fff-aaaa1111-builder-1",
       service: "active",
       configuration: { state: "read" },
@@ -119,12 +150,14 @@ describe("host foreman inspect (host protocol §foreman inspect)", () => {
         { key: SPARE, state: "unknown", reason: "Paseo could not be reached" },
         { key: REVIEWER, state: "unknown", reason: "reading the target failed" },
       ],
+      tick: DORMANT_TICK,
     });
     expect(calls).toEqual([
       {
         argv: ["systemctl", "is-active", "fffactory-foreman.service"],
-        options: { env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" } },
+        options: { env: SYSTEM_ENV },
       },
+      ...TIMER_CALLS,
     ]);
   });
 
@@ -158,11 +191,57 @@ describe("host foreman inspect (host protocol §foreman inspect)", () => {
         { ...SEAMS, targetOf },
       ).inspectForeman(),
     ).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       hostname: "fff-aaaa1111-builder-1",
       service: "failed",
       configuration: { state: "unreadable", reason },
       targets: null,
+      tick: DORMANT_TICK,
+    });
+  });
+
+  test("reports the last tick's times and outcome, never its summary or reason, and its timer", async () => {
+    const root = await worker(foremanConfigurationText(CONFIGURATION));
+    const failed = {
+      started: "2026-12-13T10:00:00.000Z",
+      finished: "2026-12-13T10:00:03.000Z",
+      outcome: "failed",
+      reason: "gh issue list: HTTP 502 from api.github.com",
+    } as const;
+    await mkdir(dirname(join(root, LAST_TICK)), { recursive: true });
+    await writeFile(join(root, LAST_TICK), lastTickJson(failed));
+    const { run } = systemctl("active", {
+      unitFile: "enabled",
+      active: "active",
+      next: 1797185421127128,
+    });
+    const inspection = await workerForemanInspector(
+      { root, run, hostname: () => "host" },
+      SEAMS,
+    ).inspectForeman();
+    expect(inspection.tick).toEqual({
+      last: {
+        state: "recorded",
+        started: failed.started,
+        finished: failed.finished,
+        outcome: "failed",
+      },
+      timer: { enabled: true, active: "active", next: "2026-12-13T18:10:21.127Z" },
+    });
+    expect(foremanInspectionJson(inspection)).not.toContain("api.github.com");
+  });
+
+  test("a last tick it cannot read is reported unreadable with why", async () => {
+    const root = await worker(foremanConfigurationText(CONFIGURATION));
+    await mkdir(dirname(join(root, LAST_TICK)), { recursive: true });
+    await writeFile(join(root, LAST_TICK), "{");
+    const inspection = await workerForemanInspector(
+      { root, run: systemctl("active").run, hostname: () => "host" },
+      SEAMS,
+    ).inspectForeman();
+    expect(inspection.tick?.last).toEqual({
+      state: "unreadable",
+      reason: "last-tick.json is invalid: the output is not JSON",
     });
   });
 

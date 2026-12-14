@@ -87,13 +87,14 @@ describe("reading a host inspection", () => {
     ).toBeUndefined();
   });
 
-  test("checks the version before anything else", () => {
-    expect(parseHostInspection(JSON.stringify({ protocol_version: 2 }))).toEqual({
-      ok: false,
-      kind: "unsupported_version",
-      version: 2,
-    });
-    expect(HOST_PROTOCOL_VERSION).toBe(1);
+  test("checks the version before anything else: version 2, a release before it speaking 1", () => {
+    expect(HOST_PROTOCOL_VERSION).toBe(2);
+    for (const version of [1, 3])
+      expect(parseHostInspection(JSON.stringify({ protocol_version: version }))).toEqual({
+        ok: false,
+        kind: "unsupported_version",
+        version,
+      });
   });
 });
 

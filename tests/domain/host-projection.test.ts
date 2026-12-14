@@ -35,7 +35,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
     expect(TEXT).toBe(
       `${JSON.stringify(
         {
-          protocol_version: 1,
+          protocol_version: 2,
           factory_id: "fff-abcd1234",
           host_key: "builder-1",
           hostname: "fff-abcd1234-builder-1",
@@ -136,7 +136,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
     expect(text).toBe(
       `${JSON.stringify(
         {
-          protocol_version: 1,
+          protocol_version: 2,
           factory_id: "fff-abcd1234",
           host_key: "builder-1",
           hostname: "fff-abcd1234-builder-1",
@@ -228,7 +228,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       expect(text).toBe(
         `${JSON.stringify(
           {
-            protocol_version: 1,
+            protocol_version: 2,
             factory_id: "fff-abcd1234",
             host_key: "builder-1",
             hostname: "fff-abcd1234-builder-1",
@@ -482,20 +482,24 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
         foreman: {
           host: "builder-2" as HostKey,
           // Given out of factory.json's order, and without every field.
-          dispatch: { model: "claude-sonnet-5", enabled: false, cron: "*/15 * * * *" },
+          dispatch: { model: "claude-sonnet-5", enabled: false, interval: "15min" },
         },
       };
       const [worker, foreman] = projectHosts(declared, factoryId, release);
       expect(worker !== undefined && "foreman" in worker).toBe(false);
       expect(foreman?.foreman?.dispatch).toEqual({
         enabled: false,
-        cron: "*/15 * * * *",
+        interval: "15min",
         model: "claude-sonnet-5",
       });
-      expect(Object.keys(foreman?.foreman?.dispatch ?? {})).toEqual(["enabled", "cron", "model"]);
+      expect(Object.keys(foreman?.foreman?.dispatch ?? {})).toEqual([
+        "enabled",
+        "interval",
+        "model",
+      ]);
       const document = JSON.parse(hostProjectionJson(foreman as HostProjection));
       expect(Object.keys(document.foreman)).toEqual(["dispatch", "repositories", "targets"]);
-      expect(Object.keys(document.foreman.dispatch)).toEqual(["enabled", "cron", "model"]);
+      expect(Object.keys(document.foreman.dispatch)).toEqual(["enabled", "interval", "model"]);
     });
 
     test("no projection has it without a foreman placed", () => {
@@ -511,7 +515,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       expect(text).toBe(
         `${JSON.stringify(
           {
-            protocol_version: 1,
+            protocol_version: 2,
             factory_id: "fff-abcd1234",
             host_key: "builder-2",
             hostname: "fff-abcd1234-builder-2",
@@ -570,7 +574,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
         ...placed,
         foreman: {
           host: "builder-2" as HostKey,
-          dispatch: { enabled: true, cron: "0 * * * *", provider: "claude" },
+          dispatch: { enabled: true, interval: "1h", provider: "claude" },
         },
       };
       const [workerBefore, foremanBefore] = projectHosts(placed, factoryId, release);
@@ -589,7 +593,7 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
       const withDispatch = (dispatch: unknown) =>
         json({ ...document, foreman: { ...document.foreman, dispatch } });
-      expect(parseHostProjection(withDispatch({ enabled: true, cron: "0 * * * *" })).ok).toBe(true);
+      expect(parseHostProjection(withDispatch({ enabled: true, interval: "1h" })).ok).toBe(true);
       const cases: [string, string][] = [
         [
           json({
@@ -600,9 +604,10 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
         ],
         [withDispatch({ enabled: "yes" }), "foreman.dispatch is missing or malformed"],
         [withDispatch({ capacity: 3 }), "foreman.dispatch is missing or malformed"],
-        [withDispatch({ cwd: "relative" }), "foreman.dispatch is missing or malformed"],
+        [withDispatch({ cron: "*/15 * * * *" }), "foreman.dispatch is missing or malformed"],
+        [withDispatch({ cwd: "/home/factory" }), "foreman.dispatch is missing or malformed"],
         [
-          withDispatch({ cron: "0 * * * *", enabled: true }),
+          withDispatch({ interval: "1h", enabled: true }),
           "the document is not in its canonical form",
         ],
         [

@@ -10,12 +10,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostProjection } from "../../src/domain/host-projection";
-import type { LaunchedWork, RunRequest } from "../../src/domain/run";
 import type { FactoryId, HostKey, Release, SecretReference } from "../../src/domain/instance";
 import { SecretMaterial } from "../../src/domain/secrets";
 import type { ApplySystem } from "../../src/host/apply";
 import { executionBackend } from "../../src/host/execution-backend";
-import { paseoAgentState, paseoBackend, pendingDecides } from "../../src/host/paseo-backend";
+import {
+  paseoAgentState,
+  paseoBackend,
+  paseoLegacySchedule,
+  pendingDecides,
+} from "../../src/host/paseo-backend";
 import type {
   ProcessOptions,
   ProcessOutcome,
@@ -601,301 +605,6 @@ describe("the worker's runs in fffactory's states (docs/specs/control-plane.md �
   );
 });
 
-const PRODUCT_101: LaunchedWork = { kind: "epic", repository: "product", workItem: 101 };
-const LAUNCHED_FOR = [
-  "ls",
-  "--global",
-  "--background",
-  "--label",
-  "factory-dispatch=true",
-  "--label",
-  "factory-repository=product",
-  "--label",
-  "factory-epic=101",
-  "--json",
-];
-/** The dispatcher's environment: the scheduled agent's, its own Paseo identity among it. */
-const CALLER_ENV = {
-  HOME: "/home/factory",
-  PATH: "/home/factory/.local/bin:/usr/local/bin:/usr/bin:/bin",
-  PASEO_HOME: "/home/factory/.paseo",
-  PASEO_AGENT_ID: "scheduled-agent",
-  PASEO_WORKSPACE_ID: "scheduled-workspace",
-  MARKER: "the caller's",
-};
-const caller = (run: ProcessRunner, budgetMs = BUDGET_MS) =>
-  executionBackend(worker(run, { isRoot: false }), budgetMs, CALLER_ENV);
-
-describe("the runs dispatch launched for some work (docs/specs/execution-backend.md §Inspect)", () => {
-  test("lists only the agents labelled for it, background workspaces' too, each launched for it", async () => {
-    const scripted = agents({
-      all: [],
-      dispatched: [row("old", "closed"), row("live", "running")],
-      inspect: { live: inspection("live", []) },
-    });
-    expect(await backend(scripted.run).runs(PRODUCT_101)).toEqual({
-      kind: "listed",
-      runs: [
-        { id: "old", state: "stopped", dispatched: true, work: PRODUCT_101 },
-        { id: "live", state: "working", dispatched: true, work: PRODUCT_101 },
-      ],
-    });
-    expect(scripted.paseo()).toEqual([LAUNCHED_FOR, ["agent", "inspect", "live", "--json"]]);
-  });
-
-  test("for a caller that gives its environment, runs the wrapper itself in it, as it is", async () => {
-    const scripted = agents({ all: [], dispatched: [row("old", "idle")] });
-    expect(await caller(scripted.run).runs(PRODUCT_101)).toEqual({
-      kind: "listed",
-      runs: [{ id: "old", state: "finished", dispatched: true, work: PRODUCT_101 }],
-    });
-    expect(scripted.calls).toEqual([
-      {
-        argv: [join(root, AUTH), ...LAUNCHED_FOR],
-        timeout: BUDGET_MS,
-        env: CALLER_ENV,
-        stdin: undefined,
-      },
-    ]);
-  });
-
-  test("an issue's runs are those labelled for the issue, never an epic's of any number", async () => {
-    const scripted = agents({ all: [], dispatched: [row("issue-run", "idle")] });
-    const issue: LaunchedWork = { kind: "issue", repository: "product", workItem: 7 };
-    expect(await backend(scripted.run).runs(issue)).toEqual({
-      kind: "listed",
-      runs: [{ id: "issue-run", state: "finished", dispatched: true, work: issue }],
-    });
-    const [listed] = scripted.paseo();
-    expect(listed).toEqual(
-      LAUNCHED_FOR.map((arg) => (arg === "factory-epic=101" ? "factory-issue=7" : arg)),
-    );
-    // Paseo keeps only the agents carrying every label given: an epic's run, labelled
-    // factory-epic, is never in the list, whatever its number.
-    expect((listed ?? []).filter((arg) => arg.startsWith("factory-epic"))).toEqual([]);
-  });
-
-  test("none launched for it lists none", async () => {
-    const scripted = agents({ all: [row("other", "running")], dispatched: [] });
-    expect(await backend(scripted.run).runs(PRODUCT_101)).toEqual({ kind: "listed", runs: [] });
-    expect(scripted.paseo()).toEqual([LAUNCHED_FOR]);
-  });
-
-  test.each([
-    [{ kind: "timed_out" } as const, "Paseo activity could not be read"],
-    [exited(1, "", "connect ECONNREFUSED"), "Paseo activity could not be read"],
-    [exited(0, '{"agents":[]}'), "Paseo activity was invalid"],
-    [exited(0, "[{}]"), "Paseo activity was invalid"],
-    [json([row("one", "permission")]), "Paseo reported an agent status fffactory does not know"],
-  ])("a list it cannot read is unknown, never none (%#)", async (dispatched, reason) => {
-    const scripted = agents({ all: [], dispatched });
-    expect(await backend(scripted.run).runs(PRODUCT_101)).toEqual({ kind: "unknown", reason });
-  });
-});
-
-const EPIC_LANE = [
-  "ls",
-  "--global",
-  "--background",
-  "--label",
-  "factory-dispatch=true",
-  "--label",
-  "factory-lane=epic",
-  "--json",
-];
-
-describe("the runs dispatch launched in a lane (docs/specs/execution-backend.md §Inspect)", () => {
-  test("lists only the agents labelled for the lane, background workspaces' too, each in it", async () => {
-    const scripted = agents({
-      all: [],
-      dispatched: [row("old", "closed"), row("live", "running")],
-      inspect: { live: inspection("live", [{ id: "p", tool: "Edit" }]) },
-    });
-    expect(await backend(scripted.run).runs("epic")).toEqual({
-      kind: "listed",
-      runs: [
-        { id: "old", state: "stopped", dispatched: true, lane: "epic" },
-        { id: "live", state: "needs_input", dispatched: true, lane: "epic" },
-      ],
-    });
-    expect(scripted.paseo()).toEqual([EPIC_LANE, ["agent", "inspect", "live", "--json"]]);
-  });
-
-  test("asks for each lane by its own label", async () => {
-    const scripted = agents({ all: [], dispatched: [row("one", "idle")] });
-    expect(await backend(scripted.run).runs("issue")).toEqual({
-      kind: "listed",
-      runs: [{ id: "one", state: "finished", dispatched: true, lane: "issue" }],
-    });
-    expect(scripted.paseo()).toEqual([
-      EPIC_LANE.map((arg) => (arg === "factory-lane=epic" ? "factory-lane=issue" : arg)),
-    ]);
-  });
-
-  test.each([
-    [{ kind: "timed_out" } as const, "Paseo activity could not be read"],
-    [exited(0, "[{}]"), "Paseo activity was invalid"],
-    [json([row("one", "permission")]), "Paseo reported an agent status fffactory does not know"],
-  ])("a list it cannot read is unknown, never an empty lane (%#)", async (dispatched, reason) => {
-    const scripted = agents({ all: [], dispatched });
-    expect(await backend(scripted.run).runs("epic")).toEqual({ kind: "unknown", reason });
-  });
-});
-
-/** A request to start a run, as the dispatcher makes it. */
-const REQUEST: RunRequest = {
-  launch: { ...PRODUCT_101, attempt: "20261109T070503Z" },
-  checkout: "/workspace/repos/product",
-  base: "origin/main",
-  branch: "dispatch/epic-101-20261109T070503Z",
-  invocation: "/fff:work-epic 101\n\nWork it.",
-  agent: { provider: "codex", model: "configured-model", mode: "default" },
-};
-/** Paseo's arguments for it: exactly the Python dispatcher's, with the launch's lane. */
-const LAUNCH = [
-  "run",
-  "--no-wait",
-  "--json",
-  "--provider",
-  "codex/configured-model",
-  "--mode",
-  "default",
-  "--new-workspace",
-  "worktree",
-  "--worktree-mode",
-  "branch-off",
-  "--new-branch",
-  "dispatch/epic-101-20261109T070503Z",
-  "--base",
-  "origin/main",
-  "--cwd",
-  "/workspace/repos/product",
-  "--label",
-  "factory-dispatch=true",
-  "--label",
-  "factory-repository=product",
-  "--label",
-  "factory-epic=101",
-  "--label",
-  "factory-lane=epic",
-  "--label",
-  "factory-dispatched-at=20261109T070503Z",
-  "/fff:work-epic 101\n\nWork it.",
-];
-
-/** A scripted Paseo launching every run as `agent-1`, as 0.20.3 answers `run --no-wait --json`. */
-const launching = (answer: ProcessOutcome = json({ agentId: "agent-1", status: "running" })) =>
-  recording(([verb]) => (verb === "run" ? answer : exited(2, "", "unknown command")));
-
-describe("starting a run (docs/specs/execution-backend.md §Start)", () => {
-  test("launches with the dispatcher's exact arguments, from the checkout, in its environment without its Paseo identity", async () => {
-    const scripted = launching();
-    expect(await caller(scripted.run, 900_000).startRun(REQUEST)).toEqual({
-      kind: "started",
-      handle: { id: "agent-1" },
-    });
-    const { PASEO_AGENT_ID, PASEO_WORKSPACE_ID, ...rest } = CALLER_ENV;
-    expect(scripted.calls).toEqual([
-      {
-        argv: [join(root, AUTH), ...LAUNCH],
-        timeout: 900_000,
-        env: rest,
-        stdin: undefined,
-        cwd: REQUEST.checkout,
-      },
-    ]);
-    // Top-level: the launch inherits neither the scheduled agent nor its workspace.
-    const env = scripted.calls[0]?.env ?? {};
-    expect(Object.keys(env)).not.toContain("PASEO_AGENT_ID");
-    expect(Object.keys(env)).not.toContain("PASEO_WORKSPACE_ID");
-    expect(env).toEqual({
-      HOME: "/home/factory",
-      PATH: "/home/factory/.local/bin:/usr/local/bin:/usr/bin:/bin",
-      PASEO_HOME: "/home/factory/.paseo",
-      MARKER: "the caller's",
-    });
-    expect([PASEO_AGENT_ID, PASEO_WORKSPACE_ID]).toEqual([
-      "scheduled-agent",
-      "scheduled-workspace",
-    ]);
-  });
-
-  test("labels an issue's launch with its number and the issue lane, never as an epic", async () => {
-    const scripted = launching();
-    const issue: RunRequest = {
-      ...REQUEST,
-      launch: { kind: "issue", repository: "product", workItem: 7, attempt: "20261109T070503Z" },
-      branch: "dispatch/issue-7-20261109T070503Z",
-      invocation: "/fff:work-issue 7\n\nWork it.",
-    };
-    expect((await caller(scripted.run).startRun(issue)).kind).toBe("started");
-    const [args] = scripted.paseo();
-    const asIssue = new Map([
-      [REQUEST.branch, issue.branch],
-      ["factory-epic=101", "factory-issue=7"],
-      ["factory-lane=epic", "factory-lane=issue"],
-      [REQUEST.invocation, issue.invocation],
-    ]);
-    expect(args).toEqual(LAUNCH.map((arg) => asIssue.get(arg) ?? arg));
-    expect((args ?? []).filter((arg) => arg.startsWith("factory-epic"))).toEqual([]);
-  });
-
-  test("launches without waiting, by the current flag, never its deprecated alias", async () => {
-    const scripted = launching();
-    await caller(scripted.run).startRun(REQUEST);
-    const [args] = scripted.paseo();
-    expect(args).toContain("--no-wait");
-    expect(args).not.toContain("--background");
-  });
-
-  test("without a caller's environment, as factory in its clean one", async () => {
-    const scripted = launching();
-    await backend(scripted.run, { isRoot: false }).startRun(REQUEST);
-    expect(scripted.calls.map(({ argv, env, cwd }) => ({ argv, env, cwd }))).toEqual([
-      { argv: [join(root, AUTH), ...LAUNCH], env: FACTORY_ENV, cwd: REQUEST.checkout },
-    ]);
-  });
-
-  test("from root, drops to factory in its clean environment, from the checkout", async () => {
-    const scripted = launching();
-    expect((await backend(scripted.run).startRun(REQUEST)).kind).toBe("started");
-    expect(scripted.calls.map(({ argv, env, cwd }) => ({ argv, env, cwd }))).toEqual([
-      { argv: [...asFactory(), ...LAUNCH], env: ROOT_ENV, cwd: REQUEST.checkout },
-    ]);
-  });
-
-  test.each([
-    [exited(1, "AUTH_FAILED", "Paseo said no"), "starting a Paseo run exited with status 1"],
-    [{ kind: "timed_out" } as const, "starting a Paseo run timed out"],
-    [{ kind: "not_found" } as const, "starting a Paseo run could not be started (ENOENT)"],
-    [exited(0, "not json"), "Paseo's answer to the run was invalid"],
-    [json([{ agentId: "agent-1" }]), "Paseo's answer to the run was invalid"],
-    [json({ status: "running" }), "Paseo's answer to the run was invalid"],
-    [json({ agentId: 7 }), "Paseo's answer to the run was invalid"],
-    [json({ agentId: "--all" }), "Paseo's answer to the run was invalid"],
-  ])(
-    "a launch that fails, or whose answer it cannot read, fails in fffactory's words (%#)",
-    async (answer, reason) => {
-      const scripted = launching(answer);
-      const start = await caller(scripted.run).startRun(REQUEST);
-      expect(start).toEqual({ kind: "failed", reason });
-      expect(JSON.stringify(start)).not.toContain("Paseo said no");
-    },
-  );
-
-  test("a launch that would start past the budget is not run, and has timed out", async () => {
-    let clock = 0;
-    const scripted = launching();
-    const paseo = backend(scripted.run, { now: () => new Date(clock) });
-    clock = BUDGET_MS;
-    expect(await paseo.startRun(REQUEST)).toEqual({
-      kind: "failed",
-      reason: "starting a Paseo run timed out",
-    });
-    expect(scripted.calls).toEqual([]);
-  });
-});
-
 /** Answers every command 0. */
 const done = () => recording(() => exited(0));
 
@@ -1048,16 +757,10 @@ describe("the backend's layout (docs/specs/execution-backend.md §Layout)", () =
 });
 
 describe("the execution backend selection", () => {
-  test("is Paseo, as factory in its clean environment unless its caller gives its own", async () => {
+  test("is Paseo, as factory in its clean environment", async () => {
     const scripted = agents({ all: [] });
     await executionBackend(worker(scripted.run, { isRoot: false }), 60_000).runs();
-    await executionBackend(worker(scripted.run, { isRoot: false }), 60_000, CALLER_ENV).runs();
-    expect(scripted.calls.map((call) => call.env)).toEqual([
-      FACTORY_ENV,
-      FACTORY_ENV,
-      CALLER_ENV,
-      CALLER_ENV,
-    ]);
+    expect(scripted.calls.map((call) => call.env)).toEqual([FACTORY_ENV, FACTORY_ENV]);
   });
 
   test("is Paseo, its commands within the budget the caller gives", async () => {
@@ -1069,5 +772,114 @@ describe("the execution backend selection", () => {
     expect(scripted.calls.map((call) => [call.argv, call.timeout])).toEqual([
       [[...asFactory(), "project", "ls", "--json"], 60_000],
     ]);
+  });
+});
+
+describe("the legacy dispatch schedule (docs/specs/dispatch-trigger.md §The cutover)", () => {
+  /** A row of `paseo schedule ls --json`, as the Paseo schedule reconciler read it. */
+  const schedule = (id: string, name: string) => ({ id, name, status: "active" });
+  const LIST = ["schedule", "ls", "--json"];
+
+  /** A scripted Paseo whose schedules are `rows` (or `ls`), deleted unless `remove` answers. */
+  function schedules(
+    rows: { id: string; name: string }[],
+    options: { ls?: ProcessOutcome; remove?: ProcessOutcome } = {},
+  ) {
+    let kept = [...rows];
+    const remove = (id: string | undefined) => {
+      kept = kept.filter((row) => row.id !== id);
+      return json({ id });
+    };
+    return recording((paseo) => {
+      if (paseo.join(" ") === LIST.join(" ")) return options.ls ?? json(kept);
+      if (paseo[0] !== "schedule" || paseo[1] !== "delete")
+        throw new Error(`unexpected Paseo command: ${paseo}`);
+      return options.remove ?? remove(paseo[2]);
+    });
+  }
+
+  test("finds one by its name, factory-dispatch or a name it begins, as factory through the wrapper, within the budget", async () => {
+    const scripted = schedules([schedule("s-1", "nightly"), schedule("s-2", "factory-dispatch")]);
+    expect(await paseoLegacySchedule(worker(scripted.run), BUDGET_MS).find()).toEqual({
+      state: "present",
+    });
+    expect(scripted.calls).toEqual([
+      { argv: [...asFactory(), ...LIST], timeout: BUDGET_MS, env: ROOT_ENV, stdin: undefined },
+    ]);
+  });
+
+  test("finds none among other schedules, or none at all", async () => {
+    for (const rows of [[schedule("s-1", "nightly")], []]) {
+      const scripted = schedules(rows);
+      expect(await paseoLegacySchedule(worker(scripted.run), BUDGET_MS).find()).toEqual({
+        state: "absent",
+      });
+    }
+  });
+
+  test("removes every one by its ID, and nothing else", async () => {
+    const scripted = schedules([
+      schedule("s-1", "factory-dispatch"),
+      schedule("s-2", "nightly"),
+      schedule("s-3", "factory-dispatch-old"),
+    ]);
+    expect(await paseoLegacySchedule(worker(scripted.run), BUDGET_MS).remove()).toEqual({
+      state: "absent",
+    });
+    expect(scripted.paseo()).toEqual([
+      LIST,
+      ["schedule", "delete", "s-1", "--json"],
+      ["schedule", "delete", "s-3", "--json"],
+    ]);
+  });
+
+  test("removing none deletes nothing", async () => {
+    const scripted = schedules([schedule("s-2", "nightly")]);
+    expect(await paseoLegacySchedule(worker(scripted.run), BUDGET_MS).remove()).toEqual({
+      state: "absent",
+    });
+    expect(scripted.paseo()).toEqual([LIST]);
+  });
+
+  test.each([
+    [
+      "exits non-zero",
+      exited(1, "", "daemon down"),
+      "listing Paseo's schedules exited with status 1",
+    ],
+    ["times out", { kind: "timed_out" } as ProcessOutcome, "listing Paseo's schedules timed out"],
+    ["is not a list", json({ schedules: [] }), "Paseo's schedule list was invalid"],
+    [
+      "lists a row without an ID it accepts",
+      json([{ id: "s 1; rm", name: "factory-dispatch" }]),
+      "Paseo's schedule list was invalid",
+    ],
+  ])("a list that %s is unknown in fffactory's words, deleting nothing", async (_, ls, reason) => {
+    const scripted = schedules([], { ls });
+    const legacy = paseoLegacySchedule(worker(scripted.run), BUDGET_MS);
+    expect(await legacy.find()).toEqual({ state: "unknown", reason });
+    expect(await legacy.remove()).toEqual({ state: "unknown", reason });
+    expect(scripted.paseo().filter((args) => args[1] === "delete")).toEqual([]);
+  });
+
+  test("a deletion that fails is unknown, with how it ended", async () => {
+    const scripted = schedules([schedule("s-1", "factory-dispatch")], {
+      remove: exited(1, "", "Schedule not found"),
+    });
+    expect(await paseoLegacySchedule(worker(scripted.run), BUDGET_MS).remove()).toEqual({
+      state: "unknown",
+      reason: "removing the legacy dispatch schedule exited with status 1",
+    });
+  });
+
+  test("its commands share the one budget", async () => {
+    let now = 0;
+    const scripted = schedules([schedule("s-1", "factory-dispatch")]);
+    const timed: ProcessRunner = async (argv, timeout, options) => {
+      now += 40_000;
+      return scripted.run(argv, timeout, options);
+    };
+    await paseoLegacySchedule(worker(timed, { now: () => new Date(now) }), BUDGET_MS).remove();
+    expect(scripted.calls.map((call) => call.timeout)).toEqual([BUDGET_MS, BUDGET_MS - 40_000]);
   });
 });

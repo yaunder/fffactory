@@ -23,12 +23,14 @@ export function agentsIn(...states: AgentState[]): WorkerAgents {
 }
 
 /**
- * A control plane answering `health` and `agents` as given. It records every call in `calls`,
- * and in `installed` the projection each `install` received.
+ * A control plane answering `health` and `agents` as given, and a version-1 worker's agents as
+ * `versionOne` says (`agents` unless given). It records every call in `calls`, and in
+ * `installed` the projection each `install` received.
  */
 export function fakeControlPlane(
   health: "healthy" | "unhealthy" | "unreachable",
   agents: AgentsObservation,
+  versionOne: AgentsObservation = agents,
 ) {
   const calls: string[] = [];
   const installed: HostProjection[] = [];
@@ -41,6 +43,12 @@ export function fakeControlPlane(
     agents: async () => {
       calls.push("agents");
       return agents;
+    },
+    // Only records and answers as given: the version-1 parsing is tested over the real adapter
+    // (`tests/application/upgrade.test.ts`, `tests/infrastructure/paseo-control-plane.test.ts`).
+    versionOneAgents: async () => {
+      calls.push("versionOneAgents");
+      return versionOne;
     },
     install: async (_worker, projection) => {
       calls.push("install");
@@ -65,11 +73,11 @@ function dispatchInspection(
   changed: boolean,
 ): DispatchInspection {
   if (!projection.requested)
-    return { protocol_version: 1 as const, state: "not_requested" as const, blockers: [], changed };
+    return { protocol_version: 2 as const, state: "not_requested" as const, blockers: [], changed };
   return projection.active
-    ? { protocol_version: 1 as const, state: "active" as const, blockers: [], changed }
+    ? { protocol_version: 2 as const, state: "active" as const, blockers: [], changed }
     : {
-        protocol_version: 1 as const,
+        protocol_version: 2 as const,
         state: "pending" as const,
         blockers: projection.blockers,
         changed,
@@ -77,11 +85,11 @@ function dispatchInspection(
 }
 
 /**
- * A workflow queue reporting `adoption` (passed by default) and reconciling every projection it
- * is sent, unless `failure` makes reconciling fail; its inspection carries `registration` when
- * given, as a worker whose release registers the placed checkouts reports it, and none otherwise,
- * as an older worker's. It counts adoption checks in `adoptions` and records each projection's
- * `active` in `reconcile`: both stay empty for a worker sent nothing.
+ * A workflow queue reporting `adoption` (passed by default) and reconciling every projection it is
+ * sent, unless `failure` makes reconciling fail; its inspection carries `registration` when given,
+ * as a worker whose release registers the placed checkouts reports it, and none otherwise, a
+ * document without the field. It counts adoption checks in `adoptions` and records each
+ * projection's `active` in `reconcile`: both stay empty for a worker sent nothing.
  */
 export function fakeWorkflowQueue(
   options: {
@@ -112,7 +120,7 @@ export function fakeWorkflowQueue(
         },
       };
     },
-    inspectDispatch: async () => ({ protocol_version: 1, state: "none" }),
+    inspectDispatch: async () => ({ protocol_version: 2, state: "none" }),
   };
   return { queue, reconcile, adoptions };
 }

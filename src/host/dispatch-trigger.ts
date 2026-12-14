@@ -8,16 +8,19 @@
  */
 import type { DispatchProjection } from "../domain/dispatch-projection";
 import type { ApplySystem } from "./apply";
-import { paseoTrigger } from "./paseo-trigger";
+import { paseoLegacySchedule } from "./paseo-backend";
+import { systemdTrigger } from "./systemd-trigger";
 
 /**
  * The trigger checked against the projection persisted as desired state
  * (`DISPATCH_PROJECTION_PATH`): `active`, present and matching an active projection; `absent`,
- * none for any other; `drift`, differing from it; each with the trigger's identity, if one was
- * found. `unknown`, with fffactory's reason, when it could not be read: never taken as matching.
+ * none for any other; `drift`, differing from it, with what differs in fffactory's words; each
+ * with the trigger's identity, if one was found. `unknown`, with fffactory's reason, when it
+ * could not be read: never taken as matching.
  */
 export type TriggerInspection =
-  | { readonly state: "active" | "absent" | "drift"; readonly identity: string | null }
+  | { readonly state: "active" | "absent"; readonly identity: string | null }
+  | { readonly state: "drift"; readonly identity: string | null; readonly reason: string }
   | { readonly state: "unknown"; readonly reason: string };
 
 export interface DispatchTrigger {
@@ -39,7 +42,10 @@ export function matching(inspection: TriggerInspection): boolean {
 /** Chooses the worker's trigger on `system`, each command it runs within `timeoutMs`. */
 export type TriggerSelection = (system: ApplySystem, timeoutMs: number) => DispatchTrigger;
 
-/** The worker's dispatch trigger: the one place it is chosen. */
+/**
+ * The worker's dispatch trigger: the one place it is chosen, the foreman's tick timer, which
+ * removes the legacy Paseo schedule through the execution backend's adapter.
+ */
 // TODO(re-evaluate when a second dispatch trigger adapter is built): select the trigger from factory.json's foreman.dispatch
 export const dispatchTrigger: TriggerSelection = (system, timeoutMs) =>
-  paseoTrigger(system, timeoutMs);
+  systemdTrigger(system, timeoutMs, paseoLegacySchedule(system, timeoutMs));

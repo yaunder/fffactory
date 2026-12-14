@@ -64,6 +64,13 @@ export type EnrollmentState = (typeof ENROLLMENT_STATES)[number];
 export const RUNTIME_ACCOUNT = "factory";
 
 /**
+ * The runtime account's command search path, its own tools first: what the execution backend's
+ * daemon and every agent it launches get, and what fffactory runs `factory`'s commands and units
+ * with.
+ */
+export const RUNTIME_PATH = `/home/${RUNTIME_ACCOUNT}/.local/bin:/usr/local/bin:/usr/bin:/bin`;
+
+/**
  * What an operator does to enroll one account on one worker: log in there and run its
  * commands, or, for a delivered account, run them on the workstation.
  */

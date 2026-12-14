@@ -475,7 +475,7 @@ if [[ ${json} == true ]]; then
   unmanaged_json="$(printf '%s\n' "${unmanaged_paths}" \
     | "${jq_bin}" -Rsc 'split("\n") | map(select(length > 0))')"
   "${jq_bin}" -n --arg state "${state}" --argjson unmanaged "${unmanaged_json}" \
-    '{protocol_version: 1, state: $state, unmanaged: $unmanaged}' >&3
+    '{protocol_version: 2, state: $state, unmanaged: $unmanaged}' >&3
 fi
 
 if ((errors > 0)); then

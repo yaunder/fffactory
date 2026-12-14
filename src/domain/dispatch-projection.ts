@@ -2,7 +2,8 @@
 import type { DispatchGate } from "./dispatch-readiness";
 import { DISPATCH_GATES } from "./dispatch-readiness";
 import { HOST_PROTOCOL_VERSION, remoteCommand, WORKER_PATHS } from "./host-protocol";
-import { type DispatchSettings, isRepositoryKey, type Lanes, readLanes } from "./instance";
+import { isRepositoryKey } from "./instance";
+import { SENTENCE } from "./protocol-fields";
 import {
   parseRepositoryRegistration,
   type RepositoryRegistration,
@@ -19,37 +20,26 @@ export const INSPECT_DISPATCH_COMMAND = remoteCommand([
   "inspect",
 ]);
 
-export interface DispatchSchedule {
-  readonly cron: string;
-  readonly timezone: string;
-  readonly provider: string;
-  readonly model: string;
-  readonly mode: string;
-  readonly cwd: string;
-}
-
+/**
+ * The desired dispatch state of one worker (`docs/specs/host-protocol.md` §The dispatch
+ * projection document): whether dispatch is requested and active there, and what blocks it. The
+ * foreman's tick takes its interval and launch settings from the foreman's configuration, and
+ * every target's lanes from its targets, never from here.
+ */
 export interface DispatchProjection {
   readonly protocol_version: typeof HOST_PROTOCOL_VERSION;
   readonly hostname: string;
   readonly requested: boolean;
   readonly active: boolean;
   readonly blockers: readonly DispatchGate[];
-  readonly schedule: DispatchSchedule | null;
-  /**
-   * The dispatching host's slots per lane, its `hosts[].lanes` (`docs/specs/dispatch.md`
-   * §Activation): non-null exactly when dispatch is requested, as `schedule` is. Written and
-   * parsed, but unread: the dispatcher counts every target's slots from the foreman's
-   * configuration (§Capacity).
-   */
-  // TODO(re-evaluate when phase 6 removes the dispatch projection's trigger): drop lanes from the dispatch projection
-  readonly lanes: Lanes | null;
 }
 
 /**
  * What a reconcile's repository registration did (`docs/specs/dispatch.md` §Repository
- * registration), on every state a reconcile records. Absent from an older worker's result, and
- * when the worker could not read its repository manifest. It never decides the state, the
- * blockers or `changed`, which are the schedule's.
+ * registration), on every state a reconcile records. Absent from a release's result before it
+ * (unreachable since version 2: the TODO at `HOST_PROTOCOL_VERSION`), and when the worker could not
+ * read its repository manifest. It never decides the state, the blockers or `changed`, which are
+ * the trigger's.
  */
 interface Registered {
   readonly repository_registration?: RepositoryRegistration;
@@ -88,7 +78,8 @@ export type RecordedInspection = Exclude<
 /**
  * The activator's `dispatch adoption` answer: whether every repository the foreman's
  * configuration carries passed FFFlow adoption, and the keys of those that did not, in its order.
- * `failed_repositories` is an addition: a release before it answered without, read as none named.
+ * `failed_repositories` is an addition: a release before it answered without, read as none named
+ * (unreachable since version 2: the TODO at `HOST_PROTOCOL_VERSION`).
  */
 export type DispatchAdoption = {
   readonly protocol_version: typeof HOST_PROTOCOL_VERSION;
@@ -99,48 +90,16 @@ export type DispatchAdoption = {
 const NON_EMPTY = /\S/;
 const HOSTNAME = /^[A-Za-z0-9][A-Za-z0-9.-]*$/;
 
-function absolutePath(value: string): boolean {
-  return (
-    value.startsWith("/") && !value.includes("\0") && !value.includes("\r") && !value.includes("\n")
-  );
-}
-
-function scheduleOf(settings: DispatchSettings | undefined): DispatchSchedule | null {
-  if (
-    settings?.cron === undefined ||
-    settings.timezone === undefined ||
-    settings.provider === undefined ||
-    settings.model === undefined ||
-    settings.mode === undefined ||
-    settings.cwd === undefined
-  )
-    return null;
-  return {
-    cron: settings.cron,
-    timezone: settings.timezone,
-    provider: settings.provider,
-    model: settings.model,
-    mode: settings.mode,
-    cwd: settings.cwd,
-  };
-}
-
 /**
- * Builds the exact desired worker state: requested, the schedule from `settings` and the slots
- * from `lanes`, the host's own. Completeness rejects an enabled incomplete schedule and a host
- * without lanes, so neither is ever defaulted here.
+ * Builds the exact desired worker state: `requested` when factory.json requests dispatch here
+ * (on the foreman's host alone), active only when requested and unblocked.
  */
 export function dispatchProjection(
   hostname: string,
-  settings: DispatchSettings | undefined,
-  lanes: Lanes | undefined,
+  requested: boolean,
   active: boolean,
   blockers: readonly DispatchGate[],
 ): DispatchProjection {
-  const requested = settings?.enabled === true;
-  const schedule = requested ? scheduleOf(settings) : null;
-  if (requested && schedule === null) throw new Error("enabled dispatch settings are incomplete");
-  if (requested && lanes === undefined) throw new Error("requested dispatch has no lanes");
   if (active && (!requested || blockers.length > 0))
     throw new Error("active dispatch must be requested and unblocked");
   return {
@@ -149,26 +108,24 @@ export function dispatchProjection(
     requested,
     active,
     blockers: [...blockers],
-    schedule,
-    lanes: requested && lanes !== undefined ? { epic: lanes.epic, issue: lanes.issue } : null,
   };
 }
 
 /**
  * The projection that stops dispatch on one host outside apply (`docs/specs/dispatch.md`
- * §Stopping dispatch): not requested, so the activator's `dispatch reconcile` removes the
- * factory's schedule. It is the very document apply sends a host factory.json requests no
+ * §Stopping dispatch): not requested, so the activator's `dispatch reconcile` disables the
+ * foreman's tick. It is the very document apply sends a host factory.json requests no
  * dispatch on. It can be nothing else: the parser accepts no `active` without a request, and
  * an inactive requested projection needs a blocker.
  */
 export function notRequestedDispatchProjection(hostname: string): DispatchProjection {
-  return dispatchProjection(hostname, undefined, undefined, false, []);
+  return dispatchProjection(hostname, false, false, []);
 }
 
 /**
  * How stopping dispatch on one worker ended. `already_stopped`: the worker already held that
- * projection and no schedule, so nothing changed. A failure carries a short reason, never
- * Paseo's output, and the schedule may be unchanged.
+ * projection and its trigger matched it, so nothing changed. A failure carries a short reason,
+ * never a tool's output, and the trigger may be unchanged.
  */
 export type DispatchStop =
   | { readonly kind: "stopped" }
@@ -195,28 +152,6 @@ function blockersOf(value: unknown): DispatchGate[] | undefined {
     return undefined;
   if (new Set(value).size !== value.length) return undefined;
   return value as DispatchGate[];
-}
-
-function scheduleFrom(value: unknown): DispatchSchedule | null | undefined {
-  if (value === null) return null;
-  const item = record(value);
-  if (item === undefined) return undefined;
-  const fields = ["cron", "timezone", "provider", "model", "mode", "cwd"] as const;
-  if (
-    !fields.every(
-      (field) => typeof item[field] === "string" && NON_EMPTY.test(item[field] as string),
-    )
-  )
-    return undefined;
-  if (!absolutePath(String(item.cwd))) return undefined;
-  return Object.fromEntries(
-    fields.map((field) => [field, item[field]]),
-  ) as unknown as DispatchSchedule;
-}
-
-/** A projection's lanes: null, or exactly factory.json's `hosts[].lanes`; undefined otherwise. */
-function lanesFrom(value: unknown): Lanes | null | undefined {
-  return value === null ? null : readLanes(value);
 }
 
 export type DispatchProjectionParse =
@@ -253,22 +188,14 @@ function projectionFrom(item: Record<string, unknown>): DispatchProjectionParse 
   const checked = projectionHeader(item);
   if ("reason" in checked) return { ok: false, reason: checked.reason };
   const blockers = blockersOf(item.blockers);
-  const schedule = scheduleFrom(item.schedule);
-  const lanes = lanesFrom(item.lanes);
-  if (blockers === undefined || schedule === undefined || lanes === undefined)
+  if (blockers === undefined)
     return { ok: false, reason: "the dispatch projection has invalid settings" };
   const stateFailure = dispatchStateFailure(checked.header, blockers);
   if (stateFailure !== undefined) return { ok: false, reason: stateFailure };
-  if (checked.header.requested !== (schedule !== null))
-    return { ok: false, reason: "requested dispatch and its schedule disagree" };
-  if (checked.header.requested !== (lanes !== null))
-    return { ok: false, reason: "requested dispatch and its lanes disagree" };
   const projection: DispatchProjection = {
     protocol_version: HOST_PROTOCOL_VERSION,
     ...checked.header,
     blockers,
-    schedule,
-    lanes,
   };
   return { ok: true, projection };
 }
@@ -335,11 +262,16 @@ function parsedInspection(
   return undefined;
 }
 
+/**
+ * A failed inspection, its reason fffactory's words as every reason a worker gives the CLI is
+ * (`SENTENCE`: printable ASCII, one line, at most 400 characters), and never blank; any other
+ * invalidates the document, as a foreman target's or a last tick's does.
+ */
 function failedInspection(
   reason: unknown,
   blockers: DispatchGate[],
 ): RecordedInspection | undefined {
-  return typeof reason === "string" && NON_EMPTY.test(reason)
+  return typeof reason === "string" && SENTENCE.test(reason) && NON_EMPTY.test(reason)
     ? { protocol_version: HOST_PROTOCOL_VERSION, state: "failed", blockers, reason }
     : undefined;
 }

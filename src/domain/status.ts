@@ -6,6 +6,7 @@
 import { type CheckResult, type CheckStatus, failed, ready, worstStatus } from "./check-result";
 import type { AgentActivity } from "./control-plane";
 import type { ForemanRead, InspectedTarget } from "./foreman";
+import type { InspectedTick } from "./foreman-tick";
 import {
   HOST_PROTOCOL_VERSION,
   type HostInspection,
@@ -141,9 +142,9 @@ export interface StatusReport {
 
 /**
  * The foreman as status reports it (`docs/specs/status.md` §Foreman), from `host foreman
- * inspect` on its host: its service's state and every target its configuration names, readable
- * or unknown with why. Not inspected, or its configuration not read, it has no targets and
- * `reason` says why: unknown, never empty. Reported, never judged.
+ * inspect` on its host: its service's state, every target its configuration names, readable
+ * or unknown with why, and its tick. Not inspected, or its configuration not read, it has no
+ * targets and `reason` says why: unknown, never empty. Reported, never judged, the tick too.
  */
 export interface ForemanStatus {
   readonly key: HostKey;
@@ -155,6 +156,8 @@ export interface ForemanStatus {
   /** Why its targets were not read; null exactly when they were. */
   readonly reason: string | null;
   readonly targets: readonly InspectedTarget[] | null;
+  /** Its last tick and its timer; null when not inspected or its inspection does not report it. */
+  readonly tick: InspectedTick | null;
 }
 
 /** The foreman on `host` as status reports it, from what its inspection gave. */
@@ -171,8 +174,9 @@ export function foremanStatus(
       service: "unknown",
       reason: read.reason,
       targets: null,
+      tick: null,
     };
-  const { service, configuration, targets } = read.inspection;
+  const { service, configuration, targets, tick } = read.inspection;
   return {
     key,
     hostname,
@@ -180,6 +184,7 @@ export function foremanStatus(
     service,
     reason: configuration.state === "read" ? null : configuration.reason,
     targets: configuration.state === "read" ? (targets ?? []) : null,
+    tick: tick ?? null,
   };
 }
 
@@ -451,6 +456,8 @@ export interface Expectation {
   readonly hostname: string;
   /** The release factory.json pins. */
   readonly release: string;
+  /** The release this fffactory is: only the pinned one may apply. */
+  readonly running: string;
   /** SHA-256 of the host projection apply would send it (`domain/host-projection.ts`). */
   readonly configurationSha256: string;
   /** The accounts factory.json delivers to it (`deliveredAccounts`), never the worker's word. */
@@ -711,9 +718,12 @@ function uninspectedVerdict(
     case "client_missing":
       return connectionVerdict(inspection, expected.hostname);
     case "unsupported_protocol":
+      // An older worker is what apply brings forward, planning every change; only the pin may.
       return errorVerdict(
         `It speaks host protocol version ${inspection.version}; this fffactory speaks version ${HOST_PROTOCOL_VERSION}`,
-        `Use fffactory ${expected.release}, the release factory.json pins`,
+        inspection.version < HOST_PROTOCOL_VERSION && expected.running === expected.release
+          ? `Bring it to release ${expected.release} with \`fffactory apply\`, which plans every change for it`
+          : `Use fffactory ${expected.release}, the release factory.json pins`,
       );
     case "failed":
       return errorVerdict(

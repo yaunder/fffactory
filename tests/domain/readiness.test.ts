@@ -17,7 +17,7 @@ const HOST = "fff-aaaa1111-builder-1";
 
 function verification(overrides: Partial<Verification> = {}): Verification {
   return {
-    protocol_version: 1,
+    protocol_version: 2,
     hostname: HOST,
     verified_at: "2026-09-30T12:00:00.000Z",
     checks: [
@@ -292,10 +292,10 @@ describe("the verify document", () => {
   });
 
   test("rejects another major version before reading anything else", () => {
-    expect(parseVerification(JSON.stringify({ protocol_version: 2 }))).toEqual({
+    expect(parseVerification(JSON.stringify({ protocol_version: 1 }))).toEqual({
       ok: false,
       kind: "unsupported_version",
-      version: 2,
+      version: 1,
     });
   });
 

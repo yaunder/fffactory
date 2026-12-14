@@ -450,7 +450,11 @@ export function outdatedReplacement(key: HostKey): string {
   );
 }
 
-/** How a worker on a release from before agent states is replaced (D4): checked by hand first. */
+/**
+ * How a worker on a release from before agent states is replaced (D4): checked by hand first.
+ * Reachable only through the version-1 activity read before activation (the TODO at
+ * `HOST_PROTOCOL_VERSION`).
+ */
 export function replaceOutdatedWorker(worker: WorkerIdentity): string {
   return checkByHand(outdatedReplacement(worker.key), worker);
 }

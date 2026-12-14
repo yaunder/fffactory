@@ -412,6 +412,17 @@ describe("packAssetsDirectory", () => {
     const metadata = entries.find((entry) => entry.path === "release.json");
     expect(JSON.parse(new TextDecoder().decode(metadata?.data))).toEqual({ release: RELEASE });
   });
+
+  // One dispatch path remains, the foreman's tick (dispatch §The dispatcher): the release ships
+  // no skill, no Paseo schedule reconciler, nothing under `steps/dispatch/`.
+  test("the repository's assets/ bundles no dispatch skill and no schedule reconciler", async () => {
+    const repositoryAssets = resolve(import.meta.dir, "../../assets");
+    const paths = unpackTarball(await packAssetsDirectory(repositoryAssets, RELEASE)).map(
+      (entry) => entry.path,
+    );
+    expect(paths.filter((path) => /(^|\/)SKILL\.md$/.test(path))).toEqual([]);
+    expect(paths.filter((path) => path.startsWith("steps/dispatch/"))).toEqual([]);
+  });
 });
 
 describe("bundle sources", () => {

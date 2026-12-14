@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -25,6 +25,7 @@ import {
 } from "../../src/domain/repository-placement";
 import type { ApplySystem } from "../../src/host/apply";
 import { workerDispatch } from "../../src/host/dispatch";
+import { LEGACY_SKILL_PATHS } from "../../src/host/systemd-trigger";
 import type { ProcessOutcome, ProcessRunner } from "../../src/infrastructure/local-tool-probe";
 import { fakeDispatchTrigger } from "../support/fake-dispatch-trigger";
 import { system, WORKER_HOSTNAME } from "./worker-scenarios";
@@ -35,14 +36,6 @@ let trigger: ReturnType<typeof newTrigger>;
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "fffactory-dispatch-"));
   trigger = newTrigger();
-  const files: [string, string][] = [
-    ["steps/dispatch/skill/SKILL.md", "---\nname: dispatch\n---\n"],
-  ];
-  for (const [relative, contents] of files) {
-    const path = join(root, WORKER_PATHS.activeRelease, relative);
-    await mkdir(join(path, ".."), { recursive: true });
-    await writeFile(path, contents, { mode: 0o755 });
-  }
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
@@ -50,17 +43,13 @@ afterEach(async () => {
 
 const SETTINGS = {
   enabled: true,
-  cron: "*/17 * * * *",
-  timezone: "America/Chicago",
+  interval: "15min",
   provider: "codex",
   model: "configured-model",
   mode: "default",
-  cwd: "/home/factory",
 } as const;
-const PROJECTION = dispatchProjectionJson(
-  dispatchProjection(WORKER_HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, true, []),
-);
-/** Each command of the trigger's within the schedule's timeout. */
+const PROJECTION = dispatchProjectionJson(dispatchProjection(WORKER_HOSTNAME, true, true, []));
+/** Each command of the trigger's within the trigger's timeout. */
 const TIMEOUT_MS = 15 * 60_000;
 
 /** Whether the persisted projection is active; undefined when there is none. */
@@ -105,7 +94,7 @@ function endpoint(
 const NONE_PLACED = { backend: "paseo", changed: false, checkouts: [] } as const;
 
 const PENDING = dispatchProjectionJson(
-  dispatchProjection(WORKER_HOSTNAME, SETTINGS, { epic: 1, issue: 1 }, false, ["ffflow_adoption"]),
+  dispatchProjection(WORKER_HOSTNAME, true, false, ["ffflow_adoption"]),
 );
 const STOP = () => readFile(join(import.meta.dir, "fixtures/dispatch-not-requested.json"), "utf8");
 
@@ -214,7 +203,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
       };
       const result = await endpoint(run, await input()).reconcileDispatch();
       expect(result).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         ...expected,
         changed: true,
         repository_registration: registration,
@@ -277,20 +266,20 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
     expect(paseo).toEqual([]);
   });
 
-  test("a registration that throws records none, and the schedule's result is still persisted", async () => {
+  test("a registration that throws records none, and the trigger's result is still persisted", async () => {
     await placeRepositories(["alpha"], ["alpha"]);
     const scripted = worker([]);
     const run: ProcessRunner = async (argv, timeout, options) => {
       if (argv.includes(AUTH()) && argv.includes("project")) throw new Error("spawn failed");
       return scripted.run(argv, timeout, options);
     };
-    const dispatch = { protocol_version: 1, state: "active", blockers: [], changed: true };
+    const dispatch = { protocol_version: 2, state: "active", blockers: [], changed: true };
     expect(await endpoint(run).reconcileDispatch()).toEqual(dispatch as never);
     expect(JSON.parse(await readFile(join(root, DISPATCH_RESULT_PATH), "utf8"))).toEqual(dispatch);
     expect(await readFile(join(root, DISPATCH_PROJECTION_PATH), "utf8")).toBe(PROJECTION);
   });
 
-  test("a registration failure leaves the dispatch state, the schedule and its changed as they are", async () => {
+  test("a registration failure leaves the dispatch state, the trigger and its changed as they are", async () => {
     await placeRepositories(["alpha"], ["alpha"]);
     const listing = { kind: "exited", exitCode: 1, stdout: "", stderr: "daemon down" } as const;
     const failing = worker([], listing);
@@ -321,7 +310,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
 
     expect(strip(failed)).toEqual(strip(registered));
     expect(strip(failed)).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "active",
       blockers: [],
       changed: true,
@@ -338,7 +327,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
         },
       ],
     });
-    // A rerun, the schedule matching, still reports the schedule unchanged.
+    // A rerun, the trigger matching, still reports the trigger unchanged.
     const rerun = await endpoint(
       failing.run,
       PROJECTION,
@@ -394,7 +383,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
       else await mkdir(join(root, REPOSITORY_MANIFEST_PATH));
       const { run, paseo } = worker([]);
       expect(await endpoint(run).reconcileDispatch()).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "active",
         blockers: [],
         changed: true,
@@ -417,7 +406,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
 
   test("an older stored result without it still parses, with no registration", async () => {
     const older = {
-      protocol_version: 1,
+      protocol_version: 2,
       state: "pending",
       blockers: ["ffflow_adoption"],
       changed: true,
@@ -429,18 +418,22 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
     expect(await endpoint(run).inspectDispatch()).toEqual({ ...older, changed: false } as never);
   });
 
-  test("a drifted schedule's inspection keeps the stored registration, and an older result none", async () => {
+  test("a drifted trigger's inspection keeps the stored registration, and an older result none", async () => {
     await placeRepositories(["alpha"], ["alpha"]);
     const { run } = worker([]);
     const dispatch = endpoint(run);
     const reconciled = await dispatch.reconcileDispatch();
-    trigger.answers.inspect = { state: "drift", identity: "schedule-1" };
+    trigger.answers.inspect = {
+      state: "drift",
+      identity: "tick-timer",
+      reason: "the trigger differs",
+    };
     const failing = endpoint(run);
     const failure = {
-      protocol_version: 1,
+      protocol_version: 2,
       state: "failed",
       blockers: [],
-      reason: "dispatch schedule differs from its recorded state",
+      reason: "dispatch trigger differs from its recorded state: the trigger differs",
     };
     expect(await failing.inspectDispatch()).toEqual({
       ...failure,
@@ -448,7 +441,7 @@ describe("repository registration on dispatch reconcile (dispatch §Repository r
         "repository_registration" in reconciled ? reconciled.repository_registration : undefined,
     } as never);
 
-    const older = { protocol_version: 1, state: "active", blockers: [], changed: true };
+    const older = { protocol_version: 2, state: "active", blockers: [], changed: true };
     await writeFile(join(root, DISPATCH_RESULT_PATH), `${JSON.stringify(older, null, 2)}\n`);
     const inspected = await failing.inspectDispatch();
     expect(inspected).toEqual(failure as never);
@@ -463,10 +456,10 @@ describe("the worker dispatch endpoint", () => {
   };
   const ACTIVE = parsed(PROJECTION);
 
-  test("installs the skill, reconciles the trigger, and persists active", async () => {
+  test("reconciles the trigger and persists active, installing no skill", async () => {
     const result = await endpoint(quiet).reconcileDispatch();
     expect(result).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "active",
       blockers: [],
       changed: true,
@@ -475,12 +468,7 @@ describe("the worker dispatch endpoint", () => {
     // Nothing persisted to check against: the trigger is reconciled at once, never inspected.
     expect(trigger.calls).toEqual([{ method: "reconcile", projection: ACTIVE }]);
     expect(trigger.timeouts).toEqual([TIMEOUT_MS]);
-    expect(
-      await readFile(join(root, "/home/factory/.agents/skills/dispatch/SKILL.md"), "utf8"),
-    ).toContain("name: dispatch");
-    expect(
-      await readFile(join(root, "/home/factory/.claude/skills/dispatch/SKILL.md"), "utf8"),
-    ).toContain("name: dispatch");
+    for (const path of LEGACY_SKILL_PATHS) await expect(lstat(join(root, path))).rejects.toThrow();
     expect(await readFile(join(root, DISPATCH_RESULT_PATH), "utf8")).toContain('"state": "active"');
   });
 
@@ -501,7 +489,7 @@ describe("the worker dispatch endpoint", () => {
     await dispatch.reconcileDispatch();
     trigger.calls.length = 0;
     expect(await dispatch.reconcileDispatch()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "active",
       blockers: [],
       changed: false,
@@ -513,39 +501,13 @@ describe("the worker dispatch endpoint", () => {
   test("a changed projection reconciles the trigger without inspecting it first", async () => {
     await endpoint(quiet).reconcileDispatch();
     trigger.calls.length = 0;
-    const changed = dispatchProjectionJson(
-      dispatchProjection(
-        WORKER_HOSTNAME,
-        { ...SETTINGS, cron: "*/5 * * * *" },
-        { epic: 1, issue: 1 },
-        true,
-        [],
-      ),
-    );
-    expect((await endpoint(quiet, changed).reconcileDispatch()).state).toBe("active");
-    expect(trigger.calls).toEqual([{ method: "reconcile", projection: parsed(changed) }]);
-  });
-
-  test("a lane-only change persists the new projection; the trigger, its schedule unchanged, matches", async () => {
-    await endpoint(quiet).reconcileDispatch();
-    const relaned = await readFile(join(import.meta.dir, "fixtures/dispatch-active.json"), "utf8");
-    expect(parsed(relaned)).toEqual({ ...ACTIVE, lanes: { epic: 2, issue: 1 } });
-    trigger.calls.length = 0;
-    expect((await endpoint(quiet, relaned).reconcileDispatch()).state).toBe("active");
-    expect(await readFile(join(root, DISPATCH_PROJECTION_PATH), "utf8")).toBe(relaned);
-    // The same schedule: the trigger keeps its identity, and the rerun finds it matching.
-    expect(await trigger.trigger.inspect()).toEqual({ state: "active", identity: "schedule-1" });
-    trigger.calls.length = 0;
-    expect(await endpoint(quiet, relaned).reconcileDispatch()).toMatchObject({
-      state: "active",
-      changed: false,
-    });
-    expect(trigger.calls).toEqual([{ method: "inspect" }]);
+    expect((await endpoint(quiet, PENDING).reconcileDispatch()).state).toBe("pending");
+    expect(trigger.calls).toEqual([{ method: "reconcile", projection: parsed(PENDING) }]);
   });
 
   test.each([
-    ["drifted", { state: "drift", identity: "schedule-1" }],
-    ["unreadable", { state: "unknown", reason: "the dispatch schedule's check timed out" }],
+    ["drifted", { state: "drift", identity: "tick-timer", reason: "the trigger differs" }],
+    ["unreadable", { state: "unknown", reason: "the tick timer's check timed out" }],
   ] as const)(
     "a persisted projection whose trigger is %s is reconciled again",
     async (_name, inspection) => {
@@ -553,7 +515,7 @@ describe("the worker dispatch endpoint", () => {
       trigger.calls.length = 0;
       trigger.answers.inspect = inspection;
       expect(await endpoint(quiet).reconcileDispatch()).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "active",
         blockers: [],
         changed: true,
@@ -566,29 +528,7 @@ describe("the worker dispatch endpoint", () => {
     },
   );
 
-  test("a matching trigger still refreshes changed release-owned assets", async () => {
-    const dispatch = endpoint(quiet);
-    await dispatch.reconcileDispatch();
-    await writeFile(
-      join(root, WORKER_PATHS.activeRelease, "steps/dispatch/skill/SKILL.md"),
-      "---\nname: dispatch\n---\n# new release\n",
-    );
-    trigger.calls.length = 0;
-
-    expect(await dispatch.reconcileDispatch()).toEqual({
-      protocol_version: 1,
-      state: "active",
-      blockers: [],
-      changed: true,
-      repository_registration: NONE_PLACED,
-    });
-    expect(trigger.calls).toEqual([{ method: "inspect" }]);
-    expect(
-      await readFile(join(root, "/home/factory/.agents/skills/dispatch/SKILL.md"), "utf8"),
-    ).toContain("new release");
-  });
-
-  test("an earlier release's Python dispatcher is removed once the skill no longer runs it", async () => {
+  test("an earlier release's Python dispatcher is removed, a change even while the trigger matches", async () => {
     const dispatch = endpoint(quiet);
     await dispatch.reconcileDispatch();
     const retired = join(root, "/usr/local/bin/factory-dispatch");
@@ -602,23 +542,20 @@ describe("the worker dispatch endpoint", () => {
   });
 
   test.each([
-    ["drifts from", { state: "drift", identity: "schedule-1" }],
-    [
-      "cannot be read against",
-      { state: "unknown", reason: "the dispatch schedule's check timed out" },
-    ],
+    ["drifts from", { state: "drift", identity: "tick-timer", reason: "the trigger differs" }],
+    ["cannot be read against", { state: "unknown", reason: "the tick timer's check timed out" }],
   ] as const)(
-    "inspection reports failure when the real trigger %s recorded active state",
+    "inspection reports failure, saying why, when the real trigger %s recorded active state",
     async (_name, inspection) => {
       const dispatch = endpoint(quiet);
       await dispatch.reconcileDispatch();
       trigger.answers.inspect = inspection;
 
       expect(await dispatch.inspectDispatch()).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         blockers: [],
-        reason: "dispatch schedule differs from its recorded state",
+        reason: `dispatch trigger differs from its recorded state: ${inspection.reason}`,
         repository_registration: NONE_PLACED,
       });
     },
@@ -637,10 +574,14 @@ describe("the worker dispatch endpoint", () => {
     expect(trigger.calls).toEqual([]);
   });
 
-  test("pending dispatch deactivates its trigger without installing invocable assets", async () => {
+  test("pending dispatch deactivates an active trigger", async () => {
+    await endpoint(quiet).reconcileDispatch();
+    expect(trigger.world.present).toBe(true);
+    trigger.calls.length = 0;
+
     const result = await endpoint(quiet, PENDING).reconcileDispatch();
     expect(result).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "pending",
       blockers: ["ffflow_adoption"],
       changed: true,
@@ -648,9 +589,6 @@ describe("the worker dispatch endpoint", () => {
     });
     expect(trigger.calls).toEqual([{ method: "reconcile", projection: parsed(PENDING) }]);
     expect(trigger.world.present).toBe(false);
-    await expect(
-      readFile(join(root, "/home/factory/.agents/skills/dispatch/SKILL.md")),
-    ).rejects.toThrow();
   });
 
   test("the not-requested projection stops dispatch, a rerun changes nothing, and apply restarts it", async () => {
@@ -660,7 +598,7 @@ describe("the worker dispatch endpoint", () => {
     trigger.calls.length = 0;
 
     expect(await endpoint(quiet, stop).reconcileDispatch()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "not_requested",
       blockers: [],
       changed: true,
@@ -670,7 +608,7 @@ describe("the worker dispatch endpoint", () => {
     expect(trigger.calls).toEqual([{ method: "reconcile", projection: parsed(stop) }]);
     expect(await readFile(join(root, DISPATCH_PROJECTION_PATH), "utf8")).toBe(stop);
     expect(await endpoint(quiet, stop).inspectDispatch()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "not_requested",
       blockers: [],
       changed: false,
@@ -679,7 +617,7 @@ describe("the worker dispatch endpoint", () => {
 
     trigger.calls.length = 0;
     expect(await endpoint(quiet, stop).reconcileDispatch()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "not_requested",
       blockers: [],
       changed: false,
@@ -688,7 +626,7 @@ describe("the worker dispatch endpoint", () => {
     expect(trigger.calls).toEqual([{ method: "inspect" }]);
 
     expect(await endpoint(quiet).reconcileDispatch()).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "active",
       blockers: [],
       changed: true,
@@ -698,20 +636,20 @@ describe("the worker dispatch endpoint", () => {
   });
 
   test.each([
-    ["is left drifted", { state: "drift", identity: null }],
+    ["is left drifted", { state: "drift", identity: null, reason: "the trigger differs" }],
     [
       "cannot be read",
-      { state: "unknown", reason: "the dispatch schedule's reconcile exited with status 1" },
+      { state: "unknown", reason: "the tick timer's reconcile exited with status 1" },
     ],
   ] as const)(
-    "a trigger that %s is a failed reconciliation, never pending or active",
+    "a trigger that %s is a failed reconciliation, saying why, never pending or active",
     async (_name, inspection) => {
       trigger.answers.reconcile = inspection;
       expect(await endpoint(quiet).reconcileDispatch()).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         blockers: [],
-        reason: "dispatch schedule did not reconcile",
+        reason: `dispatch trigger did not reconcile: ${inspection.reason}`,
         repository_registration: NONE_PLACED,
       });
     },
@@ -736,7 +674,7 @@ describe("the worker dispatch endpoint", () => {
       true,
       () => new Date(0),
     ).adoption();
-    expect(result).toEqual({ protocol_version: 1, state: "failed", failed_repositories: ["beta"] });
+    expect(result).toEqual({ protocol_version: 2, state: "failed", failed_repositories: ["beta"] });
     const check = join(
       root,
       WORKER_PATHS.activeRelease,
@@ -782,7 +720,7 @@ describe("the worker dispatch endpoint", () => {
       stdout: "",
       stderr: "",
     })).adoption();
-    expect(passing).toEqual({ protocol_version: 1, state: "passed", failed_repositories: [] });
+    expect(passing).toEqual({ protocol_version: 2, state: "passed", failed_repositories: [] });
   });
 
   test("a foreman whose factory places no repository passes adoption, checking nothing", async () => {
@@ -792,7 +730,7 @@ describe("the worker dispatch endpoint", () => {
       calls.push([...argv]);
       return { kind: "exited", exitCode: 0, stdout: "", stderr: "" };
     }).adoption();
-    expect(result).toEqual({ protocol_version: 1, state: "passed", failed_repositories: [] });
+    expect(result).toEqual({ protocol_version: 2, state: "passed", failed_repositories: [] });
     expect(calls).toEqual([]);
   });
 
@@ -819,7 +757,7 @@ describe("the worker dispatch endpoint", () => {
         : { kind: "exited", exitCode: 0, stdout: "", stderr: "" },
     ).adoption();
     expect(result).toEqual({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "failed",
       failed_repositories: ["alpha"],
     });
@@ -840,7 +778,7 @@ describe("the worker dispatch endpoint", () => {
       () => new Date(now),
     ).adoption();
     expect(timeouts).toEqual([TIMEOUT_MS]);
-    expect(result).toEqual({ protocol_version: 1, state: "failed", failed_repositories: ["beta"] });
+    expect(result).toEqual({ protocol_version: 2, state: "failed", failed_repositories: ["beta"] });
   });
 
   test.each([
@@ -880,9 +818,7 @@ describe("the worker dispatch endpoint", () => {
     [
       "another worker's projection",
       dispatchProjectionJson(
-        dispatchProjection("fff-aaaa1111-builder-2", SETTINGS, { epic: 1, issue: 1 }, false, [
-          "ffflow_adoption",
-        ]),
+        dispatchProjection("fff-aaaa1111-builder-2", true, false, ["ffflow_adoption"]),
       ),
       ["ffflow_adoption"],
       "dispatch projection is for another worker",
@@ -891,7 +827,7 @@ describe("the worker dispatch endpoint", () => {
     "%s fails, persisting nothing and asking the trigger nothing",
     async (_name, input, blockers, reason) => {
       expect(await endpoint(quiet, input).reconcileDispatch()).toEqual({
-        protocol_version: 1,
+        protocol_version: 2,
         state: "failed",
         blockers,
         reason,
@@ -908,5 +844,170 @@ describe("the worker dispatch endpoint", () => {
     expect(dispatch.reconcileDispatch()).rejects.toThrow("through the activator");
     expect(dispatch.inspectDispatch()).rejects.toThrow("through the activator");
     expect(trigger.calls).toEqual([]);
+  });
+});
+
+describe("the cutover through the worker's own trigger selection (dispatch §Activation, §Stopping dispatch)", () => {
+  const TIMER = "fffactory-foreman-tick.timer";
+  const SHOW = `show ${TIMER} --property=UnitFileState,ActiveState`;
+
+  /**
+   * A worker as the selection point sees it: Paseo, after the auth wrapper, holding `schedules`
+   * (the legacy one among them) and no projects; systemd holding the tick's timer, its units
+   * written by the foreman step. Every command recorded in order.
+   */
+  function cutoverWorker(schedules: { id: string; name: string }[]) {
+    const state = { schedules: [...schedules], enabled: false, active: false };
+    const commands: string[] = [];
+    const ok = (stdout = "") => ({ kind: "exited" as const, exitCode: 0, stdout, stderr: "" });
+    const running = (on: boolean) => () => {
+      Object.assign(state, { enabled: on, active: on });
+      return ok();
+    };
+    const systemd: Readonly<Record<string, () => ProcessOutcome>> = {
+      [`enable --now ${TIMER}`]: running(true),
+      [`disable --now ${TIMER}`]: running(false),
+      [SHOW]: () =>
+        ok(
+          `UnitFileState=${state.enabled ? "enabled" : "disabled"}\nActiveState=${state.active ? "active" : "inactive"}\n`,
+        ),
+    };
+    const paseo = (args: readonly string[]): ProcessOutcome => {
+      const command = args.join(" ");
+      if (command === "schedule ls --json") return ok(JSON.stringify(state.schedules));
+      if (command === "project ls --json") return ok("[]");
+      if (args[0] !== "schedule" || args[1] !== "delete")
+        throw new Error(`unexpected Paseo command: ${command}`);
+      state.schedules = state.schedules.filter(({ id }) => id !== args[2]);
+      return ok("{}");
+    };
+    const run: ProcessRunner = async (argv) => {
+      const at = argv.indexOf(AUTH());
+      if (at !== -1) {
+        commands.push(`paseo ${argv.slice(at + 1).join(" ")}`);
+        return paseo(argv.slice(at + 1));
+      }
+      const args = argv.slice(1).join(" ");
+      const answer = argv[0] === "/usr/bin/systemctl" ? systemd[args] : undefined;
+      if (answer === undefined) throw new Error(`unexpected command: ${argv}`);
+      commands.push(`systemctl ${args}`);
+      return answer();
+    };
+    return { run, state, commands };
+  }
+
+  function production(run: ProcessRunner, input: string) {
+    const worker: ApplySystem = {
+      ...system(root),
+      run,
+      now: () => new Date(),
+      isRoot: () => true,
+      readInput: async () => input,
+      release: "0.3.0" as Release,
+      lock: async () => ({ release: () => {} }),
+    };
+    return workerDispatch(worker);
+  }
+
+  /** What a release before the cutover left: its skill, installed and linked. */
+  async function legacySkill(): Promise<void> {
+    const [directory, link] = LEGACY_SKILL_PATHS;
+    await mkdir(join(root, directory), { recursive: true });
+    await writeFile(join(root, directory, "SKILL.md"), "---\nname: dispatch\n---\n");
+    await mkdir(join(root, link, ".."), { recursive: true });
+    await symlink("../../.agents/skills/dispatch", join(root, link), "dir");
+  }
+
+  beforeEach(async () => {
+    for (const path of [
+      "/etc/systemd/system/fffactory-foreman-tick.service",
+      `/etc/systemd/system/${TIMER}`,
+    ]) {
+      await mkdir(join(root, path, ".."), { recursive: true });
+      await writeFile(join(root, path), "[Unit]\n");
+    }
+  });
+
+  test("an active projection removes the legacy schedule and skill, then enables the timer", async () => {
+    await legacySkill();
+    const host = cutoverWorker([
+      { id: "sched-1", name: "factory-dispatch" },
+      { id: "sched-2", name: "nightly" },
+    ]);
+
+    expect(await production(host.run, PROJECTION).reconcileDispatch()).toMatchObject({
+      state: "active",
+      changed: true,
+    });
+    expect(host.commands).toEqual([
+      "paseo schedule ls --json",
+      "paseo schedule delete sched-1 --json",
+      `systemctl enable --now ${TIMER}`,
+      `systemctl ${SHOW}`,
+    ]);
+    expect(host.state.schedules).toEqual([{ id: "sched-2", name: "nightly" }]);
+    for (const path of LEGACY_SKILL_PATHS) await expect(lstat(join(root, path))).rejects.toThrow();
+    expect(host.state.enabled && host.state.active).toBe(true);
+  });
+
+  test("teardown's stop, the not-requested fixture, disables the timer; a rerun changes nothing", async () => {
+    const stop = await STOP();
+    const host = cutoverWorker([]);
+    await production(host.run, PROJECTION).reconcileDispatch();
+    await legacySkill();
+    host.commands.length = 0;
+
+    expect(await production(host.run, stop).reconcileDispatch()).toMatchObject({
+      state: "not_requested",
+      changed: true,
+    });
+    // A new projection: reconciled at once, never inspected first.
+    expect(host.commands).toEqual([
+      "paseo schedule ls --json",
+      `systemctl disable --now ${TIMER}`,
+      `systemctl ${SHOW}`,
+    ]);
+    expect(host.state.enabled || host.state.active).toBe(false);
+    for (const path of LEGACY_SKILL_PATHS) await expect(lstat(join(root, path))).rejects.toThrow();
+
+    expect(await production(host.run, stop).reconcileDispatch()).toMatchObject({
+      state: "not_requested",
+      changed: false,
+    });
+  });
+
+  test("inspection names a leftover legacy schedule as drift, and the next reconcile repairs it", async () => {
+    const host = cutoverWorker([]);
+    await production(host.run, PROJECTION).reconcileDispatch();
+    // A legacy schedule a release before the cutover still had in Paseo.
+    host.state.schedules.push({ id: "sched-9", name: "factory-dispatch" });
+
+    expect(await production(host.run, PROJECTION).inspectDispatch()).toEqual({
+      protocol_version: 2,
+      state: "failed",
+      blockers: [],
+      reason:
+        "dispatch trigger differs from its recorded state: the legacy dispatch schedule remains",
+      repository_registration: NONE_PLACED,
+    });
+    expect(await production(host.run, PROJECTION).reconcileDispatch()).toMatchObject({
+      state: "active",
+      changed: true,
+    });
+    expect(host.state.schedules).toEqual([]);
+    expect(await production(host.run, PROJECTION).inspectDispatch()).toMatchObject({
+      state: "active",
+      changed: false,
+    });
+  });
+
+  test("inspection names a leftover legacy skill as drift", async () => {
+    const host = cutoverWorker([]);
+    await production(host.run, await STOP()).reconcileDispatch();
+    await legacySkill();
+    expect(await production(host.run, await STOP()).inspectDispatch()).toMatchObject({
+      state: "failed",
+      reason: "dispatch trigger differs from its recorded state: the legacy dispatch skill remains",
+    });
   });
 });

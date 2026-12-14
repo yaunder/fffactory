@@ -4,8 +4,9 @@
  * repositories, fast-forwards clean primary checkouts, and refuses resets, dirty trees,
  * divergence and unsafe branch state, leaving a removed checkout on disk. The worker is reached
  * only over Tailscale SSH, as the workers stage is. A worker that is not reachable is a known
- * skip that leaves the others to be attempted, and one whose machine is stopped is sent nothing
- * and reported `stopped`; the stage itself issues no destructive command. Each worker's outcome
+ * skip that leaves the others to be attempted, one whose machine is stopped is sent nothing
+ * and reported `stopped`, and one deferred while its release speaks another host protocol
+ * version is sent nothing and skipped; the stage itself issues no destructive command. Each worker's outcome
  * feeds `status` and the dispatch readiness gate (`domain/repository-placement.ts`, task #105).
  */
 import type { FactoryId, Host, HostKey, Repository } from "../domain/instance";
@@ -69,6 +70,18 @@ export interface RepositoriesStageRequest {
   readonly repositories: readonly Repository[];
   /** The workers the workers stage found stopped: sent nothing. */
   readonly stopped?: readonly HostKey[];
+  /**
+   * Workers sent nothing and skipped as given: those whose maintenance apply deferred while their
+   * release speaks another host protocol version, whose sync's answer it could not read
+   * (`docs/specs/control-plane.md` §Pre-activation deferral).
+   */
+  readonly unsynchronized?: ReadonlyMap<HostKey, RepositorySkip>;
+}
+
+/** Why a worker is skipped unasked, and what the operator does next. */
+export interface RepositorySkip {
+  readonly summary: string;
+  readonly nextAction: string;
 }
 
 export interface RepositoriesStage {
@@ -145,7 +158,7 @@ async function syncWorker(
 
 /**
  * The repository stage: every declared worker, in factory.json's order, each attempted unless
- * stopped.
+ * stopped or given as unsynchronized.
  */
 export async function applyRepositories(
   deps: RepositoriesStageDependencies,
@@ -160,6 +173,11 @@ export async function applyRepositories(
     };
     if (request.stopped?.includes(host.key) === true) {
       outcomes.push({ ...worker, kind: "stopped" });
+      continue;
+    }
+    const unsynchronized = request.unsynchronized?.get(host.key);
+    if (unsynchronized !== undefined) {
+      outcomes.push(skip(worker, unsynchronized));
       continue;
     }
     const location = locateWorker(view, worker, request.tag, thenRerunApply);

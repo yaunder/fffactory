@@ -81,8 +81,9 @@ prompts
 ([Paseo 0.20.x research §Who may answer](../research/paseo-0.20.x.md#who-may-answer));
 Paseo's own MCP tools serve only the agents a daemon launched. So the foreman
 reaches each target's Paseo as such a client, over the tailnet, with that
-target's password: the execution backend's `runs` and `startRun`, against a
-remote daemon.
+target's password: `runs` and `startRun` on the foreman's port to a dispatch
+target, `DispatchTarget`, against a remote daemon
+([execution backend §A remote target](../specs/execution-backend.md#a-remote-target)).
 
 Before a launch, today's dispatcher prepares the worker locally: it
 synchronizes the placed checkouts, runs the FFFlow adoption check, and
@@ -163,18 +164,25 @@ lanes join it in phase 3.
 
 ## What is removed
 
-The release that ships the foreman removes:
+The release that ships the foreman removes, and phase 6 has removed
+([#221](https://github.com/yaunder/fffactory/issues/221)):
 
-- the per-worker dispatcher, `fffactory host dispatch run`
-  ([host protocol §dispatch run](../specs/host-protocol.md#dispatch-run));
-- the shipped dispatch skill, `assets/steps/dispatch/skill/`
-  ([dispatch §The dispatcher and skill](../specs/dispatch.md#the-dispatcher-and-skill));
-- the Paseo schedule trigger and its reconciler
-  ([dispatch trigger §The Paseo trigger](../specs/dispatch-trigger.md#the-paseo-trigger)).
+- the per-worker dispatcher, `fffactory host dispatch run`, replaced by the
+  foreman's tick, `fffactory host foreman tick`
+  ([foreman §The tick](../specs/foreman.md#the-tick));
+- the shipped dispatch skill, `assets/steps/dispatch/skill/`;
+- the Paseo schedule trigger, `paseoTrigger`, and its reconciler,
+  `dispatch-schedule.sh`, replaced by the foreman's tick timer
+  ([dispatch trigger §The foreman's tick timer](../specs/dispatch-trigger.md#the-foremans-tick-timer));
+- the local launch on the worker's `ExecutionBackend`, `startRun` and runs by
+  work or lane: every launch goes through `DispatchTarget`;
+- `scripts/repository-skills.sh`, which guarded the shipped skill.
 
-The release endpoints behind the activator's dispatch operations the foreman
-no longer needs go with them, and AGENTS.md's capability routing changes when
-they do.
+The activator's dispatch words stay, since base generation 2 fixes them; only
+the release endpoints behind them changed. `dispatch reconcile` removes the
+legacy schedule and the installed skill from an upgraded worker
+([dispatch trigger §The cutover](../specs/dispatch-trigger.md#the-cutover)).
+AGENTS.md's capability routing says no skill ships.
 
 ## Layer mapping
 
@@ -191,7 +199,7 @@ Indicative, for L1; each phase's plan fixes its own.
 | The foreman service on its host: unit, trigger, state | host | new; apply installs it |
 | MCP read surface | infrastructure (driving adapter) | new; tailnet only |
 | apply's dispatch stage becomes the foreman stage: placement, readiness gates per target and for the foreman's host, activation, cutover | application | `src/application/apply-dispatch.ts` and its successors |
-| Removal: worker dispatcher, shipped dispatch skill, Paseo schedule trigger, `host dispatch run` | all | `assets/steps/dispatch/`, `src/host/dispatcher.ts`, `src/host/paseo-trigger.ts` |
+| Removal: worker dispatcher, shipped dispatch skill, Paseo schedule trigger, `host dispatch run` | all | `assets/steps/dispatch/`, `host dispatch run` in `src/host/dispatcher.ts`, `src/host/paseo-trigger.ts` (done: #221) |
 
 ## Constraints
 
@@ -279,10 +287,27 @@ its phase has shipped.
 6. **The tick moves into the foreman; old dispatch removed; release.**
    - The foreman's trigger: an in-service timer, or a Paseo schedule on its
      host.
+     *Answered:* neither: a systemd timer and a oneshot service on the
+     foreman's host, `fffactory-foreman-tick.timer` starting
+     `fffactory-foreman-tick.service`, which runs `fffactory host foreman tick`
+     as `factory` every `foreman.dispatch.interval`; the `foreman` install
+     step writes both units and never enables the timer
+     ([foreman §The tick](../specs/foreman.md#the-tick),
+     [dispatch trigger §The foreman's tick timer](../specs/dispatch-trigger.md#the-foremans-tick-timer)).
+     A tick's failure never takes down the MCP server, and no tick costs a
+     model session.
    - How stopping dispatch reaches the foreman. Today teardown stops it on
      each worker ([dispatch §Stopping dispatch](../specs/dispatch.md#stopping-dispatch));
      whether a `fffactory dispatch stop` command retargets it at the foreman
      is open, and no release ships one.
+     *Answered:* through `dispatch reconcile`, unchanged: an active projection
+     enables the tick's timer, any other disables it, so teardown's stop,
+     which sends the not-requested projection to every running worker, the
+     foreman's host included, stops the foreman's tick; no new command
+     ([foreman §Enabled by dispatch reconcile](../specs/foreman.md#enabled-by-dispatch-reconcile)).
+     The tick and the removal have shipped
+     ([#221](https://github.com/yaunder/fffactory/issues/221)); the release
+     remains.
 
 ## Out of scope
 

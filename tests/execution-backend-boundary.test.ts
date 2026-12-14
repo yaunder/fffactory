@@ -117,18 +117,15 @@ const BEHAVIOR: readonly Token[] = [
 
 /**
  * The files that may name Paseo's behavior, as globs over repository paths: the Paseo adapters
- * of the four seams and their shipped assets (`docs/specs/execution-backend.md` §The
- * allow-list). Their tests under `tests/` need no entry, since `tests/` is not scanned; a test
- * shipped beside an asset is scanned, and listed. Anything else reaches Paseo through a seam.
+ * of the seams and their shipped assets (`docs/specs/execution-backend.md` §The
+ * allow-list). Their tests under `tests/` need no entry, since `tests/` is not scanned. Anything
+ * else reaches Paseo through a seam.
  */
 const ALLOW_LIST: readonly string[] = [
   "src/host/paseo-backend.ts",
   "src/host/paseo-remote.ts",
-  "src/host/paseo-trigger.ts",
   "src/infrastructure/paseo-control-plane.ts",
   "assets/steps/control-plane/**",
-  "assets/steps/dispatch/dispatch-schedule.sh",
-  "assets/steps/dispatch/tests/test_dispatch_schedule.py",
 ];
 
 interface Quarantined extends Token {

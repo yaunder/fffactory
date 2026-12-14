@@ -170,7 +170,7 @@ if $container; then
   [[ "$(cat "$out/tampered-cache")" == absent ]] || fail "a tampered bundle wrote into the cache"
   # No release, configuration or bootstrap here, and no systemd: the explicit empty state.
   expect_code host-inspect 0
-  jq -e '.protocol_version == 1 and .release.state == "none" and .configuration.state == "none"
+  jq -e '.protocol_version == 2 and .release.state == "none" and .configuration.state == "none"
     and .evidence.bootstrap_complete == false and .evidence.architecture == "x86_64"
     and .evidence.os.id == "debian" and (.evidence.available_bytes | type) == "number"
     and .installation.state == "none"

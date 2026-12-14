@@ -1,5 +1,5 @@
 {
-  "protocol_version": 1,
+  "protocol_version": 2,
   "hostname": "fff-aaaa1111-builder-1",
   "service": "active",
   "configuration": {
@@ -15,5 +15,18 @@
       "state": "unknown",
       "reason": "Paseo could not be reached"
     }
-  ]
+  ],
+  "tick": {
+    "last": {
+      "state": "recorded",
+      "started": "2026-12-13T10:00:00.000Z",
+      "finished": "2026-12-13T10:00:42.000Z",
+      "outcome": "dispatched"
+    },
+    "timer": {
+      "enabled": true,
+      "active": "active",
+      "next": "2026-12-13T10:15:42.000Z"
+    }
+  }
 }

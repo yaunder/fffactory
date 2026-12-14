@@ -77,7 +77,7 @@ Status goes as far as it can and stops at the first thing that blocks it:
 | SSH | `host_key_mismatch` | not ready | Do not bypass it: check the device in the admin console. |
 | SSH | `client_missing` | not ready | Install OpenSSH (`fffactory doctor` checks it). |
 | Inspect | `no_release` | not ready | No release is installed; install the pinned release with `fffactory apply`. |
-| Inspect | `unsupported_protocol` | error | Use the fffactory release factory.json pins. |
+| Inspect | `unsupported_protocol` | error | For a worker speaking an older host protocol version, when this fffactory is the release factory.json pins: bring it to that release with `fffactory apply`, which plans every change for it ([host protocol §Versioning](host-protocol.md#versioning)). Otherwise, a newer version or another fffactory: use the fffactory release factory.json pins. |
 | Inspect | `failed` | error | If it fails again, run the inspect command with `tailscale ssh fffactory-admin@<hostname>` to see why, never plain `ssh`, which would ask to trust an unknown host key. |
 | Inspect | A document | [readiness](#readiness) | |
 
@@ -102,7 +102,7 @@ Each worker reports its facts whatever stopped it:
 | `configuration` | The host configuration's SHA-256, `none`, `unreadable` or `unknown`. |
 | `installation` | The last install's state as the worker recorded it (`running`, `succeeded`, `failed`), `none`, `unreadable`, or `unknown` whenever the worker was not inspected. |
 | `repositories` | The last completed repository result: `synchronized`, `unresolved`, `none`, `unreadable`, or `unknown`; plus the unmanaged checkout paths when observed. |
-| `dispatch` | The persisted and schedule-checked dispatch result: `active`, `pending`, `not_requested`, `failed`, `none`, `unreadable` or `unknown`; plus gate blockers when observed. |
+| `dispatch` | The persisted and timer-checked dispatch result: `active`, `pending`, `not_requested`, `failed`, `none`, `unreadable` or `unknown`; plus gate blockers when observed. The worker's `dispatch inspect` checks it against the foreman's tick timer and any legacy Paseo schedule or skill left over ([dispatch trigger §The foreman's tick timer](dispatch-trigger.md#the-foremans-tick-timer)); a `failed` one carries the worker's reason, such as `dispatch trigger differs from its recorded state: the legacy dispatch skill remains`, which the worker's details show as `Dispatch: REASON`. A reason that is not printable ASCII on one line of at most 400 characters makes the document unreadable ([host protocol §The dispatch inspection document](host-protocol.md#the-dispatch-inspection-document)), so status never shows it. |
 | `enrollment` | Each account's enrollment as the last install's verification found it, with the next action status names for it ([readiness §Enrollment](readiness.md#enrollment)), or null. |
 | `activity` | The worker's agents in fffactory's states, read through the activity call alone ([control plane §Agent states](control-plane.md#agent-states)): `busy` while any agent is `working` or `needs_input`, `idle` when none is, `unknown` when they could not be read (with why) or were not read: a worker not reached, or without an active release. Every agent with its ID, its state and whether dispatch launched it. Reported, never judged: a busy worker is still ready. |
 
@@ -116,9 +116,13 @@ Status runs it over SSH as `fffactory-admin` on the foreman's host once that
 host's own inspection shows an active release, beside its repositories and
 dispatch reads: it goes through no activator, and its answer is trusted only
 for the host asked ([host protocol §foreman inspect](host-protocol.md#the-cli-side-4)).
-It shows the foreman's service as systemd reports it and every target the
+It shows the foreman's service as systemd reports it, every target the
 foreman's configuration names, `readable`, or `unknown` with the reason the
-foreman could not read it (`foremanStatus`, `src/domain/status.ts`).
+foreman could not read it, and its tick: how the last tick ended and when, and
+its timer's state and next run (`foremanStatus`, `src/domain/status.ts`;
+[foreman §The last tick](foreman.md#reading-it)). Status never shows the last
+tick's summary or why it was skipped or failed, which the inspection does not
+carry; the foreman's MCP `dispatch_status` does.
 
 A foreman status cannot ask, or whose inspection it cannot have, is `unknown`
 with why, never empty (`foremanUnread`):
@@ -132,7 +136,8 @@ with why, never empty (`foremanUnread`):
 | Its configuration was not read | its service's state, and the inspection's reason, such as `/etc/fffactory/foreman.json is missing` |
 
 The foreman is reported, never judged: it never changes a worker's status, the
-report's status or the exit code. A target the foreman cannot read is apply's
+report's status or the exit code, nor does its tick, whatever its outcome, its
+age or its timer's state. A target the foreman cannot read is apply's
 to fail ([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)),
 which names the tailnet grant it needs. Without a foreman placed, nothing is
 asked and the report says `none placed`.
@@ -158,7 +163,7 @@ summary and next action, the rest its details, in this order:
 | Base software ready, but repositories are unresolved or have never synchronized | Resolve the reported checkouts or run `fffactory apply`. |
 | The repository result is unreadable or cannot be observed | Repair the worker with `fffactory apply`. |
 | Dispatch is requested and its checked result is pending | Resolve the reported gate blockers, then run `fffactory apply`. |
-| Dispatch has not been reconciled, differs from factory.json, or its result/schedule cannot be verified | Repair dispatch with `fffactory apply`. |
+| Dispatch has not been reconciled, differs from factory.json, or its result/trigger cannot be verified | Repair dispatch with `fffactory apply`. |
 
 The expected digest is that of the projection apply sends the host, built from
 factory.json's host for the pinned release by the same `projectHost`
@@ -258,18 +263,26 @@ fffactory's order (`working`, `needing input`, `finished`, `failed`,
 such as `unknown (its release predates fffactory's agent states)`.
 
 After the workers, one `Foreman:` line: its host's key, its service and how
-many of the workers its configuration names it reads, then each it cannot
-read, unknown with why:
+many of the workers its configuration names it reads; then one `Tick:` line;
+then each worker it cannot read, unknown with why:
 
 ```text
 Foreman: builder-1 · service active · reads 1/2 workers
+  Tick: last dispatched, finished 2026-12-13T10:00:42.000Z · timer enabled, active, next 2026-12-13T10:15:42.000Z
   builder-2: unknown (Paseo could not be reached)
 ```
 
-`reads unknown (REASON)` when its configuration was not read, and `unknown
-(REASON)` alone when the foreman was not inspected
-([§Foreman](#foreman)); `Foreman: none placed` without one. It is never
-counted among the entries that need attention.
+The `Tick:` line says the last tick, `last OUTCOME, finished TIME`, `none yet`
+before the first, or `last unknown (REASON)` for a record it cannot read; then
+its timer, `timer enabled` or `timer not enabled`, its active state and `next
+TIME` or `no next run`, or `timer unknown` when systemd could not say. An
+inspection that does not report the tick, as from a release before it, says
+`Tick: unknown (its inspection does not report the tick)`.
+
+`reads unknown (REASON)` when its configuration was not read, the `Tick:` line
+still under it, and `unknown (REASON)` alone, with no `Tick:` line, when the
+foreman was not inspected ([§Foreman](#foreman)); `Foreman: none placed`
+without one. It is never counted among the entries that need attention.
 
 A stopped worker is labelled `stopped` and needs no attention; with every other
 entry ready, the last line counts it:
@@ -331,15 +344,21 @@ nothing else. Its structure is published as
   (the state systemd reports, `unknown` when not inspected), `reason` (why its
   targets were not read, null exactly when they were) and `targets`: null when
   not read, else each target's `key`, `state` (`readable` or `unknown`) and
-  `reason` (null exactly when readable) ([§Foreman](#foreman)).
+  `reason` (null exactly when readable), and `tick`: null when the foreman was
+  not inspected or its inspection does not report it, else `last` (`state`:
+  `none`, `recorded` or `unreadable`; `outcome`, `started` and `finished`,
+  null unless recorded; `reason`, why an unreadable record could not be read,
+  else null) and `timer` (`enabled`, true, false or null; `active`; `next`, its
+  next run or null) ([§Foreman](#foreman)).
 
 `next_action` is `null` exactly when `status` is `ready`. Adding a field, a
 check or a worker state keeps `schema_version`; consumers ignore what they do
 not know. Removing, renaming or redefining a field needs a new version. The
 worker status `stopped` is such an addition
 ([#7](https://github.com/yaunder/fffactory/issues/7)), and so are `activity`
-([#101](https://github.com/yaunder/fffactory/issues/101)) and `foreman`
-([#201](https://github.com/yaunder/fffactory/issues/201)). Version 2 redefined an
+([#101](https://github.com/yaunder/fffactory/issues/101)), `foreman`
+([#201](https://github.com/yaunder/fffactory/issues/201)) and its `tick`
+([#218](https://github.com/yaunder/fffactory/issues/218)). Version 2 redefined an
 enrollment `next_action`'s `login` as nullable, for delivered accounts, and
 dropped the tailnet-policy caveat from its `summary`
 ([#70](https://github.com/yaunder/fffactory/issues/70)). This deliberately
@@ -357,7 +376,8 @@ not `ssh`'s standard error, not a worker's output that failed to parse. AWS or
 SDK messages. It prints hostnames it derived, instance IDs, EC2 states, release
 versions and digests the worker reported after validation, and the reasons
 `host foreman inspect` reports, in fffactory's words on the worker side and
-validated by the CLI side as one line of printable text.
+validated by the CLI side as one line of printable text. Never the last tick's
+summary or why it was skipped or failed.
 
 ## Layer mapping
 
@@ -376,11 +396,13 @@ Tests: `tests/domain/status.test.ts` (every finding and its order, a drifted
 configuration, every install record state, a running one that may still be
 going, a failure outside the steps, enrollment pending with each account's
 steps named for the resolved hostname, Paseo clients never counted, every
-uninspected outcome, the machine and tailnet stages, a stopped machine's own
+uninspected outcome (an older protocol's worker brought forward by the pinned
+release's apply), the machine and tailnet stages, a stopped machine's own
 verdict, the workers stopped and those stopped or stopping, the inventory
 checks, the report's status and a stopped worker keeping it ready, the
 foreman inspected, its configuration not read, not inspected, why its host was
-not asked, and the report carrying it unjudged),
+not asked, its tick as its inspection reports it or none from a release before
+it, and the report carrying it unjudged, a failed tick too),
 `tests/application/status.test.ts` (a ready factory; a duplicate and a missing
 hostname, and a device without the factory's tag, refused with the next action
 and never connected to; the tag read from factory.json; each worker's
@@ -411,15 +433,19 @@ exiting 0 with the start command, its JSON
 verdict `stopped`, and beside a worker that needs
 attention still exiting 2; the `Foreman:` lines and the JSON `foreman` against
 the schema, a target unknown with why, an inspection not had, none placed, and
-the schema refusing a `foreman` that breaks its rules), and `tests/cli/status-executable.test.ts` (the
+the schema refusing a `foreman` or its `tick` that breaks its rules; the
+`Tick:` line and the JSON `tick` for a failed tick, exit 0, for an older
+inspection without it and for a record it cannot read), and `tests/cli/status-executable.test.ts` (the
 spawned executable with stand-in `tailscale` and `ssh` on a private PATH, STS
 and EC2 stubs: an offline worker exits 2 with an unknown release and is never
 connected to; a device with the worker's name but not the factory's tag exits
 2, is never connected to and has neither tag printed; an unreachable one exits
 2; a ready one exits 0, its activity read through the activator and its
-foreman inspected as `fffactory-admin`; one without a release reports `none`),
+foreman inspected as `fffactory-admin`, its tick carried; one without a release reports `none`),
 `tests/cli/presentation/agents.test.ts` (the `Agents:` line) and
-`tests/cli/presentation/foreman.test.ts` (the `Foreman:` lines).
+`tests/cli/presentation/foreman.test.ts` (the `Foreman:` lines and the `Tick:`
+line: each outcome, none yet, an unreadable record, a timer unknown or not
+enabled, before the workers it cannot read, and an inspection without it).
 
 Introduced by v2 epic E2 ([phase 2](../roadmap/fffactory-v2-roadmap/phases/phase-2.md)), with the
 configuration comparison, install record and enrollment; the `stopped` verdict by
@@ -427,4 +453,6 @@ configuration comparison, install record and enrollment; the `stopped` verdict b
 schema version 2 by [#70](https://github.com/yaunder/fffactory/issues/70); each worker's
 agents by [#101](https://github.com/yaunder/fffactory/issues/101); the foreman by
 [#201](https://github.com/yaunder/fffactory/issues/201)
-([foreman phase 4](../roadmap/factory-foreman/phases/phase-4.md)).
+([foreman phase 4](../roadmap/factory-foreman/phases/phase-4.md)); its tick by
+[#218](https://github.com/yaunder/fffactory/issues/218)
+([foreman phase 6](../roadmap/factory-foreman/phases/phase-6.md)).

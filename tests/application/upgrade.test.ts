@@ -1,28 +1,33 @@
 import { describe, expect, test } from "bun:test";
 import { applyFactory, type FactoryApplyRequest } from "../../src/application/apply-factory";
 import type { Approval } from "../../src/application/approval";
+import type { HostCommandOutcome } from "../../src/application/host-transport";
 import { breakFactoryLock } from "../../src/application/factory-lock";
 import { type UpgradeRequest, upgradeFactory } from "../../src/application/upgrade";
-import type {
-  DispatchSettings,
-  FactoryInstance,
-  HostKey,
-  Release,
-} from "../../src/domain/instance";
+import type { FactoryInstance, HostKey, Release } from "../../src/domain/instance";
+import { activateCommand, UPLOAD_COMMAND } from "../../src/domain/host-protocol";
+import { SYNC_COMMAND } from "../../src/domain/repository-placement";
+import type { DispatchSettingsV1 } from "../../src/domain/instance-migration";
 import type { OperationRecord } from "../../src/domain/operation";
 import type { PlanReview } from "../../src/domain/plan";
 import type { ReleaseCompatibility } from "../../src/domain/release-compatibility";
 import {
   ARCHIVE,
   BUCKET,
+  currentWorker,
   declaring,
   FACTORY,
   factory,
   NOW,
   planRequest,
   withoutLanes,
+  workerFleet,
 } from "../support/factory-world";
+import { FAKE_WORKER_RELEASE } from "../support/doctor-fakes";
+import { agentsIn, fakeControlPlane, fakeWorkflowQueue } from "../support/fake-control-plane";
+import { type Answer, appliedRecord, installableWorker } from "../support/fake-workers";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
+import { paseoControlPlane } from "../../src/infrastructure/paseo-control-plane";
 import { type MemoryLockStore, READY_ARCHIVE } from "../support/memory-lock-store";
 import type { MemoryPlanStore } from "../support/memory-plan-store";
 
@@ -46,11 +51,18 @@ type Event = string;
 
 /** A factory pinned to `pin`, its factory.json in a store, an approval and an event log. */
 function upgrading(
-  options: { pin?: string; answers?: boolean[]; hosts?: string[]; bucket?: boolean } = {},
+  options: {
+    pin?: string;
+    answers?: boolean[];
+    hosts?: string[];
+    bucket?: boolean;
+    workers?: ReturnType<typeof workerFleet>;
+  } = {},
 ) {
   const world = factory({
     hosts: options.hosts ?? ["builder-1"],
     ...(options.bucket === undefined ? {} : { bucket: options.bucket }),
+    ...(options.workers === undefined ? {} : { workers: options.workers }),
   });
   const instance = pinnedTo("pin" in options ? options.pin : "0.2.0");
   const text = textOf(instance);
@@ -119,6 +131,19 @@ function upgrading(
   };
 }
 
+/**
+ * What a command sent to a worker is: the upload, the activator given the running release's
+ * digest, its activity read, `host inspect`, or the command itself.
+ */
+function commandName(command: readonly string[]): string {
+  const text = command.join(" ");
+  if (command[0] === "dd") return "upload";
+  if (text === activateCommand(FAKE_WORKER_RELEASE.sha256).join(" ")) return "activate";
+  if (text.endsWith("control-plane activity")) return "activity";
+  if (text === SYNC_COMMAND.join(" ")) return "repositories";
+  return text.includes("host inspect") ? "inspect" : text;
+}
+
 const pinOf = (store: MemoryInstanceStore) => JSON.parse(store.files[PATH] ?? "{}").release;
 
 function stages(record: OperationRecord | undefined) {
@@ -181,7 +206,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
             changes: ["paseo-package", "service-definition", "listen-address", "password"],
           },
         ],
-        dispatch: [{ ...builder, requested: false, schedule: null, lanes: null, registers: 0 }],
+        dispatch: [{ ...builder, requested: false, launch: null, lanes: null, registers: 0 }],
         stopped: [],
         pinMove: { from: "0.2.0" as Release, to: RUNNING },
       },
@@ -569,7 +594,7 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
   });
 
   describe("from schema version 1 (plan-apply §Upgrade)", () => {
-    const DISPATCH: DispatchSettings = {
+    const DISPATCH: DispatchSettingsV1 = {
       enabled: true,
       cron: "*/15 * * * *",
       timezone: "UTC",
@@ -578,12 +603,12 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
       mode: "default",
       cwd: "/home/factory",
     };
-    const DISABLED: DispatchSettings = { enabled: false };
+    const DISABLED: DispatchSettingsV1 = { enabled: false };
 
     /** `instance` as schema version 1 wrote it: no foreman, `dispatch` on the hosts given. */
     function schemaOne(
       instance: FactoryInstance,
-      dispatch: Readonly<Record<string, DispatchSettings>> = {},
+      dispatch: Readonly<Record<string, DispatchSettingsV1>> = {},
     ): string {
       const { foreman: _, ...rest } = instance;
       const hosts = (rest.hosts ?? []).map((host) => {
@@ -597,8 +622,12 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
     /** A schema-1 factory.json pinning 0.2.0, declaring `hosts`, in an upgrading world. */
     function fromSchemaOne(
       hosts: string[],
-      dispatch: Readonly<Record<string, DispatchSettings>>,
-      options: { answers?: boolean[]; instance?: FactoryInstance } = {},
+      dispatch: Readonly<Record<string, DispatchSettingsV1>>,
+      options: {
+        answers?: boolean[];
+        instance?: FactoryInstance;
+        workers?: ReturnType<typeof workerFleet>;
+      } = {},
     ) {
       const world = upgrading({ hosts, ...options });
       const instance = options.instance ?? { ...declaring(...hosts), release: "0.2.0" };
@@ -626,6 +655,8 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
         pinMove: { from: "0.2.0", to: RUNNING },
         migration: {
           foreman: "builder-1",
+          // Its cron's interval, in its place; its timezone and directory dropped.
+          dispatch: { interval: "15min", dropped: ["timezone", "cwd"] },
           dropped: ["builder-2"],
           lanes: ["builder-1", "builder-2"],
           deduplicated: [],
@@ -646,7 +677,18 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
         textOf({
           ...instance,
           release: "0.3.0",
-          foreman: { host: "builder-1" as HostKey, dispatch: DISPATCH },
+          // Its interval, from its cron, in the cron's place: `*/15 * * * *` is `15min`, and
+          // neither its timezone nor its directory, which schema version 2 does not have.
+          foreman: {
+            host: "builder-1" as HostKey,
+            dispatch: {
+              enabled: true,
+              interval: "15min",
+              provider: "claude",
+              model: "configured-model",
+              mode: "default",
+            },
+          },
         }),
       );
       const written = JSON.parse(store.files[PATH] ?? "") as { hosts: { lanes: unknown }[] };
@@ -655,6 +697,270 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
         { epic: 1, issue: 1 },
       ]);
       expect(stages(lockStore.operationWrites.at(-1))).toStartWith("pin:written");
+    });
+
+    /**
+     * builder-1 on the release factory.json pins, which speaks host protocol version 1: every
+     * command but the upload and the activator answered as that release does, in version 1 (its
+     * activity as `activity` gives, idle unless given), until the activator, given the running
+     * release's digest, runs that release's `host apply`; from then on the worker is the running
+     * release's, speaking version 2. Its repositories command, before then, synchronizes as
+     * 0.0.9's `sync-repositories.sh` does and answers a version-1 repository document. Every
+     * command is logged in `log` by what it is, beside the calls the control plane and dispatch
+     * ports get. `version` is the host protocol version the pinned release speaks.
+     */
+    function versionOneWorker(
+      log: string[],
+      activity: HostCommandOutcome = versionOneActivity({ kind: "idle" }, []),
+      version = 1,
+    ) {
+      const hostname = `${FACTORY}-builder-1`;
+      const upgraded = installableWorker(appliedRecord(hostname, RUNNING), {
+        inspection: currentWorker("builder-1"),
+      });
+      const pinned = {
+        ...currentWorker("builder-1"),
+        protocol_version: version,
+        release: { state: "active", version: "0.2.0", sha256: "c".repeat(64) },
+      };
+      // The pinned release's answers: its activity, its sync's repository document, and its
+      // inspection for every other command.
+      const answers: Readonly<Record<string, HostCommandOutcome>> = {
+        activity,
+        repositories: {
+          kind: "completed",
+          exitCode: 0,
+          stdout: JSON.stringify({
+            protocol_version: version,
+            state: "synchronized",
+            unmanaged: [],
+          }),
+        },
+      };
+      const inspected: HostCommandOutcome = {
+        kind: "completed",
+        exitCode: 0,
+        stdout: JSON.stringify(pinned),
+      };
+      const running = upgraded as Exclude<Answer, HostCommandOutcome>;
+      let activated = false;
+      const answer: Answer = (command, stdin) => {
+        const name = commandName(command);
+        log.push(name);
+        activated ||= name === "activate";
+        if (activated || name === "upload") return running(command, stdin);
+        return answers[name] ?? inspected;
+      };
+      return { hostname, answer, upgraded };
+    }
+
+    /** An activity answer as a release speaking host protocol version 1 (0.0.9) writes it. */
+    function versionOneActivity(activity: unknown, agents: unknown): HostCommandOutcome {
+      return {
+        kind: "completed",
+        exitCode: 0,
+        stdout: JSON.stringify({ protocol_version: 1, activity, agents }, null, 2),
+      };
+    }
+
+    /**
+     * The upgrade from a schema-1 factory.json whose one host, builder-1, is `worker`, the ports
+     * the later stages drive logged in `log` beside the worker's commands. The version-1 agents
+     * are read by the Paseo adapter itself over the worker's transport; the rest of the control
+     * plane is the fake's.
+     */
+    async function upgradingVersionOne(log: string[], worker: ReturnType<typeof versionOneWorker>) {
+      const fleet = workerFleet(["builder-1"], { [worker.hostname]: worker.answer });
+      const { deps, request, shown } = fromSchemaOne(
+        ["builder-1"],
+        { "builder-1": DISPATCH },
+        { workers: fleet },
+      );
+      const { controlPlane } = fakeControlPlane("healthy", agentsIn());
+      const { queue } = fakeWorkflowQueue();
+      const logged = <T extends object>(port: T, name: string): T =>
+        Object.fromEntries(
+          Object.entries(port).map(([method, value]) => [
+            method,
+            typeof value === "function"
+              ? (...args: unknown[]) => {
+                  log.push(`${name} ${method}`);
+                  return value(...args);
+                }
+              : value,
+          ]),
+        ) as T;
+      const { versionOneAgents } = paseoControlPlane(fleet.transport.transport);
+      const result = await upgradeFactory(
+        {
+          ...deps,
+          controlPlane: logged({ ...controlPlane, versionOneAgents }, "control plane"),
+          workflowQueue: logged(queue, "dispatch"),
+        },
+        request,
+      );
+      return { result, shown, fleet };
+    }
+
+    /** Every document sent to the worker on standard input, as text. */
+    const sentText = (fleet: ReturnType<typeof workerFleet>) =>
+      fleet.transport.calls
+        .filter(({ stdin }) => stdin !== undefined)
+        .map(({ stdin }) => new TextDecoder().decode(stdin));
+
+    test("a worker on the pinned release, speaking host protocol version 1, is planned for every change, its agents read idle by its own release, and installed by the running release before any other command (host protocol §Versioning)", async () => {
+      const log: string[] = [];
+      const worker = versionOneWorker(log);
+      const { result, shown, fleet } = await upgradingVersionOne(log, worker);
+      expect(result).toMatchObject({ kind: "upgrade", pinned: true });
+      // The plan reads its version-1 inspection as unsupported, and plans every change.
+      expect(shown[0]).toMatchObject({
+        kind: "factory",
+        controlPlane: [
+          {
+            key: "builder-1",
+            observation: "unavailable:unsupported_protocol",
+            changes: ["paseo-package", "service-definition", "listen-address", "password"],
+          },
+        ],
+      });
+      // Before the activator, only the plan's and apply's read-only inspections, the
+      // pre-activation activity read, which its own release answers in version 1, and the upload:
+      // no control-plane or dispatch command, no version-2 document.
+      expect(log.slice(0, 6)).toEqual([
+        "inspect",
+        "inspect",
+        "control plane versionOneAgents",
+        "activity",
+        "upload",
+        "activate",
+      ]);
+      // After it, the new release answers every stage: the agents it reads before any restart.
+      const after = log.slice(6);
+      expect(after.indexOf("control plane agents")).toBeGreaterThanOrEqual(0);
+      expect(after.indexOf("control plane agents")).toBeLessThan(
+        after.indexOf("control plane restart"),
+      );
+      expect(after).not.toContain("control plane versionOneAgents");
+      expect(after).toContain("dispatch reconcileDispatch");
+      // The activity read sends nothing; the activator runs the uploaded bundle by the running
+      // release's digest, its host projection the first version-2 document the worker is sent;
+      // and the running release's `host apply` answers.
+      const activityCall = fleet.transport.calls.find(
+        ({ command }) => commandName(command) === "activity",
+      );
+      expect(activityCall?.stdin).toBeUndefined();
+      const sent = fleet.transport.calls.filter(({ stdin }) => stdin !== undefined);
+      expect(sent[0]?.command).toEqual([...UPLOAD_COMMAND]);
+      expect(sent[0]?.stdin).toEqual(FAKE_WORKER_RELEASE.tarball);
+      expect(sent[1]?.command).toEqual([...activateCommand(FAKE_WORKER_RELEASE.sha256)]);
+      expect(JSON.parse(new TextDecoder().decode(sent[1]?.stdin)).protocol_version).toBe(2);
+      expect(worker.upgraded.projections).toHaveLength(1);
+      if (result.kind !== "upgrade" || result.apply.kind !== "applied")
+        throw new Error("expected the upgrade to apply");
+      expect(result.apply.workers).toMatchObject([{ key: "builder-1", kind: "installed" }]);
+    });
+
+    test.each([
+      [
+        "busy agents defer the install",
+        versionOneActivity({ kind: "active", count: 1 }, [
+          { id: "agent-1", state: "working", dispatched: true },
+          { id: "agent-2", state: "finished", dispatched: false },
+        ]),
+        "Maintenance (paseo-package, service-definition, listen-address, password) was deferred while 1 agent is working on fff-abcd1234-builder-1; it stays on its complete current release",
+      ],
+      [
+        "an unreadable activity answer fails safe, deferring it like busy",
+        { kind: "completed", exitCode: 0, stdout: "not json" } as HostCommandOutcome,
+        "Maintenance (paseo-package, service-definition, listen-address, password) was deferred while agents may be busy on fff-abcd1234-builder-1 (Paseo activity returned invalid data); it stays on its complete current release",
+      ],
+      [
+        "an activity read that fails defers it like busy",
+        { kind: "completed", exitCode: 1, stdout: "" } as HostCommandOutcome,
+        "Maintenance (paseo-package, service-definition, listen-address, password) was deferred while agents may be busy on fff-abcd1234-builder-1 (Paseo activity could not be read); it stays on its complete current release",
+      ],
+      [
+        "an answer without agents, from a release before agent states, defers it, its worker to be replaced",
+        versionOneActivity({ kind: "idle" }, undefined),
+        "Maintenance (paseo-package, service-definition, listen-address, password) was deferred while agents may be busy on fff-abcd1234-builder-1 (its release predates fffactory's agent states); it stays on its complete current release",
+      ],
+    ])(
+      "a version-1 worker: %s, its release left as it is and sent no version-2 document (control-plane §Pre-activation deferral)",
+      async (_, activity, summary) => {
+        const log: string[] = [];
+        const worker = versionOneWorker(log, activity);
+        const { result, fleet } = await upgradingVersionOne(log, worker);
+        expect(result).toMatchObject({ kind: "upgrade", pinned: true });
+        expect(log.slice(0, 4)).toEqual([
+          "inspect",
+          "inspect",
+          "control plane versionOneAgents",
+          "activity",
+        ]);
+        // No upload, activation, Paseo install or restart, no repository synchronization, whose
+        // version-1 answer this release could not read, and nothing on standard input at all.
+        expect(log).not.toContain("upload");
+        expect(log).not.toContain("activate");
+        expect(log).not.toContain("control plane install");
+        expect(log).not.toContain("control plane restart");
+        expect(log).not.toContain("repositories");
+        expect(log).not.toContain("dispatch reconcileDispatch");
+        expect(sentText(fleet)).toEqual([]);
+        expect(worker.upgraded.projections).toHaveLength(0);
+        if (result.kind !== "upgrade" || result.apply.kind !== "applied")
+          throw new Error("expected the upgrade to apply");
+        expect(result.apply.workers).toMatchObject([{ key: "builder-1", kind: "skipped" }]);
+        // Skipped for what its release speaks, with the deferral's own next action, said once.
+        const [skippedWorker] = result.apply.workers;
+        if (skippedWorker?.kind !== "skipped") throw new Error("expected the worker skipped");
+        expect(result.apply.repositories).toEqual([
+          {
+            key: skippedWorker.key,
+            hostname: skippedWorker.hostname,
+            kind: "skipped",
+            summary: `Its release speaks host protocol version 1, not this release's 2: its repositories are synchronized once apply installs ${RUNNING}`,
+            nextAction: skippedWorker.nextAction,
+          },
+        ]);
+        expect(result.apply.controlPlane).toMatchObject([
+          { key: "builder-1", kind: "deferred", summary },
+        ]);
+        expect(result.apply.dispatch).toMatchObject([
+          { key: "builder-1", kind: "skipped", reason: "deferred" },
+        ]);
+      },
+    );
+
+    test("a worker answering a newer host protocol version is not asked for its agents, and defers like unknown activity (control-plane §Pre-activation deferral)", async () => {
+      const log: string[] = [];
+      const worker = versionOneWorker(log, versionOneActivity({ kind: "idle" }, []), 3);
+      const { result, fleet } = await upgradingVersionOne(log, worker);
+      expect(result).toMatchObject({ kind: "upgrade", pinned: true });
+      // Only the plan's and apply's inspections: no activity read in any version, nothing sent.
+      expect(log).toEqual(["inspect", "inspect"]);
+      expect(sentText(fleet)).toEqual([]);
+      if (result.kind !== "upgrade" || result.apply.kind !== "applied")
+        throw new Error("expected the upgrade to apply");
+      expect(result.apply.workers).toMatchObject([{ key: "builder-1", kind: "skipped" }]);
+      expect(result.apply.controlPlane).toMatchObject([
+        {
+          key: "builder-1",
+          kind: "deferred",
+          summary:
+            "Maintenance (paseo-package, service-definition, listen-address, password) was deferred while agents may be busy on fff-abcd1234-builder-1 (its release speaks a newer host protocol version); it stays on its complete current release",
+        },
+      ]);
+      expect(result.apply.repositories).toMatchObject([
+        {
+          key: "builder-1",
+          kind: "skipped",
+          summary: `Its release speaks host protocol version 3, not this release's 2: its repositories are synchronized once apply installs ${RUNNING}`,
+        },
+      ]);
+      expect(result.apply.dispatch).toMatchObject([
+        { key: "builder-1", kind: "skipped", reason: "deferred" },
+      ]);
     });
 
     test("a repository a host placed twice is placed once, and the review says so", async () => {
@@ -714,6 +1020,23 @@ describe("fffactory upgrade (plan-apply §Upgrade)", () => {
         expect(shown).toEqual([]);
       },
     );
+
+    test("a foreman's cron with no interval is refused before anything reaches AWS, naming the host and the cron", async () => {
+      const { deps, request, store, lockStore, terraform, shown, text } = fromSchemaOne(
+        ["builder-1"],
+        { "builder-1": { ...DISPATCH, cron: "0 9 * * 1-5" } },
+      );
+      expect(await upgradeFactory(deps, request)).toEqual({
+        kind: "unmappable_cron",
+        host: "builder-1" as HostKey,
+        cron: "0 9 * * 1-5",
+      });
+      expect(store.writes).toEqual([]);
+      expect(store.files[PATH]).toBe(text);
+      expect(lockStore.calls).toEqual([]);
+      expect(terraform.calls).toEqual([]);
+      expect(shown).toEqual([]);
+    });
 
     test("an invalid schema-1 document is refused by its schema-1 field paths, before anything reaches AWS", async () => {
       const { deps, request, store, lockStore, shown } = fromSchemaOne(["builder-1"], {

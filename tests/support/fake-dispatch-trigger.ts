@@ -32,7 +32,7 @@ export function fakeDispatchTrigger(
   const calls: TriggerCall[] = [];
   const timeouts: number[] = [];
   const world = { present: false };
-  const identity = () => (world.present ? "schedule-1" : null);
+  const identity = () => (world.present ? "tick-timer" : null);
   const trigger: DispatchTrigger = {
     async reconcile(projection) {
       calls.push({ method: "reconcile", projection });
@@ -45,7 +45,7 @@ export function fakeDispatchTrigger(
       if (answers.inspect !== undefined) return answers.inspect;
       const active = await read();
       if (active === undefined || active !== world.present)
-        return { state: "drift", identity: identity() };
+        return { state: "drift", identity: identity(), reason: "the trigger differs" };
       return { state: active ? "active" : "absent", identity: identity() };
     },
   };

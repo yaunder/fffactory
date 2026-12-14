@@ -1,14 +1,17 @@
 /**
  * `host foreman inspect` on the foreman's host (`docs/specs/host-protocol.md` §foreman inspect):
  * run unprivileged over SSH as `fffactory-admin` by apply's verification, never through the
- * activator. It reports the foreman's service state and reads every target its configuration
+ * activator. It reports the foreman's service state, reads every target its configuration
  * names through the foreman's own reads (`readTargets`), each readable or unknown with fffactory's
- * reason. It changes nothing; the CLI judges what it reports (`domain/foreman.ts`).
+ * reason, and reports the foreman's tick as read on its host (`readTick`), without the last
+ * tick's summary or reason. It changes nothing; the CLI judges what it reports
+ * (`domain/foreman.ts`).
  */
 import { FOREMAN_SERVICE, type ForemanInspection, inspectedTargets } from "../domain/foreman";
+import { inspectedTick } from "../domain/foreman-tick";
 import { HOST_PROTOCOL_VERSION } from "../domain/protocol-fields";
 import type { ForemanSeams } from "./foreman-server";
-import { readForemanConfiguration, readTargets } from "./foreman-read";
+import { readForemanConfiguration, readTargets, readTick } from "./foreman-read";
 import { service, tokenOr, type WorkerSystem } from "./inspect";
 
 export interface ForemanInspector {
@@ -26,9 +29,10 @@ export function workerForemanInspector(
 ): ForemanInspector {
   return {
     async inspectForeman() {
-      const [configuration, observed] = await Promise.all([
+      const [configuration, observed, tick] = await Promise.all([
         readForemanConfiguration(system),
         service(system.run, UNIT),
+        readTick(system),
       ]);
       const targets = configuration.ok
         ? inspectedTargets(await readTargets(configuration.configuration.targets, seams))
@@ -41,6 +45,7 @@ export function workerForemanInspector(
           ? { state: "read" }
           : { state: "unreadable", reason: configuration.reason },
         targets,
+        tick: inspectedTick(tick),
       };
     },
   };

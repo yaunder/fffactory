@@ -61,6 +61,8 @@ export interface StatusDependencies {
 export interface StatusRequest {
   readonly instance: FactoryInstance;
   readonly credentials: CredentialSelection;
+  /** The release this fffactory is (`cli/release.ts`). */
+  readonly running: Release;
 }
 
 /** The factory the report is about. */
@@ -87,6 +89,8 @@ interface Observed {
   readonly view: PeerView;
   /** factory.json's `tailscale.tag`, which the worker's device must carry. */
   readonly tag: string;
+  /** The release this fffactory is, which a verdict's next action may name for apply. */
+  readonly running: Release;
 }
 
 /**
@@ -150,6 +154,7 @@ async function workerStatus(
   const { verdict, ...inspected } = inspectionVerdict(inspection, {
     hostname,
     release: target.release,
+    running: observed.running,
     configurationSha256: hostProjectionSha256(
       projectHost(instance, target.factoryId, target.release, host),
       sha256,
@@ -207,6 +212,11 @@ async function workerStatus(
   };
 }
 
+/** A failed dispatch's reason, the worker's in fffactory's words, such as what drifted. */
+function failureDetails(dispatch: DispatchInspection): string[] {
+  return dispatch.state === "failed" ? [`Dispatch: ${dispatch.reason}`] : [];
+}
+
 function assessDispatch(
   dispatch: DispatchInspection,
   requested: boolean,
@@ -237,7 +247,7 @@ function assessDispatch(
       dispatch.state === "active" || dispatch.state === "not_requested"
         ? "Dispatch does not match factory.json"
         : "Dispatch state could not be verified",
-    details: blockerDetails,
+    details: [...blockerDetails, ...failureDetails(dispatch)],
     nextAction: "Repair dispatch with `fffactory apply`, then rerun `fffactory status`.",
   };
 }
@@ -296,7 +306,7 @@ function foremanOf(instance: FactoryInstance, hosts: readonly HostStatus[]) {
  */
 export async function factoryStatus(
   deps: StatusDependencies,
-  { instance, credentials }: StatusRequest,
+  { instance, credentials, running }: StatusRequest,
 ): Promise<StatusOutcome> {
   const { missing } = assessCompleteness(instance);
   const { factory_id: factoryId, aws } = instance;
@@ -315,7 +325,7 @@ export async function factoryStatus(
   ]);
   const hosts = await Promise.all(
     (instance.hosts ?? []).map((host) =>
-      hostStatus(deps, target, { inventory, view, tag }, instance, host),
+      hostStatus(deps, target, { inventory, view, tag, running }, instance, host),
     ),
   );
   const workers = hosts.map(({ worker }) => worker);

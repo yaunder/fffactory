@@ -29,6 +29,7 @@ import {
   hostInspectionJson,
 } from "../../src/domain/host-protocol";
 import { type ForemanInspection, foremanInspectionJson } from "../../src/domain/foreman";
+import type { InspectedTick } from "../../src/domain/foreman-tick";
 import {
   type HostApplyRecord,
   type HostApplyResult,
@@ -325,8 +326,8 @@ function repositoriesAnswer(
 ): HostCommandOutcome {
   const inspected =
     state === "synchronized" || state === "unresolved"
-      ? { protocol_version: 1 as const, state, unmanaged }
-      : { protocol_version: 1 as const, state };
+      ? { protocol_version: 2 as const, state, unmanaged }
+      : { protocol_version: 2 as const, state };
   return {
     kind: "completed",
     exitCode: state === "unresolved" || state === "unreadable" ? 1 : 0,
@@ -337,7 +338,7 @@ function repositoriesAnswer(
 /**
  * `host work inspect`'s answer for `hostname`: its checkouts and worktrees as `repositories`
  * (none by default), inspected to the end unless `complete` says otherwise, and the log
- * archive's backlog as `archive` (none, as an older worker answers, unless given).
+ * archive's backlog as `archive` (none, a document without the field, unless given).
  */
 export function workAnswer(
   hostname: string,
@@ -355,14 +356,22 @@ export function workAnswer(
   return { kind: "completed", exitCode: 0, stdout: workInspectionJson(document) };
 }
 
+/** The foreman's tick before the first: no record, its timer written and never enabled. */
+export const DORMANT_TICK: InspectedTick = {
+  last: { state: "none" },
+  timer: { enabled: false, active: "inactive", next: null },
+};
+
 /**
- * `host foreman inspect`'s answer on `hostname`: its service `service` and each of `targets`
- * readable, or unknown with the reason it maps to.
+ * `host foreman inspect`'s answer on `hostname`: its service `service`, each of `targets`
+ * readable, or unknown with the reason it maps to, and its tick (`DORMANT_TICK` unless given;
+ * null answers as a release before the tick does).
  */
 export function foremanInspectionAnswer(
   hostname: string,
   targets: Readonly<Record<string, string | null>>,
   service: ForemanInspection["service"] = "active",
+  tick: InspectedTick | null = DORMANT_TICK,
 ): HostCommandOutcome {
   const inspection: ForemanInspection = {
     protocol_version: HOST_PROTOCOL_VERSION,
@@ -374,6 +383,7 @@ export function foremanInspectionAnswer(
         ? { key: key as HostKey, state: "readable" as const }
         : { key: key as HostKey, state: "unknown" as const, reason },
     ),
+    ...(tick === null ? {} : { tick }),
   };
   return { kind: "completed", exitCode: 0, stdout: foremanInspectionJson(inspection) };
 }
@@ -543,6 +553,7 @@ export function foremanAnswer(
           ? { key, state: "readable" as const }
           : { key, state: "unknown" as const, reason };
       }) ?? null,
+    tick: DORMANT_TICK,
   };
   return { kind: "completed", exitCode: 0, stdout: foremanInspectionJson(inspection) };
 }
@@ -606,7 +617,7 @@ export function fakeWorker(
     verify: async () => {
       throw new Error("host verify was not expected");
     },
-    inspectRepositories: async () => ({ protocol_version: 1, state: "none" }),
+    inspectRepositories: async () => ({ protocol_version: 2, state: "none" }),
     reconcileRepositories: async () => {
       throw new Error("host repositories --apply was not expected");
     },
@@ -615,16 +626,16 @@ export function fakeWorker(
     install: async () => ({ kind: "done" }),
     reload: async () => ({ kind: "done" }),
     restart: async () => ({ kind: "done" }),
-    adoption: async () => ({ protocol_version: 1, state: "passed", failed_repositories: [] }),
+    adoption: async () => ({ protocol_version: 2, state: "passed", failed_repositories: [] }),
     reconcileDispatch: async () => ({
-      protocol_version: 1,
+      protocol_version: 2,
       state: "not_requested",
       blockers: [],
       changed: false,
     }),
-    inspectDispatch: async () => ({ protocol_version: 1, state: "none" }),
-    runDispatch: async () => {
-      throw new Error("host dispatch run was not expected");
+    inspectDispatch: async () => ({ protocol_version: 2, state: "none" }),
+    runForemanTick: async () => {
+      throw new Error("host foreman tick was not expected");
     },
     prepareDispatch: async () => {
       throw new Error("host dispatch prepare was not expected");
