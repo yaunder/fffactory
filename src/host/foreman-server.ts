@@ -5,8 +5,8 @@
  * serving three read-only tools that answer from the foreman's reads (`foreman-read.ts`), each
  * reading every target afresh, and a health endpoint of its own (fastmcp's would also serve
  * `/ready`, the open sessions' count, to any peer). Every MCP request is authorized through the
- * authorization seam (`peer-identity.ts`) by its peer's address; a request from a browser page is
- * refused before it. fastmcp is imported only once a server starts, so no other command loads it,
+ * authorization seam (`peer-identity.ts`), given its peer's address and its headers; a request
+ * from a browser page is refused before it. fastmcp is imported only once a server starts, so no other command loads it,
  * and logs nothing: what it would say can carry a peer's request. Its transport, mcp-proxy, is not
  * given that logger and writes its own lines (a session's log ID, the first 8 hex characters of
  * the SHA-256 of its session ID, a reconnecting client's `Last-Event-ID`, and its own errors,
@@ -121,7 +121,10 @@ export async function startForemanServer(options: ForemanServerOptions): Promise
     authenticate: async (request) => {
       if (request.headers.origin !== undefined)
         throw forbidden("the foreman's MCP answers no browser page");
-      const verdict = await options.authorize(request.socket.remoteAddress);
+      const verdict = await options.authorize({
+        address: request.socket.remoteAddress,
+        headers: request.headers,
+      });
       if (!verdict.ok) throw forbidden(verdict.reason);
       return { login: verdict.login };
     },

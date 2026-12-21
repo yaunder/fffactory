@@ -80,7 +80,7 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   seams and a temporary worker root, the production seams over a scripted runner, and compiles
   `support/foreman-server-main.ts` with `Bun.build` and `scripts/unbundled.ts`'s externals, as
   `scripts/build.ts` compiles, answering there. `peer-identity.test.ts` runs the authorization
-  seam over a fake identity source; `tailscaled.test.ts` the tailscaled adapter over a scripted
+  seam over a fake identity source and requests built in the test; `tailscaled.test.ts` the tailscaled adapter over a scripted
   runner, never the host's `tailscale`.
 - `apply.test.ts` runs `host apply` over fake steps: real bash scripts written into the
   temporary release and run by the real process runner, or a scripted runner. It holds the

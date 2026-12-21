@@ -584,8 +584,11 @@ so they are never loaded.
 ## Authorization
 
 Every MCP request is authorized afresh, before anything is read, by the
-authorization seam (`tailnetAuthorization` in `src/host/peer-identity.ts`), so
-a peer refused mid-session reads nothing more. The seam is tailnet identity:
+authorization seam (`Authorize` in `src/host/peer-identity.ts`), so a peer
+refused mid-session reads nothing more. The seam is given the whole request
+(`AuthorizationRequest`): its peer's address, as its connection reports it,
+and its headers. Its rule is tailnet identity (`tailnetAuthorization`), which
+decides by the address alone, never by a header, a forwarding one included:
 
 - a request carrying an `Origin` header, a browser page's, is refused before
   any identity is asked: `the foreman's MCP answers no browser page`, which
@@ -609,9 +612,11 @@ output or an error's message. Which users reach port 6768 at all is the
 operator's tailnet grant; fffactory never manages tailnet policy.
 
 The seam is interim and replaceable whole:
-`TODO(re-evaluate when the foreman's MCP gains a tool that acts, or a client
-off the operator's tailnet needs it): replace tailnet identity with a proper
-auth system`.
+`TODO(re-evaluate when the foreman's MCP gains a tool that acts): replace
+tailnet identity with a proper auth system`. The tailnet listener is to be
+retired ([decision 0004](../decisions/0004-public-foreman.md)):
+`TODO(re-evaluate when operators can sign in on the public listener): remove
+the tailnet listener`.
 
 `@unverified-intent`: that `factory` may ask tailscaled for whois is not yet
 proven on a live host. Both questions, whois and the host's own address, are
@@ -645,7 +650,7 @@ the first to exercise whois as `factory`
 | `host foreman tick` | cli | `src/cli/commands/host.ts` |
 | Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
 | The MCP server, its tools, health and refusals (`startForemanServer`), and `host foreman serve`'s composition (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
-| The authorization seam (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts` |
+| The authorization seam (`Authorize` over an `AuthorizationRequest`) and its tailnet rule (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts` |
 | tailscaled: a peer's identity and the host's tailnet address | host (driven adapter) | `src/host/tailscaled.ts` |
 | A target's adapter chosen in one place (`dispatchTarget`), and on a host with its password's reader and each call's budget (`hostTargets`) | host | `src/host/dispatch-target.ts` |
 | The password read as `factory` with the instance role alone (`INSTANCE_ROLE_AWS_ENV`) | host | `src/host/secret-value.ts` |
@@ -715,7 +720,8 @@ every address, loopback, IPv6, another range or several),
 and a free port: the three tools listed, read-only, each answering its read's
 shape afresh; a user accepted, a tagged node and an unresolved peer refused
 with 403 before anything is read, a peer refused mid-session reading nothing
-more, a browser page refused asking nothing; health and `/ping` answering without
+more, a browser page refused asking nothing, the seam given the request's
+address and headers; health and `/ping` answering without
 identity, `/ready` not served; listening on the address given alone and a taken port refused;
 `host foreman serve`'s composition over fake seams, `dispatch_status` reading
 the last tick under its root and the timer from a scripted `systemctl`, its configuration missing
@@ -724,7 +730,8 @@ seams' port, tailscaled call and the password's read as `factory` with the
 instance role alone; and the server compiled as `scripts/build.ts` compiles,
 `tests/support/foreman-server-main.ts`, answering there),
 `tests/host/peer-identity.test.ts` (the authorization rule over a fake identity
-source, never an error's words), `tests/host/tailscaled.test.ts` (whois and
+source, never an error's words, deciding by the address whatever headers the
+request carries), `tests/host/tailscaled.test.ts` (whois and
 `ip -4` over a scripted runner: each command, environment and timeout, a tagged
 node, a user, each unresolved reason, an address that is not IPv4 asking
 nothing), `tests/host/endpoint.test.ts` (`serveForeman` wired) and

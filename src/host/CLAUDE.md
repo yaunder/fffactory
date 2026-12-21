@@ -251,10 +251,13 @@ Rules:
   output (`inspectedTick`). It reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`),
   never by the tick.
 - `peer-identity.ts` is the foreman's authorization seam (`docs/specs/foreman.md`
-  §Authorization): `tailnetAuthorization` over the `PeerIdentities` port, asked for every
-  request, accepts a user's device and refuses a tagged node, an unresolved peer and a failing
-  source, in fffactory's words, never an error's. The server refuses a browser page (an `Origin`
-  header) before asking it. Replace it whole, never branch inside it (its TODO).
+  §Authorization): `Authorize`, asked for every request and given it whole
+  (`AuthorizationRequest`: the peer's address and the headers). `tailnetAuthorization`, its rule
+  over the `PeerIdentities` port, decides by the address alone, never a header, and accepts a
+  user's device and refuses a tagged node, an unresolved peer and a failing source, in
+  fffactory's words, never an error's. The server refuses a browser page (an `Origin`
+  header) before asking it. Replace it whole, never branch inside it (its TODOs: a tool that
+  acts replaces it; operators signing in on the public listener retire the tailnet listener).
 - `tailscaled.ts` is the host's tailscaled as the foreman asks it: `tailscale whois --json` for a
   peer (IPv4 addresses only, anything else unresolved without running anything) and `tailscale
   ip -4` for the host's address, `/usr/bin/tailscale` through the injected runner with a fixed

@@ -2,7 +2,8 @@
  * The foreman's MCP server (`docs/specs/foreman.md` §The MCP surface, §Authorization), bound to
  * loopback on a free port, never a tailnet or port 6768: an MCP client lists its three read-only
  * tools and calls each against fake reads; every request is authorized through a fake identity
- * source (a user accepted, a tagged node and an unresolved peer refused, a browser page refused);
+ * source (a user accepted, a tagged node and an unresolved peer refused, a browser page refused),
+ * the seam given the whole request, its peer's address and headers;
  * the health endpoint and `/ping` answer without identity, `/ready` is not served; it listens on the
  * address it is given alone.
  * `host foreman serve`'s composition runs over fake seams, and the production seams over a
@@ -41,6 +42,7 @@ import {
   workerForeman,
 } from "../../src/host/foreman-server";
 import {
+  type AuthorizationRequest,
   type PeerIdentities,
   type PeerIdentity,
   tailnetAuthorization,
@@ -263,6 +265,28 @@ describe("authorization (foreman §Authorization)", () => {
     await client.listTools();
     expect(identities.asked.length).toBeGreaterThan(0);
     expect(new Set(identities.asked)).toEqual(new Set(["127.0.0.1"]));
+  });
+
+  test("the seam is given the whole request: its peer's address and its headers", async () => {
+    const requests: AuthorizationRequest[] = [];
+    const port = await freePort();
+    const started = await startForemanServer({
+      reads: fakeReads().reads,
+      authorize: async (request) => {
+        requests.push(request);
+        return { ok: false, reason: "refused by the test" };
+      },
+      host: "127.0.0.1",
+      port,
+      release: RELEASE,
+    });
+    if (!started.ok) throw new Error(started.reason);
+    stops.push(() => started.server.stop());
+    const response = await initialize(started.server.url, { "x-fffactory-test": "carried" });
+    expect(response.status).toBe(403);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.address).toBe("127.0.0.1");
+    expect(requests[0]?.headers["x-fffactory-test"]).toBe("carried");
   });
 
   test.each([
