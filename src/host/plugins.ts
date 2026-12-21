@@ -125,11 +125,21 @@ async function matches(system: WorkerSystem, run: Commands, pin: PluginPin): Pro
   }
 }
 
+/** Claude Code's built-in plugins (`<name>@builtin`) ship with Claude Code, not a marketplace. */
+function builtin(id: unknown): boolean {
+  return typeof id === "string" && id.endsWith("@builtin");
+}
+
+/** User-scope plugins fffactory reconciles: every one but Claude Code's built-ins. */
+function managed(plugins: Record<string, unknown>[]) {
+  return plugins.filter((row) => row.scope === "user" && !builtin(row.id));
+}
+
 async function verify(system: WorkerSystem, run: Commands, pins: PluginPin[]) {
   const plugins = await run.list(pluginList);
   const marketplaces = await run.list(marketplaceList);
   if (
-    plugins.some((row) => row.scope === "user" && !pins.some((pin) => pin.id === row.id)) ||
+    managed(plugins).some((row) => !pins.some((pin) => pin.id === row.id)) ||
     marketplaces.some((row) => !pins.some((pin) => pin.marketplace === row.name))
   )
     return false;
@@ -144,7 +154,11 @@ function safeName(value: unknown): string {
 }
 
 function safeId(value: unknown): string {
-  if (typeof value !== "string" || !/^[a-z][a-z0-9-]*@[a-z][a-z0-9-]*$/.test(value))
+  if (
+    typeof value !== "string" ||
+    !/^[a-z][a-z0-9-]*@[a-z][a-z0-9-]*$/.test(value) ||
+    builtin(value)
+  )
     throw new Error("Invalid installed plugin id");
   return value;
 }
@@ -165,7 +179,7 @@ async function removeMarketplace(run: Commands, value: unknown) {
 
 async function prune(system: WorkerSystem, run: Commands, pins: PluginPin[]) {
   const plugins = await run.list(pluginList);
-  for (const id of new Set(plugins.filter((row) => row.scope === "user").map((row) => row.id)))
+  for (const id of new Set(managed(plugins).map((row) => row.id)))
     if (!pins.some((pin) => pin.id === id)) await removePlugin(system, run, id);
   for (const row of await run.list(marketplaceList)) {
     if (pins.some((pin) => pin.marketplace === row.name)) continue;

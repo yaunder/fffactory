@@ -1142,6 +1142,14 @@ cache path, an installed registry entry recording the pinned SHA, and content
 identical to the pinned source. Undeclared user plugins or marketplaces fail
 verification. Verification never installs, removes or fetches anything.
 
+Claude Code's built-in plugins, whose ID's marketplace part is `builtin`
+(`cc-plugin-agents-md@builtin`), ship with Claude Code itself: they appear in
+`claude plugin list` at user scope with no install path and no `builtin`
+marketplace, and cannot be uninstalled. They are not fffactory's to manage:
+verification does not count them as undeclared, installation never removes
+them, and a release cannot pin one (the manifest rejects marketplace
+`builtin`).
+
 Installation removes undeclared user plugins and marketplaces, leaves matching
 pins alone, and repairs drift by cloning the declared upstream repository,
 checking out its pinned commit detached, validating its metadata, and installing
