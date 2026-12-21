@@ -1,17 +1,26 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import example from "../../../examples/factory.json";
+import publicExample from "../../../examples/factory-public-foreman.json";
 import {
   projectArchiveVariables,
   projectBackendVariables,
   projectFactoryVariables,
 } from "../../../src/application/project-terraform-inputs";
+import { FOREMAN_ENDPOINT_IDLE_TIMEOUT_S, FOREMAN_PUBLIC_PORT } from "../../../src/domain/foreman";
 import { parseFactoryInstance } from "../../../src/domain/instance";
 import { FACTORY_STATE_KEY } from "../../../src/domain/plan";
 import { HOST_KEYS_OUTPUT } from "../../../src/domain/stable-host-keys";
-import { objectEntries, parseHcl, stringList, stringLiteral } from "../../support/hcl";
+import { FOREMAN_HEALTH_PATH } from "../../../src/host/foreman-server";
+import {
+  type HclBlock,
+  objectEntries,
+  parseHcl,
+  stringList,
+  stringLiteral,
+} from "../../support/hcl";
 import { checkTerraformGuardrails } from "../../support/terraform-guardrails";
 
 const MODULES = join(import.meta.dir, "../../../assets/terraform");
@@ -20,6 +29,21 @@ const ROOT_MODULES = ["factory", "backend", "archive"];
 
 async function violations(fixture: string) {
   return (await checkTerraformGuardrails(join(FIXTURES, fixture))).violations;
+}
+
+/** The root module's variables whose default is null: those the projection may leave out. */
+async function nullDefaultsOf(root: string): Promise<string[]> {
+  const path = join(MODULES, root, "variables.tf");
+  return parseHcl(await readFile(path, "utf8"), path)
+    .blocks.filter(
+      (block) =>
+        block.type === "variable" &&
+        block.body.attributes.some(
+          ({ name, expression }) => name === "default" && expression === "null",
+        ),
+    )
+    .map((block) => block.labels[0] as string)
+    .sort();
 }
 
 async function variablesOf(root: string): Promise<string[]> {
@@ -250,16 +274,20 @@ describe("guardrails over the shipped Terraform modules (provisioning §Guardrai
     ]);
   });
 
-  test("only root modules configure the provider, each tagging with the factory ID, and root variables have no default", async () => {
+  test("only root modules configure the provider, each tagging with the factory ID, and root variables have no default but null", async () => {
     expect(await violations("root")).toEqual([
       {
         at: "empty/.terraform.lock.hcl:1",
         message: "the root module does not configure the AWS provider",
       },
-      { at: "main.tf:4", message: "the provider does not tag every resource with the factory ID" },
+      { at: "main.tf:5", message: "the provider does not tag every resource with the factory ID" },
       {
-        at: "main.tf:14",
+        at: "main.tf:15",
         message: "variable region has a default; factory.json must be its only source",
+      },
+      {
+        at: "main.tf:25",
+        message: "variable empty_section has a default; factory.json must be its only source",
       },
       { at: "modules/child/main.tf:1", message: "only a root module may configure a provider" },
       {
@@ -370,13 +398,30 @@ describe("guardrails over the shipped Terraform modules (provisioning §Guardrai
     for (const condition of conditions) expect(condition).not.toContain("length(var.hosts)");
   });
 
-  test("the projection supplies exactly each root module's variables", async () => {
+  test("security group and WAF descriptions are literals in the characters AWS accepts: no apostrophe", async () => {
+    const described = await describedResources();
+    const offenders = described.filter(
+      ({ expression, pattern }) => !pattern.test(stringLiteral(expression) ?? "\u0000"),
+    );
+    expect(offenders.map(({ at, expression }) => `${at}: ${expression}`)).toEqual([]);
+    expect(described.length).toBeGreaterThanOrEqual(8);
+  });
+
+  test("the projection supplies exactly each root module's variables, a public foreman's only when declared", async () => {
     const parsed = parseFactoryInstance(example);
     if (!parsed.valid) throw new Error("the example instance is invalid");
     const factory = projectFactoryVariables(parsed.instance, []);
     const backend = projectBackendVariables(parsed.instance);
     const archive = projectArchiveVariables(parsed.instance);
+    const optional = await nullDefaultsOf("factory");
+    expect(optional).toEqual(["public_foreman"]);
     expect(factory.ok && Object.keys(factory.variables).sort()).toEqual(
+      (await variablesOf("factory")).filter((name) => !optional.includes(name)),
+    );
+    const publicParsed = parseFactoryInstance(publicExample);
+    if (!publicParsed.valid) throw new Error("the public foreman's example instance is invalid");
+    const publicFactory = projectFactoryVariables(publicParsed.instance, []);
+    expect(publicFactory.ok && Object.keys(publicFactory.variables).sort()).toEqual(
       await variablesOf("factory"),
     );
     expect(backend.ok && Object.keys(backend.variables).sort()).toEqual(
@@ -385,6 +430,309 @@ describe("guardrails over the shipped Terraform modules (provisioning §Guardrai
     expect(archive.ok && Object.keys(archive.variables).sort()).toEqual(
       await variablesOf("archive"),
     );
+  });
+});
+
+/** The characters AWS accepts in a security group's description; a rule's are the same but `&`. */
+const GROUP_DESCRIPTION = /^[a-zA-Z0-9. _\-:/()#,@[\]+=&;{}!$*]*$/;
+const RULE_DESCRIPTION = /^[a-zA-Z0-9. _\-:/()#,@[\]+=;{}!$*]*$/;
+/** WAFv2's description pattern, for a web ACL, an IP set or any other WAF resource. */
+const WAF_DESCRIPTION = /^[\w+=:#@/\-,.][\w+=:#@/\-,.\s]+[\w+=:#@/\-,.]$/;
+
+/** The description pattern AWS applies to a resource of `type`, or undefined for none checked. */
+function descriptionPattern(type: string): RegExp | undefined {
+  if (type === "aws_security_group") return GROUP_DESCRIPTION;
+  if (/^aws_(vpc_)?security_group(_ingress|_egress)?_rule$/.test(type)) return RULE_DESCRIPTION;
+  return type.startsWith("aws_wafv2_") ? WAF_DESCRIPTION : undefined;
+}
+
+/** A `description` AWS checks, where it is and the characters it may hold. */
+interface Described {
+  readonly at: string;
+  readonly expression: string;
+  readonly pattern: RegExp;
+}
+
+/** `block`'s description and its inline rules', each with the pattern AWS applies. */
+function descriptionsOf(block: HclBlock, file: string, pattern: RegExp): Described[] {
+  const inline = block.body.blocks.filter(({ type }) => type === "ingress" || type === "egress");
+  return [
+    { at: block, pattern },
+    ...inline.map((rule) => ({ at: rule, pattern: RULE_DESCRIPTION })),
+  ].flatMap(({ at, pattern: allowed }) => {
+    const expression = expressionOf(at, "description");
+    return expression === undefined
+      ? []
+      : [{ at: `${file}:${at.line}`, expression, pattern: allowed }];
+  });
+}
+
+/**
+ * Every description of a security group, security group rule or WAF resource in the shipped
+ * Terraform, which AWS refuses only at apply when it holds another character.
+ */
+async function describedResources(): Promise<Described[]> {
+  const files = (await readdir(MODULES, { recursive: true }))
+    .filter((name) => name.endsWith(".tf"))
+    .sort();
+  const described: Described[] = [];
+  for (const name of files) {
+    const path = join(MODULES, name);
+    for (const block of parseHcl(await readFile(path, "utf8"), path).blocks) {
+      const pattern =
+        block.type === "resource" ? descriptionPattern(block.labels[0] ?? "") : undefined;
+      if (pattern !== undefined) described.push(...descriptionsOf(block, name, pattern));
+    }
+  }
+  return described;
+}
+
+/** Every top-level block of the module at `module`, a path under `assets/terraform`. */
+async function blocksOf(module: string): Promise<HclBlock[]> {
+  const directory = join(MODULES, module);
+  const files = (await readdir(directory)).filter((name) => name.endsWith(".tf")).sort();
+  const parsed = await Promise.all(
+    files.map(async (name) => {
+      const path = join(directory, name);
+      return parseHcl(await readFile(path, "utf8"), path).blocks;
+    }),
+  );
+  return parsed.flat();
+}
+
+const MODULE_DIRECTORIES = [
+  "factory",
+  "backend",
+  "archive",
+  ...["network", "host-identity", "hosts", "foreman-endpoint", "state-bucket", "log-archive"].map(
+    (module) => `modules/${module}`,
+  ),
+];
+
+/** The `resource` blocks of `type` in `blocks`. */
+const resources = (blocks: readonly HclBlock[], type: string) =>
+  blocks.filter((block) => block.type === "resource" && block.labels[0] === type);
+
+/** The one block of `type` labelled `labels` in `blocks`. */
+function only(blocks: readonly HclBlock[], type: string, ...labels: string[]): HclBlock {
+  const found = blocks.filter(
+    (block) => block.type === type && block.labels.join(".") === labels.join("."),
+  );
+  if (found.length !== 1) throw new Error(`no single ${type} ${labels.join(".")}`);
+  return found[0] as HclBlock;
+}
+
+/** The expression of `block`'s attribute `name`, or undefined. */
+const expressionOf = (block: HclBlock | undefined, name: string) =>
+  block?.body.attributes.find((attribute) => attribute.name === name)?.expression;
+
+/** The nested blocks of `type` in `block`. */
+const nested = (block: HclBlock | undefined, type: string) =>
+  block?.body.blocks.filter((child) => child.type === type) ?? [];
+
+/** Every resource of every shipped module, by module. */
+async function everyResource(type: string): Promise<{ module: string; block: HclBlock }[]> {
+  const all = await Promise.all(
+    MODULE_DIRECTORIES.map(async (module) =>
+      resources(await blocksOf(module), type).map((block) => ({ module, block })),
+    ),
+  );
+  return all.flat();
+}
+
+const PUBLIC_ONLY = "var.public_foreman == null ? 0 : 1";
+
+describe("a public foreman's front door (provisioning §Guardrails)", () => {
+  test("exists only for a public foreman: none of its resources without foreman.public", async () => {
+    const root = await blocksOf("factory");
+    expect(expressionOf(only(root, "module", "foreman_endpoint"), "count")).toBe(PUBLIC_ONLY);
+    const network = only(root, "module", "network");
+    expect(expressionOf(network, "secondary_subnet")).toStartWith(
+      "var.public_foreman == null ? null :",
+    );
+    const hosts = only(root, "module", "hosts");
+    expect(expressionOf(hosts, "foreman_public_listener")).toStartWith(
+      "var.public_foreman == null ? null :",
+    );
+    const subnets = await blocksOf("modules/network");
+    for (const name of ["aws_subnet.secondary", "aws_route_table_association.secondary"])
+      expect(expressionOf(only(subnets, "resource", ...name.split(".")), "count")).toBe(
+        "var.secondary_subnet == null ? 0 : 1",
+      );
+  });
+
+  test("the hosts' security group admits only the public listener, from the load balancer's group alone, and only for a public foreman", async () => {
+    // No inline ingress and no legacy rule resource anywhere: every ingress rule is read here.
+    for (const { block } of await everyResource("aws_security_group"))
+      expect(nested(block, "ingress")).toEqual([]);
+    expect(await everyResource("aws_security_group_rule")).toEqual([]);
+    const ingress = await everyResource("aws_vpc_security_group_ingress_rule");
+    const onHosts = ingress.filter(({ module }) => module === "modules/hosts");
+    expect(onHosts.map(({ block }) => block.labels.join("."))).toEqual([
+      "aws_vpc_security_group_ingress_rule.foreman_public",
+    ]);
+    const [rule] = onHosts.map(({ block }) => block);
+    expect(expressionOf(rule, "count")).toBe("var.foreman_public_listener == null ? 0 : 1");
+    expect(expressionOf(rule, "security_group_id")).toBe("var.security_group_id");
+    expect(expressionOf(rule, "ip_protocol")).toBe('"tcp"');
+    expect(expressionOf(rule, "from_port")).toBe("var.foreman_public_listener.port");
+    expect(expressionOf(rule, "to_port")).toBe("var.foreman_public_listener.port");
+    expect(expressionOf(rule, "referenced_security_group_id")).toBe(
+      "var.foreman_public_listener.source_security_group_id",
+    );
+    for (const source of ["cidr_ipv4", "cidr_ipv6", "prefix_list_id"])
+      expect(expressionOf(rule, source)).toBeUndefined();
+    // The group it admits is the load balancer's own.
+    const listener = expressionOf(
+      only(await blocksOf("factory"), "module", "hosts"),
+      "foreman_public_listener",
+    );
+    expect(listener).toContain(
+      "source_security_group_id = module.foreman_endpoint[0].security_group_id",
+    );
+    const endpoint = await blocksOf("modules/foreman-endpoint");
+    expect(expressionOf(only(endpoint, "output", "security_group_id"), "value")).toBe(
+      "aws_security_group.endpoint.id",
+    );
+    // Every other ingress rule is the load balancer's, on HTTPS.
+    for (const { block } of ingress.filter(({ module }) => module !== "modules/hosts")) {
+      expect(expressionOf(block, "security_group_id")).toBe("aws_security_group.endpoint.id");
+      expect(expressionOf(block, "from_port")).toBe("443");
+      expect(expressionOf(block, "to_port")).toBe("443");
+    }
+  });
+
+  test("the load balancer has one listener, HTTPS on 443 with the operator's certificate: no port 80 listener", async () => {
+    const listeners = await everyResource("aws_lb_listener");
+    expect(listeners.map(({ block }) => block.labels.join("."))).toEqual(["aws_lb_listener.https"]);
+    const [https] = listeners.map(({ block }) => block);
+    expect(expressionOf(https, "port")).toBe("443");
+    expect(expressionOf(https, "protocol")).toBe('"HTTPS"');
+    expect(expressionOf(https, "certificate_arn")).toBe("var.certificate_arn");
+    const endpoint = await blocksOf("modules/foreman-endpoint");
+    const balancer = only(endpoint, "resource", "aws_lb", "foreman");
+    expect(expressionOf(balancer, "internal")).toBe("false");
+    expect(expressionOf(balancer, "drop_invalid_header_fields")).toBe("true");
+    // The foreman's keep-alive outlasts it (tests/host/foreman-server.test.ts).
+    expect(expressionOf(balancer, "idle_timeout")).toBe(String(FOREMAN_ENDPOINT_IDLE_TIMEOUT_S));
+  });
+
+  test("the HTTPS listener's TLS policy is pinned: TLS 1.2 and 1.3 alone", async () => {
+    const [https] = (await everyResource("aws_lb_listener")).map(({ block }) => block);
+    expect(expressionOf(https, "ssl_policy")).toBe('"ELBSecurityPolicy-TLS13-1-2-Res-2021-06"');
+  });
+
+  test("only the MCP and OAuth paths reach the foreman, on its public port and health path; anything else is a 404", async () => {
+    const endpoint = await blocksOf("modules/foreman-endpoint");
+    const [https] = (await everyResource("aws_lb_listener")).map(({ block }) => block);
+    const fallback = nested(https, "default_action");
+    expect(fallback.map((action) => expressionOf(action, "type"))).toEqual(['"fixed-response"']);
+    expect(expressionOf(nested(fallback[0], "fixed_response")[0], "status_code")).toBe('"404"');
+    const rules = resources(endpoint, "aws_lb_listener_rule");
+    expect(rules.map((rule) => rule.labels[1])).toEqual(["foreman"]);
+    const [paths] = nested(nested(rules[0], "condition")[0], "path_pattern");
+    expect(stringList(expressionOf(paths, "values") ?? "")).toEqual([
+      "/mcp",
+      "/oauth/*",
+      "/.well-known/oauth-*",
+    ]);
+    const [action] = nested(rules[0], "action");
+    expect(expressionOf(action, "type")).toBe('"forward"');
+    expect(expressionOf(action, "target_group_arn")).toBe("aws_lb_target_group.foreman.arn");
+    const group = only(endpoint, "resource", "aws_lb_target_group", "foreman");
+    expect(expressionOf(group, "port")).toBe("var.target_port");
+    expect(expressionOf(group, "protocol")).toBe('"HTTP"');
+    expect(expressionOf(nested(group, "health_check")[0], "path")).toBe(`"${FOREMAN_HEALTH_PATH}"`);
+    const root = await blocksOf("factory");
+    const locals = root.filter((block) => block.type === "locals");
+    expect(locals.map((block) => expressionOf(block, "foreman_public_port"))).toEqual([
+      String(FOREMAN_PUBLIC_PORT),
+    ]);
+    expect(expressionOf(only(root, "module", "foreman_endpoint"), "target_port")).toBe(
+      "local.foreman_public_port",
+    );
+  });
+
+  test("the web ACL is associated with the load balancer, its managed groups and rate limit first, the admitted sources last before its default block", async () => {
+    const endpoint = await blocksOf("modules/foreman-endpoint");
+    const associations = resources(endpoint, "aws_wafv2_web_acl_association");
+    expect(associations.map((block) => block.labels[1])).toEqual(["foreman"]);
+    expect(expressionOf(associations[0], "count")).toBeUndefined();
+    expect(expressionOf(associations[0], "resource_arn")).toBe("aws_lb.foreman.arn");
+    expect(expressionOf(associations[0], "web_acl_arn")).toBe("aws_wafv2_web_acl.foreman.arn");
+    const acl = only(endpoint, "resource", "aws_wafv2_web_acl", "foreman");
+    expect(expressionOf(acl, "scope")).toBe('"REGIONAL"');
+    expect(
+      nested(acl, "default_action").map((action) => action.body.blocks.map((b) => b.type)),
+    ).toEqual([["block"]]);
+    const rules = nested(acl, "rule").map((rule) => ({
+      priority: Number(expressionOf(rule, "priority")),
+      statement: nested(rule, "statement")[0]?.body.blocks[0],
+      action: [...nested(rule, "action"), ...nested(rule, "override_action")][0]?.body.blocks[0]
+        ?.type,
+    }));
+    rules.sort((a, b) => a.priority - b.priority);
+    expect(
+      rules.map(({ statement, action }) => [
+        statement?.type,
+        stringLiteral(expressionOf(statement, "name") ?? "") ??
+          expressionOf(statement, "limit") ??
+          expressionOf(statement, "arn"),
+        action,
+      ]),
+    ).toEqual([
+      ["managed_rule_group_statement", "AWSManagedRulesAmazonIpReputationList", "none"],
+      ["managed_rule_group_statement", "AWSManagedRulesKnownBadInputsRuleSet", "none"],
+      ["managed_rule_group_statement", "AWSManagedRulesCommonRuleSet", "none"],
+      ["rate_based_statement", "1000", "block"],
+      ["ip_set_reference_statement", "aws_wafv2_ip_set.sources.arn", "allow"],
+    ]);
+    // A native MCP client's OAuth redirect_uri, http://127.0.0.1:<port>/..., is a URL with an
+    // IPv4 host, which the common rule set's two remote-file-inclusion rules would block on
+    // /oauth/*: those two alone are counted, and no other managed rule's action is overridden.
+    const overrides = rules.map(({ statement }) =>
+      nested(statement, "rule_action_override").map((override) => [
+        stringLiteral(expressionOf(override, "name") ?? ""),
+        nested(override, "action_to_use").map((use) => use.body.blocks.map((b) => b.type)),
+      ]),
+    );
+    expect(overrides).toEqual([
+      [],
+      [],
+      [
+        ["GenericRFI_QUERYARGUMENTS", [["count"]]],
+        ["GenericRFI_BODY", [["count"]]],
+      ],
+      [],
+      [],
+    ]);
+    const rate = rules[3]?.statement;
+    expect(expressionOf(rate, "aggregate_key_type")).toBe('"IP"');
+    expect(expressionOf(rate, "evaluation_window_sec")).toBe("300");
+    // Every source when factory.json admits every one: WAF takes no /0, so both halves of IPv4.
+    const sources = only(endpoint, "resource", "aws_wafv2_ip_set", "sources");
+    expect(expressionOf(sources, "addresses")).toBe("local.waf_sources");
+    expect(resources(endpoint, "aws_wafv2_web_acl_logging_configuration")).toEqual([]);
+  });
+
+  test("the hosts' read policy lists the client secret only for a public foreman, and never the admin client", async () => {
+    const identity = only(await blocksOf("factory"), "module", "host_identity");
+    expect(expressionOf(identity, "secret_arns")).toContain(
+      "var.public_foreman == null ? [] : [var.public_foreman.client_secret_arn]",
+    );
+    const admin = "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/ts-admin-XyZ123";
+    for (const document of [example, publicExample]) {
+      const parsed = parseFactoryInstance({
+        ...document,
+        tailscale: { ...document.tailscale, admin_client_secret: admin },
+      });
+      if (!parsed.valid) throw new Error("the example instance is invalid");
+      const projection = JSON.stringify(projectFactoryVariables(parsed.instance, []));
+      expect(projection).not.toContain("ts-admin");
+      expect(projection.includes(publicExample.foreman.public.identity.client_secret_secret)).toBe(
+        document === publicExample,
+      );
+    }
   });
 });
 

@@ -26,7 +26,8 @@ export function hostName(factoryId: FactoryId, hostKey: HostKey): string {
 /**
  * A public foreman's load balancer, its target group and its WAF web ACL, each
  * `<factory ID>-foreman`: 28 characters at most, within the 32 a load balancer's and a target
- * group's names allow. Reserved: no release creates them yet.
+ * group's names allow. `modules/foreman-endpoint` builds them; `just terraform-check` holds its
+ * plans to this name.
  */
 export function foremanEndpointName(factoryId: FactoryId): string {
   return namespaced(factoryId, "foreman");

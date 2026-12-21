@@ -392,8 +392,35 @@ const identityRule = object(
 );
 
 const domainNameRule = pattern(DOMAIN_NAME, "must be a domain name like foreman.example.com");
+/** A well-formed IPv4 CIDR block's network address, in dotted decimal without leading zeros. */
+function networkAddress(block: string): string {
+  const { first } = cidrRange(block);
+  return [24, 16, 8, 0].map((shift) => Math.floor(first / 2 ** shift) % 256).join(".");
+}
+
+/**
+ * An admitted source: an IPv4 CIDR block, prefix /1 or longer, since AWS WAF's IP sets refuse /0,
+ * written as its network address, host bits zero and no leading zeros, since the hosts' ingress
+ * rule refuses any other at plan; absent `allowed_cidrs` admits every source.
+ */
+const admittedSourceRule: Rule = (value, path, issues) => {
+  const before = issues.length;
+  pattern(IPV4_CIDR, IPV4_CIDR_MESSAGE)(value, path, issues);
+  if (issues.length > before) return;
+  const block = value as string;
+  if (block.endsWith("/0"))
+    issues.push({
+      path,
+      message: "must have a prefix of at least /1: leave allowed_cidrs out to admit every source",
+    });
+  else if (block.split("/")[0] !== networkAddress(block))
+    issues.push({
+      path,
+      message: "must be written as its network address: host bits zero, no leading zeros",
+    });
+};
 const allowedCidrsRule = nonEmptyArrayOf(
-  pattern(IPV4_CIDR, IPV4_CIDR_MESSAGE),
+  admittedSourceRule,
   "must list at least one IPv4 CIDR block",
 );
 

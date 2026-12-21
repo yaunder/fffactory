@@ -4,7 +4,9 @@
 
 - `terraform/` checks the shipped modules with `support/hcl.ts`, a structural HCL reader, and
   `support/terraform-guardrails.ts`, the D5 guardrails, against the real modules and against
-  deliberately broken modules in `terraform/fixtures/`. Running the modules
+  deliberately broken modules in `terraform/fixtures/`, every security group and WAF
+  description against the characters AWS accepts, and a public foreman's front door to
+  each of its protections, reading the modules' blocks. Running the modules
   with the managed Terraform is `scripts/terraform-check.ts` (`just terraform-check`, in CI).
 - `steps/` checks the install steps: one script per shell step in `INSTALL_STEPS`, `bash -n` and
   executable, no marker polling or v1 inputs, jq's re-evaluation markers, `packages.sh`'s

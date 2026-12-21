@@ -638,8 +638,10 @@ so they are never loaded.
 With `public` in its configuration ([§Its configuration](#its-configuration)),
 the foreman also listens on its host's private VPC IPv4 address, on port 6769
 (`FOREMAN_PUBLIC_PORT`), and nowhere else: never every address. The
-factory's load balancer is to forward there; until it does, the listener is
-reachable only inside the VPC. Before anything listens, once it has the
+factory's load balancer forwards the MCP and OAuth paths there, and the hosts'
+security group admits that port from the load balancer alone
+([provisioning §A public foreman's front door](provisioning.md#a-public-foremans-front-door)).
+Before anything listens, once it has the
 tailnet address, serve asks for:
 
 - the host's private address, of EC2's instance metadata by IMDSv2
@@ -667,6 +669,12 @@ then stopped again: a public foreman serves on both addresses or on neither.
 Serving, it prints a second line, `fffactory host foreman serve: serving its
 public MCP at http://ADDRESS:6769/mcp`. Without `public` none of this is
 asked, and serve is as it was.
+
+The public listener keeps an idle keep-alive connection 300 s, answering
+`Keep-Alive: timeout=300` (mcp-proxy's default, which fastmcp offers no option
+to change), longer than its load balancer's idle timeout,
+`FOREMAN_ENDPOINT_IDLE_TIMEOUT_S`, as AWS requires
+([provisioning §A public foreman's front door](provisioning.md#a-public-foremans-front-door)).
 
 The public listener serves the same three tools, `/health` and `/ping`, and,
 alone, the OAuth routes of fastmcp's `GoogleProvider` (`googleSignIn` in
@@ -913,7 +921,7 @@ more, a browser page refused asking nothing, the seam given the request's
 address and headers; health and `/ping` answering without
 identity, `/ready` not served; listening on the address given alone and a taken port refused;
 a public listener on another loopback address with fastmcp's `GoogleProvider`:
-its OAuth metadata naming `https://<domain_name>/mcp`, none of it or of the
+its keep-alive longer than `FOREMAN_ENDPOINT_IDLE_TIMEOUT_S`, its OAuth metadata naming `https://<domain_name>/mcp`, none of it or of the
 OAuth routes on the tailnet listener, no sign-in or a forged token a 401 with
 the protected-resource metadata in fffactory's words, a browser page refused
 asking nothing, a Workspace account signing in over its routes (Google's token

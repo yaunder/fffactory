@@ -41,7 +41,7 @@ const valid: Record<string, unknown>[] = [
   example,
   publicExample,
   publicForeman(),
-  publicForeman({ allowed_cidrs: ["203.0.113.0/24", "0.0.0.0/0"] }),
+  publicForeman({ allowed_cidrs: ["203.0.113.0/24", "0.0.0.0/1", "10.0.0.0/10"] }),
   publicForeman({ identity: { ...IDENTITY, client_secret_secret: ARN } }),
   publicForeman({ domain_name: "xn--bcher-kva.example" }),
   { schema_version: 2, network: SECONDARY },
@@ -183,7 +183,8 @@ const invalid: Record<string, unknown>[] = [
   { schema_version: 2, log_archive: { enabled: "true" } },
   { schema_version: 2, log_archive: { enabled: true, bucket: "example-logs" } },
   // A public foreman (instance-configuration §Public foreman): its structure; the certificate's
-  // Region and account, and the second subnet's zone and block, are the domain's alone.
+  // Region and account, an admitted block's network address, and the second subnet's zone and
+  // block, are the domain's alone.
   publicForeman({}, {}),
   publicForeman({}, { secondary_availability_zone: "us-east-1b" }),
   { schema_version: 2, hosts: [{ key: "a" }], foreman: { host: "a", public: PUBLIC } },
@@ -201,6 +202,8 @@ const invalid: Record<string, unknown>[] = [
   publicForeman({ certificate_arn: "arn:aws:acm:us-east-1:123456789012:certificate/x" }),
   publicForeman({ allowed_cidrs: [] }),
   publicForeman({ allowed_cidrs: ["203.0.113.0"] }),
+  publicForeman({ allowed_cidrs: ["0.0.0.0/0"] }),
+  publicForeman({ allowed_cidrs: ["203.0.113.0/24", "10.0.0.0/0"] }),
   publicForeman({ allowed_cidrs: "203.0.113.0/24" }),
   publicForeman({ identity: { ...IDENTITY, kind: "google" } }),
   publicForeman({ identity: { ...IDENTITY, kind: undefined } }),

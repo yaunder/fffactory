@@ -83,7 +83,7 @@ earlier document.
 | `foreman.public` | Optional; the foreman reachable from the internet, signing in one Google Workspace. Absent, it is reached on the tailnet alone. Requires `domain_name`, `certificate_arn` and `identity`. See [Public foreman](#public-foreman). |
 | `foreman.public.domain_name` | The name the foreman is reached by: a lowercase DNS name of two or more labels, never an IP address. |
 | `foreman.public.certificate_arn` | An ACM certificate ARN, `arn:aws:acm:REGION:ACCOUNT:certificate/ID`, in `aws.region` and `aws.account_id`. |
-| `foreman.public.allowed_cidrs[]` | Optional; the only source IPv4 CIDR blocks admitted, at least one. Absent, every source is. |
+| `foreman.public.allowed_cidrs[]` | Optional; the only source IPv4 CIDR blocks admitted, at least one, each of prefix `/1` or longer and written as its network address. Absent, every source is. |
 | `foreman.public.identity` | Who may sign in. Requires `kind`, exactly `google_workspace`, `hosted_domain`, a domain name as `domain_name` is, and `client_id`, a Google OAuth client ID ending in `.apps.googleusercontent.com`. |
 | `foreman.public.identity.client_secret_secret` | Secret reference to the Google OAuth client's secret ([secrets](secrets.md#the-public-foremans-google-client)). Required for completeness. |
 | `foreman.dispatch` | Desired dispatch settings: `enabled` (boolean), `interval` (see below), and the launch settings `provider`, `model` and `mode` (non-blank strings). When enabled, every one is required; no runtime default is applied. Any other field is refused as unrecognized, the Paseo schedule's `cron`, `timezone` and `cwd` among them, which schema version 1 had ([#220](https://github.com/yaunder/fffactory/issues/220)). |
@@ -251,7 +251,12 @@ writes none of these fields.
   Whether the certificate covers `domain_name` is AWS's to check.
 - `allowed_cidrs`, when present, lists the only sources admitted, at least
   one: an empty list would admit no one, so it is refused rather than read as
-  either.
+  either. A block of prefix `/0`, `0.0.0.0/0` say, is refused too, naming the
+  entry by its path: AWS WAF's IP sets refuse it, but only at apply. To admit
+  every source, leave `allowed_cidrs` out. A block not written as its network
+  address is refused the same way, host bits set (`198.51.100.7/24` for
+  `198.51.100.0/24`) or an octet with a leading zero (`010.0.0.0/8` for
+  `10.0.0.0/8`): the hosts' security group rule refuses it, but only at plan.
 - `identity.kind` names the provider, `google_workspace` alone in this
   release; another is added by a release, with no new schema version.
   `hosted_domain` is the Workspace's primary domain, one alone, and
@@ -273,18 +278,21 @@ This release reads and validates these fields, `secret set` stores the
 client secret, and the foreman's host is told them, all but the certificate,
 in its projection and its configuration
 ([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)):
-declaring them changes that host's configuration alone, which apply installs.
+declaring them changes that host's configuration, which apply installs, and
+the factory's infrastructure, below.
 The foreman then also listens on its host's private address, signing accounts
 in with Google ([foreman §The public listener](foreman.md#the-public-listener)).
-No Terraform input carries them yet: no load balancer forwards to that
-listener, and the hosts' role cannot read the client secret, so the foreman's
-service cannot start and apply's foreman step fails its health check. The
-factory otherwise plans and applies as it would without them. The names its AWS
-resources will take are reserved
-([provisioning §Names](provisioning.md#names)). The JSON Schema holds the
-fields' formats, the pair set together and a public foreman's need of both; the
-certificate's Region and account, the zone and the block are validation's
-alone.
+The factory's Terraform builds its front door from them: the second public
+subnet, an internet-facing load balancer serving `certificate_arn` and
+forwarding the MCP and OAuth paths to that listener, admitting `allowed_cidrs`
+alone when set, behind a WAF web ACL, and the hosts' role reading the client
+secret ([provisioning §A public foreman's front door](provisioning.md#a-public-foremans-front-door)).
+`domain_name` and the rest of `identity` reach no Terraform input: the
+operator points `domain_name` at the load balancer, and fffactory manages no
+DNS. Without `foreman.public`, `network.secondary_*` alone builds nothing. The
+JSON Schema holds the fields' formats, the pair set together and a public
+foreman's need of both; the certificate's Region and account, an admitted
+block's network address, the zone and the block are validation's alone.
 
 ### Secret references
 
@@ -372,7 +380,8 @@ Validation reports every issue, each with a field path such as `factory_id`,
   that is not a domain name, a `certificate_arn` that is not an ACM
   certificate ARN or names another Region than `aws.region` or another account
   than `aws.account_id`, an empty `allowed_cidrs` or an entry that is not an
-  IPv4 CIDR block, and a `client_id` not ending in
+  IPv4 CIDR block, is one of prefix `/0` or is not written as its network
+  address, and a `client_id` not ending in
   `.apps.googleusercontent.com`;
 - a public foreman without both `network.secondary_*` fields, one of them
   without the other, a `network.secondary_availability_zone` equal to
@@ -574,7 +583,7 @@ host's lanes go with its entry), `tests/cli/schema-version.test.ts`
 (every command but `upgrade` refuses a schema-1 document, before AWS, leaving it
 as it is), `tests/domain/initialization.test.ts`,
 `tests/domain/resource-naming.test.ts` (the log archive's bucket name, and a
-public foreman's reserved names),
+public foreman's resource names),
 `tests/cli/teardown.test.ts` (a state bucket named as the log archive refused
 before teardown reads anything of AWS, the archive left in place),
 `tests/application/resolve-instance.test.ts`,

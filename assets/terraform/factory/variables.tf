@@ -1,6 +1,7 @@
 # Every input is projected from factory.json by fffactory (src/application/
-# project-terraform-inputs.ts); none has a default, so factory.json stays the only source.
-# The validations repeat factory.json's rules as a second line of defence.
+# project-terraform-inputs.ts); none has a default but public_foreman's null, which supplies no
+# value, so factory.json stays the only source. The validations repeat factory.json's rules as a
+# second line of defence.
 
 variable "factory_id" {
   description = "Permanent factory ID; every resource name starts with it."
@@ -157,5 +158,58 @@ variable "archive_bucket" {
   validation {
     condition     = var.archive_bucket == null || var.archive_bucket == "${var.factory_id}-logs-${var.account_id}-${var.region}-an"
     error_message = "archive_bucket must be null or the derived <factory_id>-logs-<account_id>-<region>-an."
+  }
+}
+
+variable "public_foreman" {
+  description = "factory.json's foreman.public, as its front door needs it: the foreman's host (foreman.host), its certificate, the sources it admits (null for every one), its Google client secret, which the hosts may then read, and the second public subnet (network.secondary_*). Null when factory.json declares no public foreman: fffactory then leaves it out of the inputs, which stay as they were before one could be declared, and the factory has no front door."
+  type = object({
+    host                         = string
+    certificate_arn              = string
+    allowed_cidrs                = list(string)
+    client_secret_arn            = string
+    secondary_availability_zone  = string
+    secondary_public_subnet_cidr = string
+  })
+  default = null
+
+  validation {
+    condition     = var.public_foreman == null ? true : contains(keys(var.hosts), var.public_foreman.host)
+    error_message = "public_foreman.host must be a declared host key."
+  }
+
+  validation {
+    condition     = var.public_foreman == null ? true : can(regex("^arn:aws[a-z-]*:acm:${var.region}:${var.account_id}:certificate/[A-Za-z0-9-]+$", var.public_foreman.certificate_arn))
+    error_message = "public_foreman.certificate_arn must be an ACM certificate in the factory Region and account."
+  }
+
+  validation {
+    condition     = var.public_foreman == null ? true : var.public_foreman.allowed_cidrs == null ? true : length(var.public_foreman.allowed_cidrs) > 0 && alltrue([for cidr in var.public_foreman.allowed_cidrs : can(cidrnetmask(cidr)) && !endswith(cidr, "/0")])
+    error_message = "public_foreman.allowed_cidrs must be null or IPv4 CIDR blocks of prefix /1 or longer, at least one."
+  }
+
+  validation {
+    condition     = var.public_foreman == null ? true : var.public_foreman.allowed_cidrs == null ? true : alltrue([for cidr in var.public_foreman.allowed_cidrs : try("${cidrhost(cidr, 0)}/${tonumber(split("/", cidr)[1])}" == cidr, false)])
+    error_message = "public_foreman.allowed_cidrs must each be written as its network address: host bits zero, no leading zeros."
+  }
+
+  validation {
+    condition     = var.public_foreman == null ? true : can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$", var.public_foreman.client_secret_arn))
+    error_message = "public_foreman.client_secret_arn must be a Secrets Manager secret ARN."
+  }
+
+  validation {
+    condition     = var.public_foreman == null ? true : can(regex("^arn:[a-z-]+:secretsmanager:${var.region}:${var.account_id}:secret:", var.public_foreman.client_secret_arn))
+    error_message = "public_foreman.client_secret_arn must be a secret in the factory Region and account."
+  }
+
+  validation {
+    condition     = var.public_foreman == null ? true : can(regex("^${var.region}[a-z]$", var.public_foreman.secondary_availability_zone)) && var.public_foreman.secondary_availability_zone != var.availability_zone
+    error_message = "public_foreman.secondary_availability_zone must be another zone of the factory Region than availability_zone."
+  }
+
+  validation {
+    condition     = var.public_foreman == null ? true : can(cidrnetmask(var.public_foreman.secondary_public_subnet_cidr))
+    error_message = "public_foreman.secondary_public_subnet_cidr must be an IPv4 CIDR block."
   }
 }

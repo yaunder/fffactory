@@ -1286,9 +1286,36 @@ describe("a public foreman (instance-configuration §Public foreman)", () => {
 
   describe("allowed_cidrs, when present, lists IPv4 CIDR blocks", () => {
     test("accepts several blocks", () => {
-      const cidrs = ["203.0.113.0/24", "198.51.100.7/32", "0.0.0.0/0"];
+      const cidrs = ["203.0.113.0/24", "198.51.100.7/32", "0.0.0.0/1"];
       expect(parseFactoryInstance(withPublic({ allowed_cidrs: cidrs })).valid).toBe(true);
     });
+
+    test.each(["0.0.0.0/0", "10.0.0.0/0"])(
+      "refuses the prefix /0 in %p, which AWS WAF refuses: absent admits every source",
+      (cidr) => {
+        const document = withPublic({ allowed_cidrs: ["198.51.100.0/24", cidr] });
+        expect(unechoed(document, cidr)).toEqual([
+          {
+            path: "foreman.public.allowed_cidrs[1]",
+            message:
+              "must have a prefix of at least /1: leave allowed_cidrs out to admit every source",
+          },
+        ]);
+      },
+    );
+
+    test.each(["198.51.100.7/24", "203.0.113.1/31", "10.1.0.0/8", "010.0.0.0/8", "10.0.0.00/24"])(
+      "refuses %p, not written as its network address, which AWS refuses only at plan",
+      (cidr) => {
+        const document = withPublic({ allowed_cidrs: ["203.0.113.0/24", cidr] });
+        expect(unechoed(document, cidr.split("/")[0] as string)).toEqual([
+          {
+            path: "foreman.public.allowed_cidrs[1]",
+            message: "must be written as its network address: host bits zero, no leading zeros",
+          },
+        ]);
+      },
+    );
 
     test("refuses an empty list: absent admits every source, an empty one would admit none", () => {
       expect(issuesFor(withPublic({ allowed_cidrs: [] }))).toEqual([

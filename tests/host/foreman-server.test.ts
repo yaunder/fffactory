@@ -16,7 +16,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -27,6 +27,7 @@ import {
   type ConfiguredTarget,
   type DispatchStatus,
   FOREMAN_CONFIGURATION,
+  FOREMAN_ENDPOINT_IDLE_TIMEOUT_S,
   type ForemanConfiguration,
   foremanConfigurationText,
   type TargetRuns,
@@ -530,7 +531,31 @@ async function consoleDuring<T>(during: () => Promise<T>): Promise<{ result: T; 
   }
 }
 
+/** The `Keep-Alive` header's `timeout`, in seconds, of a keep-alive request to `host:port`'s `/health`. */
+function keepAliveOf(host: string, port: number): Promise<number | undefined> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, host);
+    let head = "";
+    socket.on("error", reject);
+    socket.on("data", (chunk) => {
+      head += chunk.toString();
+      if (!head.includes("\r\n\r\n")) return;
+      socket.destroy();
+      const timeout = /^keep-alive:\s*timeout=(\d+)/im.exec(head)?.[1];
+      resolve(timeout === undefined ? undefined : Number(timeout));
+    });
+    socket.write(`GET /health HTTP/1.1\r\nHost: ${host}\r\nConnection: keep-alive\r\n\r\n`);
+  });
+}
+
 describe("the public listener (foreman §The MCP surface, §Authorization)", () => {
+  test("keeps an idle connection open longer than its load balancer's idle timeout: no 502 on reuse", async () => {
+    const { base } = await publicServing();
+    const { hostname, port } = new URL(base);
+    const keepAlive = await keepAliveOf(hostname, Number(port));
+    expect(keepAlive).toBeGreaterThan(FOREMAN_ENDPOINT_IDLE_TIMEOUT_S);
+  });
+
   test("serves the OAuth metadata, the resource https://<domain_name>/mcp", async () => {
     const { base } = await publicServing();
     const resource = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);

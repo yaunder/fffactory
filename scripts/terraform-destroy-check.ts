@@ -4,7 +4,8 @@
  * destroy plans, not hand-written JSON.
  *
  * Each case plans the factory root in destroy mode from a synthesized state
- * (`terraform-state-fixture.ts`) of the example with one host or two, from an empty state, or
+ * (`terraform-state-fixture.ts`) of the example with one host or two, or one host and a public
+ * foreman's front door (`examples/factory-public-foreman.json`'s), from an empty state, or
  * from a state that records root outputs but no resource (the one-host state stripped of its
  * resources, as the PR #89 review reproduced it), as teardown plans it: the recorded host keys
  * read through the provisioner's `output`, factory.json projected with
@@ -21,6 +22,7 @@
  */
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import publicExample from "../examples/factory-public-foreman.json";
 import { projectFactoryVariables } from "../src/application/project-terraform-inputs";
 import type { FactoryInstance, HostKey } from "../src/domain/instance";
 import {
@@ -62,6 +64,8 @@ interface DestroyCase {
   readonly hosts: readonly HostKey[];
   /** The state holds the root outputs, as with `ONE_HOST`, and no resource. */
   readonly outputsOnly?: true;
+  /** The foreman is public, as in `examples/factory-public-foreman.json`: its front door too. */
+  readonly publicForeman?: true;
 }
 
 const ONE_HOST = ["builder-1" as HostKey];
@@ -73,6 +77,12 @@ const CASES: readonly DestroyCase[] = [
     label: "2-hosts",
     hosts: ["builder-1" as HostKey, "builder-2" as HostKey],
   },
+  {
+    title: "one host and a public foreman's front door",
+    label: "public",
+    hosts: ONE_HOST,
+    publicForeman: true,
+  },
   { title: "an empty state", label: "empty", hosts: [] },
   { title: "a state with only root outputs", label: "outputs-only", hosts: [], outputsOnly: true },
 ];
@@ -80,14 +90,21 @@ const CASES: readonly DestroyCase[] = [
 /**
  * The fixture's factory.json, the removal check's several hosts but only `hosts`, and the
  * foreman only while its host is kept: factory.json may not place it on an undeclared host.
+ * With `publicForeman`, the foreman is public and the second subnet declared, as in
+ * `examples/factory-public-foreman.json`.
  */
-function fixtureInstance(context: RemovalCheckContext, hosts: readonly HostKey[]): FactoryInstance {
+function fixtureInstance(
+  context: RemovalCheckContext,
+  { hosts, publicForeman }: Pick<DestroyCase, "hosts" | "publicForeman">,
+): FactoryInstance {
   const { foreman, ...document } = fixtureDocument(context, "several");
   const placed = isJson(foreman) && hosts.includes(foreman.host as HostKey);
+  const made = publicForeman === true && placed ? publicExample : undefined;
   return parsed({
     ...document,
     hosts: (document.hosts as Json[]).filter((host) => hosts.includes(host.key as HostKey)),
-    ...(placed ? { foreman } : {}),
+    ...(placed ? { foreman: made === undefined ? foreman : { ...foreman, ...made.foreman } } : {}),
+    ...(made === undefined ? {} : { network: made.network }),
   });
 }
 
@@ -292,7 +309,7 @@ function changeProblems(
 /** The case's report lines and problems, its state already in place. */
 async function checkCase(context: RemovalCheckContext, destroyCase: DestroyCase) {
   const { hosts, title, label } = destroyCase;
-  const instance = fixtureInstance(context, hosts);
+  const instance = fixtureInstance(context, destroyCase);
   const { shown, changes, recorded, outputs } = await destroyPlan(context, label, instance);
   const readable = resourceChanges(shown);
   const outputChanging = outputChanges(shown);
@@ -337,9 +354,12 @@ async function placeState(
     await rm(statePath, { force: true });
     return;
   }
-  const projection = projectFactoryVariables(fixtureInstance(context, synthesized), []);
+  const projection = projectFactoryVariables(
+    fixtureInstance(context, { hosts: synthesized, publicForeman: destroyCase.publicForeman }),
+    [],
+  );
   if (!projection.ok) throw new Error(`The ${destroyCase.title} destroy fixture does not project`);
-  const state = await synthesizedState(fixture, `destroy-fixture-${synthesized.length}`, {
+  const state = await synthesizedState(fixture, `destroy-fixture-${destroyCase.label}`, {
     ...projection.variables,
   });
   if (destroyCase.outputsOnly === true) await writeFile(statePath, outputsOnlyState(state));

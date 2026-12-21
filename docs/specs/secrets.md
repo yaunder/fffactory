@@ -66,11 +66,14 @@ takes it: setting it never leaves the document invalid. A public foreman is
 complete only once it is set
 ([instance configuration §Completeness](instance-configuration.md#completeness)).
 `secret set` stores it as it stores every other secret, and setting it again
-rotates it. Nothing reads it in this release: the foreman's host projection
-and configuration carry its reference, never its value
-([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)),
-but no Terraform input carries it, so the hosts' IAM policy does not allow
-reading it yet.
+rotates it. The foreman reads it at start with the instance role
+([foreman §The public listener](foreman.md#the-public-listener)); its host
+projection and configuration carry its reference, never its value
+([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)).
+The factory's Terraform inputs carry that reference too, so the hosts' shared
+IAM role may read it, every host's, as each may read every Paseo password
+([provisioning §A public foreman's front door](provisioning.md#a-public-foremans-front-door),
+[#64](https://github.com/yaunder/fffactory/issues/64)).
 
 ### The Tailscale admin client
 

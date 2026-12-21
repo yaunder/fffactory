@@ -25,20 +25,29 @@
   factory root without hosts, an empty factory: no instance, the shared infrastructure kept, the
   hosts' policy allowing only the Tailscale enrollment key; with every credential reference set,
   the hosts' policy allowing exactly the enrollment key, the Paseo password and those
-  references; and without `log_archive`, the hosts' role holding only `read_secrets`.
+  references; and without `log_archive`, the hosts' role holding only `read_secrets`. Its public
+  foreman check requires the example's factory plans to hold exactly `PRIVATE_FACTORY_RESOURCES`,
+  the resources they held before a public foreman could be declared, and plans
+  `examples/factory-public-foreman.json` for both factory IDs, admitting its block and every
+  source, each holding exactly those and the front door's (`publicForemanProblems`), then requires
+  the factory root to refuse one admitting a `/0` block, which WAF refuses only at apply, or a
+  block not written as its network address, which the ingress rule refuses only at plan
+  (`refusedSourcesCheck`).
 - `terraform-check.ts` last checks `worker terminate`'s scoped removal rule against real
   Terraform removal plans (`terraform-removal-check.ts`): states for several hosts (two with
   their own Paseo passwords, one sharing another's) and for one, every host with a password
   as completeness requires, synthesized offline by `terraform-state-fixture.ts` (each `-refresh=false` plan's
   resources written into a local state, unknown values filled with fake but well-formed IDs,
-  until Terraform plans no resource change; that last plan, changing only outputs, applied
+  a create waiting while a reference it is configured with is unknown, until Terraform plans no
+  resource change; that last plan, changing only outputs, applied
   with no API call), each removal planned as fffactory plans it but with `-refresh=false`,
   its JSON judged by `removalPlanRefusal`. Its provisioner calls (`showPlan`, `output`) run in the
   FFFactory cache, as fffactory's do. Add a case there whenever the rule or the modules
   change what a removal plans.
 - `terraform-check.ts` then checks teardown's guarded destroy plan rule against real
   `plan -destroy` plans (`terraform-destroy-check.ts`), in the removal check's tree and state
-  file: states with one host and with two, synthesized the same way, an empty state, and the
+  file: states with one host, with two, and with one host and a public foreman's front door,
+  synthesized the same way, an empty state, and the
   one-host state stripped to its root outputs, each plan deleting every managed resource and
   root output of its prior state and nothing else, its exit code agreeing (`destroyPlanMismatch`),
   passed by `destroyPlanRefusal` with the state's instances listed and refused with none,

@@ -373,6 +373,16 @@ export function tailnetListenAddress(text: string): string | undefined {
 export const FOREMAN_PUBLIC_PORT = 6769;
 
 /**
+ * The idle timeout, in seconds, of a public foreman's load balancer (`modules/foreman-endpoint`'s
+ * `idle_timeout`). AWS requires the target's keep-alive to outlast it, or the load balancer may
+ * reuse a connection the foreman has just closed and answer 502: the public listener keeps an
+ * idle connection 300 s (mcp-proxy's default, which fastmcp gives no option to change). fastmcp
+ * pings an open MCP session every 5 s and a tool answers within seconds, so no stream idles this
+ * long.
+ */
+export const FOREMAN_ENDPOINT_IDLE_TIMEOUT_S = 240;
+
+/**
  * The address a public foreman's second listener listens on, from what instance metadata reports
  * as the host's private IPv4 address (`local-ipv4`): exactly one unicast IPv4 address. Anything
  * else, every address (0.0.0.0/8), loopback, link-local, multicast or broadcast, an IPv6 address
