@@ -1010,7 +1010,8 @@ fffactory validate
 It stores the client secret as `FACTORY_ID/foreman-google-client` and writes
 its ARN into `foreman.public.identity.client_secret_secret`. The foreman reads
 it at start with the hosts' instance role; it never reaches factory.json, a
-plan or a log.
+plan or a log. To rotate it later, run the same command, then plan and apply:
+the foreman reads the new value only when apply restarts it.
 
 **Done when** validate prints `Complete: nothing further is needed.`
 

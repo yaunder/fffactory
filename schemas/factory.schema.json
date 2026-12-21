@@ -205,7 +205,7 @@
           "description": "The only sources admitted, each prefix /1 or longer (AWS WAF refuses /0) and written as its network address, host bits zero and no leading zeros (validation alone checks this). Absent, every source is.",
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/ipv4Cidr", "not": { "pattern": "/0$" } }
+          "items": { "$ref": "#/$defs/ipv4Cidr", "not": { "type": "string", "pattern": "/0$" } }
         },
         "identity": {
           "description": "Who may sign in: the accounts of one Google Workspace, through its own OAuth client.",
