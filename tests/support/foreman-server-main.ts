@@ -16,6 +16,9 @@ const started = await startForemanServer({
     dispatchStatus: async () => {
       throw new Error("not read");
     },
+    blockedWork: async () => {
+      throw new Error("not read");
+    },
   },
   authorize: async () => ({ ok: true, login: "operator@example.com" }),
   host: "127.0.0.1",

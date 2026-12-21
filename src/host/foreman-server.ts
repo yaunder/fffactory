@@ -2,17 +2,17 @@
  * The foreman's MCP server (`docs/specs/foreman.md` §The MCP surface, §Authorization): the driving
  * adapter `fffactory host foreman serve` runs as `factory` on the foreman's host. fastmcp over
  * streamable HTTP, bound to the host's tailnet IPv4 address on `FOREMAN_PORT` and nowhere else,
- * serving three read-only tools that answer from the foreman's reads (`foreman-read.ts`), each
- * reading every target afresh, the run reads every repository's open pull requests too, and a
- * health endpoint of its own (fastmcp's would also serve `/ready`, the open sessions' count, to
- * any peer). Every MCP request is authorized through the authorization seam (`peer-identity.ts`)
- * by its peer's address; a request from a browser page is refused before it. fastmcp is imported
- * only once a server starts, so no other command loads it, and logs nothing: what it would say can
- * carry a peer's request. Its transport, mcp-proxy, is not given that logger and writes its own
- * lines (a session's log ID, the first 8 hex characters of the SHA-256 of its session ID, a
- * reconnecting client's `Last-Event-ID`, and its own errors, which can quote part of a malformed
- * request body) to standard output and error, the service's journal; no password passes through
- * the server.
+ * serving four read-only tools that answer from the foreman's reads (`foreman-read.ts`), each
+ * reading every target afresh, the run reads and blocked work every repository's open pull requests
+ * too, and a health endpoint of its own (fastmcp's would also serve `/ready`, the open sessions'
+ * count, to any peer). Every MCP request is authorized through the authorization seam
+ * (`peer-identity.ts`) by its peer's address; a request from a browser page is refused before it.
+ * fastmcp is imported only once a server starts, so no other command loads it, and logs nothing:
+ * what it would say can carry a peer's request. Its transport, mcp-proxy, is not given that logger
+ * and writes its own lines (a session's log ID, the first 8 hex characters of the SHA-256 of its
+ * session ID, a reconnecting client's `Last-Event-ID`, and its own errors, which can quote part of
+ * a malformed request body) to standard output and error, the service's journal; no password passes
+ * through the server.
  */
 import type { FastMCP } from "fastmcp";
 import { type ConfiguredTarget, FOREMAN_PORT, type ForemanConfiguration } from "../domain/foreman";
@@ -34,7 +34,7 @@ import { type Authorize, type PeerIdentities, tailnetAuthorization } from "./pee
 import { INSTANCE_ROLE_AWS_ENV } from "./secret-value";
 import { type TailnetAddress, tailscaled } from "./tailscaled";
 
-/** The three read-only tools and what each tells its caller, the only ones the foreman serves. */
+/** The four read-only tools and what each tells its caller, the only ones the foreman serves. */
 export const FOREMAN_TOOLS = {
   runs_across_workers:
     "Every worker's agents: each one's ID and state, the work and lane dispatch launched it for when reported, its workspace (branch, base and project) when reported, and its pr: the open pull request headed by its branch in its repository (number, title, branch, URL, author, draft), none, or unknown with why when its repository's pull requests could not be listed. A worker the foreman cannot read is unknown with its reason, never an empty list.",
@@ -42,6 +42,8 @@ export const FOREMAN_TOOLS = {
     "Every worker's agents waiting on a person (needs_input), each with the work it was launched for when reported, its workspace and pr as runs_across_workers shows them, and what it waits on: a tool it asks to use or a question, by ID, name, title and detail. A worker the foreman cannot read is unknown with its reason.",
   dispatch_status:
     "The host the foreman is placed on, its dispatch settings (enabled, interval, provider, model), its tick, and per worker its dispatch slots per lane against its busy dispatched runs. The tick is the last one, when it started and finished, its outcome and its summary or why it was skipped or failed (state none before the first, unreadable with why), and its timer: whether it is enabled, its active state and its next run. A worker the foreman cannot read shows its slots and its reason, its busy runs unknown.",
+  blocked_work:
+    "Why the last tick skipped work and which agents hold it: each skip as recorded (its repository, epic or issue, reason, and blocker when the skip names one: an open pull request, an existing dispatched run or an existing epic branch), with held_by, the agents holding it now on any worker, each as runs_across_workers shows it. A pull request or branch blocker is held by every agent whose workspace is on that branch in that repository; a run blocker by that agent as read now, or not_listed; a skip without one by none. A worker the foreman cannot read is unknown with its reason, never taken for holding nothing. With no tick yet, an unreadable record, or a tick skipped or failed whole, it answers the tick as dispatch_status reports it. It reports the last tick only.",
 } as const;
 
 type ToolName = keyof typeof FOREMAN_TOOLS;
@@ -100,6 +102,7 @@ function answers(reads: ForemanReads): Record<ToolName, () => Promise<unknown>> 
     runs_across_workers: () => reads.runsAcrossWorkers(),
     stuck_agents: () => reads.stuckAgents(),
     dispatch_status: () => reads.dispatchStatus(),
+    blocked_work: () => reads.blockedWork(),
   };
 }
 

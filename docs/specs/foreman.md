@@ -196,8 +196,10 @@ with the foreman's dispatch settings and the placed repositories
 
 On its host, the foreman reads every target's runs through the dispatch-target
 port ([execution backend §A remote target](execution-backend.md#a-remote-target)),
-and answers three reads from them, which its MCP tools serve
-([§The MCP surface](#the-mcp-surface)).
+and answers four reads, which its MCP tools serve
+([§The MCP surface](#the-mcp-surface)): three from those runs
+([§The three reads](#the-three-reads)), and blocked work, the last tick's skips
+joined to them ([§Blocked work](#blocked-work)).
 
 ### Its configuration
 
@@ -297,7 +299,8 @@ the tailnet grant
 
 ### The three reads
 
-`foremanReads(configuration, options)` answers the foreman's three reads:
+`foremanReads(configuration, options, tick)` answers the foreman's reads, these
+three from every target's runs and [blocked work](#blocked-work) beside them:
 
 - **Runs across workers** (`runsAcrossWorkers`): per target its runs, each with
   its ID, state, the work it was launched for and its lane when reported,
@@ -328,10 +331,10 @@ the tailnet grant
 
 #### A run's open pull request
 
-Runs across workers and stuck agents each list every repository the
-configuration carries, one `gh pr list --repo OWNER/REPO --state open --limit
-1000 --json number,title,url,author,isDraft,headRefName,isCrossRepository` per
-repository (`ghPullRequests`), the dispatcher's own list command
+Runs across workers, stuck agents and blocked work each list every repository
+the configuration carries, one `gh pr list --repo OWNER/REPO --state open
+--limit 1000 --json number,title,url,author,isDraft,headRefName,isCrossRepository`
+per repository (`ghPullRequests`), the dispatcher's own list command
 (`openPullRequestList`) with the foreman's fields, and reading of it
 (`readPullRequests`, [dispatch §The dispatcher](dispatch.md#the-dispatcher)),
 which reads `isCrossRepository` only when gh says a boolean. gh runs as the
@@ -383,6 +386,73 @@ key, never gh's output or an error's message:
 
 Closed and merged pull requests are never listed, and a pull request's checks
 and review decision are not shown.
+
+### Blocked work
+
+Blocked work (`blockedWork(last, reads, pulls)`) says why the last tick skipped
+work and what holds it now. It reads the last tick as
+[§Reading it](#reading-it) finds it (`readTick`'s `last`), every target
+afresh, and every repository's open pull requests, all concurrently, each as
+the run reads do.
+
+A dispatched tick answers its times and outcome, its summary left out, and
+`skipped`: each of its summary's skipped entries as recorded, in its order,
+its repository, its `epic` or `issue`, `reason`, and `blocker` when the skip
+names one ([dispatch §What blocks skipped work](dispatch.md#what-blocks-skipped-work)),
+with `held_by`, what holds it now, in the configuration's target order:
+
+- a `pull_request` or `branch` blocker: every run, on any target, whose
+  workspace is on the blocker's branch in the skip's repository, by a run's
+  open pull request's join (its work's repository, else the configured
+  repository whose placed checkout on that target is its project;
+  [§A run's open pull request](#a-runs-open-pull-request)), each
+  `{ "target", "kind": "run", "run" }`, the run as runs across workers shows
+  it, its `pr` included; and every target that could not be read,
+  `{ "target", "kind": "unknown", "reason" }`, so a run there is never
+  reported absent;
+- a `run` blocker: that run as read now on its target, whatever its state
+  (`kind: "run"`); `{ "target", "kind": "not_listed", "agent_id" }` when its
+  target lists no run of that ID or is no longer configured; or its target
+  `unknown` with its reason;
+- no blocker (a full lane, a dependency, a repository's own skip, a record
+  from a release before blockers): none.
+
+A malformed blocker is held by none, never by a run whose own field is
+missing too: a `pull_request` or `branch` blocker holds runs only with its
+`branch` and the skip's `repository` as text, a `run` blocker only with its
+`target` and `agent_id` as text, and a blocker of any other kind, or not an
+object, holds nothing. A skipped entry that is not an object has no fields to
+copy: it answers `{ "held_by": [] }`, its value left out.
+
+```json
+{
+  "tick": { "state": "recorded", "started": "2026-12-21T10:00:00.000Z", "finished": "2026-12-21T10:00:42.000Z", "outcome": "dispatched" },
+  "skipped": [
+    {
+      "repository": "product",
+      "epic": 270,
+      "reason": "task #272 has open PR #273",
+      "blocker": { "kind": "pull_request", "number": 273, "branch": "feat/x", "url": "https://github.com/example/product/pull/273", "author": "octocat", "draft": false },
+      "held_by": [
+        { "target": "builder-1", "kind": "run", "run": { "id": "b1", "state": "finished", "work": { "kind": "issue", "repository": "product", "workItem": 272 }, "lane": "issue", "workspace": { "branch": "feat/x", "base": "main" }, "pr": { "kind": "open", "number": 273, "title": "T2", "branch": "feat/x", "url": "https://github.com/example/product/pull/273", "author": "octocat", "draft": false } } },
+        { "target": "spare-1", "kind": "unknown", "reason": "reading the target timed out" }
+      ]
+    }
+  ]
+}
+```
+
+The join is by branch: a run's own `pr` says whether the pull request headed by
+its branch is the blocker's. A pull request blocker from a fork still lists the
+local runs on a branch of the same name, since the record does not say whose
+head it is; each holder's own `pr`, never a fork's pull request, says whether
+its branch's pull request is the blocker. A tick without a summary, none yet,
+its record unreadable, or a tick skipped or failed whole, answers `{ "tick": LAST }`, the
+last tick exactly as `dispatch_status` reports it, never an empty `skipped`.
+Blocked work reports the last tick only and never re-runs readiness: a skip
+whose blocker has gone since still shows it, with the runs as read now. The
+skipped entries are read as written ([§The last tick](#the-last-tick)) and
+copied by own entries.
 
 ## Dispatching across targets
 
@@ -512,7 +582,9 @@ The MCP's `dispatch_status` ([§The MCP surface](#the-mcp-surface)),
 [`host foreman inspect`](host-protocol.md#foreman-inspect) and, through it,
 [`fffactory status`](status.md#foreman) report the tick as read on the
 foreman's host (`readTick`, `src/host/foreman-read.ts`): the last tick and the
-timer that starts the next. Neither part ever fails the read it belongs to.
+timer that starts the next; `blocked_work` reports its last tick alone
+([§Blocked work](#blocked-work)). Neither part ever fails the read it belongs
+to.
 
 The last tick (`last`, `lastTickOf`) is one of:
 
@@ -524,9 +596,9 @@ The last tick (`last`, `lastTickOf`) is one of:
 
 An unreadable record is never reported as an empty summary or as no tick.
 A `reason`, and a summary's skipped entries, can carry a command's error, so
-only `dispatch_status` carries them, each skip's blocker with it;
-[inspect](host-protocol.md#foreman-inspect) and status carry the tick's
-fffactory words and states alone.
+only the MCP's `dispatch_status` and `blocked_work` carry them, each skip's
+blocker with it; [inspect](host-protocol.md#foreman-inspect) and status carry
+the tick's fffactory words and states alone.
 
 The timer (`timer`, `tickTimer`) is what systemd says of
 `fffactory-foreman-tick.timer`, read-only, each question within 5 s with the
@@ -606,16 +678,18 @@ on ADDRESS:6768 (EADDRINUSE)`. Each failure is one line on standard error,
 exit 1. Serving, it prints one line, `fffactory host foreman serve: serving the
 foreman's MCP at http://ADDRESS:6768/mcp`, and runs until it is stopped.
 
-It serves three tools, each read-only (`readOnlyHint`, and no open world),
+It serves four tools, each read-only (`readOnlyHint`, and no open world),
 taking no arguments, and answering its read
-([§The three reads](#the-three-reads)) as indented JSON text, in exactly that
-read's shape, reading every target afresh at each call:
+([§The three reads](#the-three-reads), [§Blocked work](#blocked-work)) as
+indented JSON text, in exactly that read's shape, reading every target afresh
+at each call:
 
 | Tool | Answers |
 | --- | --- |
 | `runs_across_workers` | `runsAcrossWorkers`, each run's pull request listed with gh ([§A run's open pull request](#a-runs-open-pull-request)) |
 | `stuck_agents` | `stuckAgents`, likewise |
 | `dispatch_status` | `dispatchStatus`, with the tick read on its host ([§The last tick](#reading-it)) |
+| `blocked_work` | `blockedWork`, the last tick read on its host joined to every target's runs, each with its pull request |
 
 No tool acts: none answers a prompt, launches, pauses or ticks.
 
@@ -707,6 +781,7 @@ the first to exercise whois as `factory`
 | The removal plan's foreman line | cli | `src/cli/presentation/plan.ts` (`describeRemovalPlan`) |
 | The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host | domain (pure) | `src/domain/host-projection.ts` |
 | The foreman's configuration and the three reads' answers from every target's runs, each run joined to its repository's open pull request (`runPullRequest`) | domain (pure) | `src/domain/foreman.ts` |
+| Blocked work: the last tick's skips joined to the runs holding them (`blockedWork`, `BlockedWork`, `Holder`) | domain (pure) | `src/domain/foreman.ts` |
 | The open pull request list's command and reading, shared with the dispatcher (`openPullRequestList`, `readPullRequests`) | domain (pure) | `src/domain/dispatch-policy.ts` |
 | Reading the configuration, every target and every repository's open pull requests within its budget (`readForemanConfiguration`, `readTargets`, `ghPullRequests`, `listPullRequests`, `foremanReads`) | host | `src/host/foreman-read.ts` |
 | The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`), run by `host foreman tick` (`runForemanTick`: its gates skipping, the lock without waiting, its record) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher), [§The tick](#the-tick)) |
@@ -778,12 +853,21 @@ agent matched by its project path on a target placing the repository, no
 workspace, no repository or no pull request `none`, and a failed list
 `unknown`, never `none`; lane occupancy by the busy
 rule against the configured slots; dispatch status's `interval` and its tick as
-read, none, unreadable or failed, never an empty summary) and `tests/host/foreman-read.test.ts` (the
+read, none, unreadable or failed, never an empty summary; blocked work:
+task #272's PR #273 on `feat/x` held by builder-1's run on it, only a run on that
+branch in that repository holding it, on any target, a hand-started agent by
+its placed checkout, an epic's branch held by the run on it, a run blocker's
+run as read now, not listed, or its target unknown, an unreadable target
+unknown and never holding nothing, a skip without a blocker or a repository's
+held by none, and no tick, an unreadable record or a tick skipped or failed
+whole answered as the tick, never an empty list) and
+`tests/host/foreman-read.test.ts` (the
 configuration read under the worker's root, missing, unreadable or invalid an
 error; every target read concurrently over fake ports, one slow, one failing,
 one unknown, the others answered, each within its own budget on a fake clock
 and the system's; each read reading every target afresh, dispatch status the
-tick too; gh's arguments, environment and timeout exactly, gh failing,
+tick too, blocked work the tick, every target and every repository; gh's
+arguments, environment and timeout exactly, gh failing,
 timing out, not found, throwing or answering invalid JSON each `unknown` for its
 repository in fffactory's words, one repository's failure leaving the others,
 every repository listed concurrently with the targets within its budget, and
@@ -793,13 +877,14 @@ shared with the dispatcher),
 `tests/domain/foreman.test.ts` (port 6768; the one tailnet IPv4 address, never
 every address, loopback, IPv6, another range or several),
 `tests/host/foreman-server.test.ts` (through the MCP SDK's client, on loopback
-and a free port: the three tools listed, read-only, each answering its read's
+and a free port: the four tools listed, read-only, each answering its read's
 shape afresh; a user accepted, a tagged node and an unresolved peer refused
 with 403 before anything is read, a peer refused mid-session reading nothing
 more, a browser page refused asking nothing; health and `/ping` answering without
 identity, `/ready` not served; listening on the address given alone and a taken port refused;
 `host foreman serve`'s composition over fake seams, `runs_across_workers`
-showing a run's pull request listed through the seams, `dispatch_status` reading
+showing a run's pull request listed through the seams, `blocked_work` joining
+the last tick under its root to the runs read through the seams, `dispatch_status` reading
 the last tick under its root and the timer from a scripted `systemctl`, its configuration missing
 or invalid and no tailnet address each listening nowhere; the production
 seams' port, tailscaled call, the password's read as `factory` with the
@@ -836,4 +921,5 @@ repository is placed by [#205](https://github.com/yaunder/fffactory/issues/205)
 `dispatch_status`, `host foreman inspect` and status by
 [#218](https://github.com/yaunder/fffactory/issues/218); the tick the one
 dispatch path by [#221](https://github.com/yaunder/fffactory/issues/221)
-([phase 6](../roadmap/factory-foreman/phases/phase-6.md)).
+([phase 6](../roadmap/factory-foreman/phases/phase-6.md)); blocked work by
+[#233](https://github.com/yaunder/fffactory/issues/233).

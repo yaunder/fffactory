@@ -1,6 +1,6 @@
 /**
  * The foreman's MCP server (`docs/specs/foreman.md` §The MCP surface, §Authorization), bound to
- * loopback on a free port, never a tailnet or port 6768: an MCP client lists its three read-only
+ * loopback on a free port, never a tailnet or port 6768: an MCP client lists its four read-only
  * tools and calls each against fake reads; every request is authorized through a fake identity
  * source (a user accepted, a tagged node and an unresolved peer refused, a browser page refused);
  * the health endpoint and `/ping` answer without identity, `/ready` is not served; it listens on the
@@ -17,6 +17,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UNBUNDLED } from "../../scripts/unbundled";
 import {
+  type BlockedWork,
   type ConfiguredTarget,
   type DispatchStatus,
   FOREMAN_CONFIGURATION,
@@ -134,6 +135,50 @@ const STATUS: DispatchStatus = {
   ],
 };
 
+/** Epic #270 skipped for task #272's open PR #273, held by builder-1's run on its branch. */
+const SKIP_270 = {
+  repository: "product",
+  epic: 270,
+  reason: "task #272 has open PR #273",
+  blocker: {
+    kind: "pull_request",
+    number: 273,
+    branch: "feat/x",
+    url: PR_273.url,
+    author: "octocat",
+    draft: false,
+  },
+} as const;
+
+const BLOCKED: BlockedWork = {
+  tick: {
+    state: "recorded",
+    started: "2026-12-21T10:00:00.000Z",
+    finished: "2026-12-21T10:00:42.000Z",
+    outcome: "dispatched",
+  },
+  skipped: [
+    {
+      ...SKIP_270,
+      held_by: [
+        {
+          target: BUILDER,
+          kind: "run",
+          run: {
+            id: "b1",
+            state: "finished",
+            work: { kind: "issue", repository: "product", workItem: 272 },
+            lane: "issue",
+            workspace: { branch: "feat/x", base: "main" },
+            pr: PR_273,
+          },
+        },
+        { target: SPARE, kind: "unknown", reason: "Paseo could not be reached" },
+      ],
+    },
+  ],
+};
+
 /** Fake reads, counting how often each was asked. */
 function fakeReads() {
   const asked: string[] = [];
@@ -149,6 +194,10 @@ function fakeReads() {
     dispatchStatus: async () => {
       asked.push("status");
       return STATUS;
+    },
+    blockedWork: async () => {
+      asked.push("blocked");
+      return BLOCKED;
     },
   };
   return { asked, reads };
@@ -243,12 +292,12 @@ const textOf = (result: unknown): unknown => {
 };
 
 describe("the MCP tools (foreman §The MCP surface)", () => {
-  test("an MCP client lists the three read-only tools", async () => {
+  test("an MCP client lists the four read-only tools", async () => {
     const { url } = await serving();
     const client = await connected(url);
     const { tools } = await client.listTools();
     expect(tools.map(({ name }) => name).sort()).toEqual(
-      ["dispatch_status", "runs_across_workers", "stuck_agents"].sort(),
+      ["blocked_work", "dispatch_status", "runs_across_workers", "stuck_agents"].sort(),
     );
     expect(Object.keys(FOREMAN_TOOLS).sort()).toEqual(tools.map(({ name }) => name).sort());
     for (const tool of tools) {
@@ -262,6 +311,7 @@ describe("the MCP tools (foreman §The MCP surface)", () => {
     ["runs_across_workers", "runs", RUNS],
     ["stuck_agents", "stuck", STUCK],
     ["dispatch_status", "status", STATUS],
+    ["blocked_work", "blocked", BLOCKED],
   ] as const)("%s answers its read's shape as JSON, reading afresh", async (name, read, shape) => {
     const { url, asked } = await serving();
     const client = await connected(url);
@@ -531,6 +581,89 @@ describe("host foreman serve (foreman §The MCP surface)", () => {
       },
       targets: [
         { key: BUILDER, kind: "listed", slots: { epic: 1, issue: 1 }, busy: { epic: 0, issue: 0 } },
+      ],
+    });
+  });
+
+  test("blocked work joins the last tick under its root to the runs read through the seams", async () => {
+    const product = {
+      key: "product",
+      remote: "https://github.com/example/product",
+      path: "product",
+      branch: "main",
+    };
+    const root = await worker(
+      foremanConfigurationText({ ...CONFIGURATION, repositories: [product] }),
+    );
+    const times = {
+      started: "2026-12-21T10:00:00.000Z",
+      finished: "2026-12-21T10:00:42.000Z",
+    } as const;
+    await mkdir(dirname(join(root, LAST_TICK)), { recursive: true });
+    await writeFile(
+      join(root, LAST_TICK),
+      lastTickJson({
+        ...times,
+        outcome: "dispatched",
+        summary: {
+          host: "fff-aaaa1111-builder-1",
+          cap: {},
+          running: {},
+          unknown: [],
+          considered: [{ repository: "product", epic: 270 }],
+          skipped: [SKIP_270],
+          started: [],
+          running_after: {},
+        },
+      }),
+    );
+    const onBranch: WorkerRuns = {
+      kind: "listed",
+      runs: [
+        {
+          id: "b1",
+          state: "finished",
+          dispatched: true,
+          work: { kind: "issue", repository: "product", workItem: 272 },
+          lane: "issue",
+          workspace: { branch: "feat/x" },
+        },
+      ],
+    };
+    const given = await seams({
+      targetOf: () => readTarget(async () => onBranch),
+      pullRequests: async () => {
+        const { kind: _, ...pull } = PR_273;
+        return { kind: "listed", pulls: [{ ...pull, crossRepository: false }] };
+      },
+    });
+    const result = served(
+      await workerForeman(
+        { root, run: systemctl("inactive"), release: RELEASE },
+        given,
+      ).serveForeman(),
+    );
+    const client = await connected(result.url);
+    expect(textOf(await client.callTool({ name: "blocked_work" }))).toEqual({
+      tick: { state: "recorded", ...times, outcome: "dispatched" },
+      skipped: [
+        {
+          ...SKIP_270,
+          held_by: [
+            {
+              target: BUILDER,
+              kind: "run",
+              run: {
+                id: "b1",
+                state: "finished",
+                work: { kind: "issue", repository: "product", workItem: 272 },
+                lane: "issue",
+                workspace: { branch: "feat/x" },
+                pr: PR_273,
+              },
+            },
+          ],
+        },
       ],
     });
   });

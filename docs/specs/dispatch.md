@@ -582,9 +582,11 @@ target, the pickup marker, a preparation or a launch that failed among them,
 carries none (`Skip`, `Blocker`, `openPullRequestSkip`, `branchExistsSkip`,
 `src/domain/dispatch-policy.ts`). The blocker is additive: the printed
 summary and `last-tick.json` carry it, whose protocol version stays
-([foreman §The last tick](foreman.md#the-last-tick)), and the foreman's
-`dispatch_status` relays it with the rest of the summary; `host foreman
-inspect` and `fffactory status` carry no skipped work, blocker or not.
+([foreman §The last tick](foreman.md#the-last-tick)), the foreman's
+`dispatch_status` relays it with the rest of the summary, and its
+`blocked_work` joins it to the runs holding it
+([foreman §Blocked work](foreman.md#blocked-work)); `host foreman inspect` and
+`fffactory status` carry no skipped work, blocker or not.
 
 ### The pickup comment
 

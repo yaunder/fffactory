@@ -264,7 +264,7 @@ describe("reading every target (foreman §Reading the factory)", () => {
   });
 });
 
-describe("the three reads (foreman §Reading the factory)", () => {
+describe("the four reads (foreman §Reading the factory)", () => {
   /** The reads over the fleet, on the system's clock with a short budget for the slow target. */
   function reads() {
     const { started, targetOf } = fakeTargets(FLEET);
@@ -348,21 +348,103 @@ describe("the three reads (foreman §Reading the factory)", () => {
     });
   });
 
+  test("blocked work joins the last tick's skips to the runs holding them, every target read", async () => {
+    const skip = {
+      repository: "product",
+      epic: 270,
+      reason: "task #272 has open PR #273",
+      blocker: {
+        kind: "pull_request",
+        number: 273,
+        branch: "feat/x",
+        url: SHOWN_273.url,
+        author: "octocat",
+        draft: true,
+      },
+    } as const;
+    const tick: ForemanTick = {
+      last: {
+        state: "recorded",
+        started: "2026-12-21T10:00:00.000Z",
+        finished: "2026-12-21T10:00:42.000Z",
+        outcome: "dispatched",
+        summary: {
+          host: "fff-aaaa1111-builder-1",
+          cap: {},
+          running: {},
+          unknown: [],
+          considered: [],
+          skipped: [skip],
+          started: [],
+          running_after: {},
+        },
+      },
+      timer: { enabled: true, active: "active", next: null },
+    };
+    const { started, targetOf } = fakeTargets(FLEET);
+    const pulls = fakePulls(OPEN);
+    const foreman = foremanReads(
+      CONFIGURATION,
+      { budgetMs: 20, clock: systemClock, targetOf, pullRequests: pulls.source },
+      async () => tick,
+    );
+    expect(await foreman.blockedWork()).toEqual({
+      tick: {
+        state: "recorded",
+        started: "2026-12-21T10:00:00.000Z",
+        finished: "2026-12-21T10:00:42.000Z",
+        outcome: "dispatched",
+      },
+      skipped: [
+        {
+          ...skip,
+          held_by: [
+            {
+              target: ANSWERED.key,
+              kind: "run",
+              run: {
+                id: "a1",
+                state: "needs_input",
+                work: WORK,
+                lane: "epic",
+                workspace: ON_BRANCH,
+                pr: { kind: "open", ...SHOWN_273 },
+              },
+            },
+            { target: SLOW.key, kind: "unknown", reason: "reading the target timed out" },
+            { target: FAILING.key, kind: "unknown", reason: "reading the target failed" },
+            { target: UNREADABLE.key, kind: "unknown", reason: "Paseo refused its password" },
+          ],
+        },
+      ],
+    });
+    expect(started).toEqual(CONFIGURATION.targets.map(({ key }) => key));
+    expect(pulls.started).toEqual(["product", "tools"]);
+  });
+
+  test("blocked work before the first tick is the tick's state, never an empty list", async () => {
+    const { reads: foreman } = reads();
+    expect(await foreman.blockedWork()).toEqual({ tick: { state: "none" } });
+  });
+
   test("each read reads every target afresh", async () => {
     const { started, reads: foreman } = reads();
     await foreman.runsAcrossWorkers();
     await foreman.stuckAgents();
     await foreman.dispatchStatus();
-    expect(started.length).toBe(3 * CONFIGURATION.targets.length);
+    await foreman.blockedWork();
+    expect(started.length).toBe(4 * CONFIGURATION.targets.length);
   });
 
-  test("the two run reads list each repository's open pull requests afresh, dispatch status none", async () => {
+  test("the run reads and blocked work list each repository's open pull requests afresh, dispatch status none", async () => {
     const { listed, reads: foreman } = reads();
     await foreman.runsAcrossWorkers();
     expect(listed).toEqual(["product", "tools"]);
     await foreman.stuckAgents();
     await foreman.dispatchStatus();
     expect(listed).toEqual(["product", "tools", "product", "tools"]);
+    await foreman.blockedWork();
+    expect(listed).toEqual(["product", "tools", "product", "tools", "product", "tools"]);
   });
 
   test("the pull requests are listed concurrently with the target reads", async () => {

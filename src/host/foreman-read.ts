@@ -3,17 +3,19 @@
  * foreman's host: its configuration, read through the worker's root, and every target read
  * through the `DispatchTarget` port concurrently, each within its own budget on an injected
  * clock. A target that fails or overruns is unknown with fffactory's reason and never delays or
- * empties another's answer. Each of the three reads reads every target afresh, and the two run
- * reads every repository's open pull requests beside them, listed with `gh` as `factory` within the
- * same budget, each repository unknown on its own when its list fails; the answers' shapes and
- * rules are `domain/foreman.ts`'s. It names no backend. Then the foreman's tick as
- * read on its host (§The last tick): `last-tick.json` through the worker's root, and its timer
- * asked of systemd, read-only; neither ever fails the read.
+ * empties another's answer. Each of the four reads reads every target afresh, and the two run
+ * reads and blocked work every repository's open pull requests beside them, listed with `gh` as
+ * `factory` within the same budget, each repository unknown on its own when its list fails; the
+ * answers' shapes and rules are `domain/foreman.ts`'s. It names no backend. Then the foreman's
+ * tick as read on its host (§The last tick): `last-tick.json` through the worker's root, and its
+ * timer asked of systemd, read-only; neither ever fails the read.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { githubSlug, openPullRequestList, readPullRequests } from "../domain/dispatch-policy";
 import {
+  type BlockedWork,
+  blockedWork,
   type ConfiguredTarget,
   type DispatchStatus,
   dispatchStatus,
@@ -231,20 +233,21 @@ export function listPullRequests(
   );
 }
 
-/** The three reads the foreman's tools answer from, each reading every target afresh. */
+/** The four reads the foreman's tools answer from, each reading every target afresh. */
 export interface ForemanReads {
   runsAcrossWorkers(): Promise<TargetRuns[]>;
   stuckAgents(): Promise<TargetStuck[]>;
   dispatchStatus(): Promise<DispatchStatus>;
+  blockedWork(): Promise<BlockedWork>;
 }
 
 /** What the foreman's reads read through: every target, and every repository's pull requests. */
 export type ForemanReadOptions = ReadOptions & Pick<PullRequestOptions, "pullRequests">;
 
 /**
- * The reads over `configuration`'s targets; runs across workers and stuck agents also list every
- * repository's open pull requests, concurrently with the targets and within the same budget;
- * dispatch status also reads the tick (`tick`).
+ * The reads over `configuration`'s targets; runs across workers, stuck agents and blocked work also
+ * list every repository's open pull requests, concurrently with the targets and within the same
+ * budget; dispatch status and blocked work also read the tick (`tick`).
  */
 export function foremanReads(
   configuration: ForemanConfiguration,
@@ -260,6 +263,10 @@ export function foremanReads(
     dispatchStatus: async () => {
       const [reads, last] = await Promise.all([read(), tick()]);
       return dispatchStatus(configuration, reads, last);
+    },
+    blockedWork: async () => {
+      const [[reads, pulls], { last }] = await Promise.all([withPulls(), tick()]);
+      return blockedWork(last, reads, pulls);
     },
   };
 }

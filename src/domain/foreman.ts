@@ -1,20 +1,28 @@
 /**
  * The foreman's reads of the factory (`docs/specs/foreman.md` §Reading the factory): its
- * configuration, what it is told on its host, and the three answers its tools give from every
- * target's runs: runs across workers, stuck agents and dispatch status, each run of the first two
- * joined to its repository's open pull request on its branch. Each answer reports every target,
- * listed or unknown with the reason it could not be read, never an empty answer in an unknown
- * one's place. Then what apply verifies of it (`docs/specs/plan-apply.md` §Verifying the
- * foreman): `host foreman inspect`'s document, each target readable or unknown with its reason,
- * and the rule judging it, under which only a target the tailnet reports online, and EC2 running
- * unless its inventory cannot be read, that the foreman cannot read fails. Pure: the host reads the targets
+ * configuration, what it is told on its host, and the four answers its tools give: runs across
+ * workers, stuck agents and dispatch status from every target's runs, each run of the first two
+ * joined to its repository's open pull request on its branch, and blocked work, the last tick's
+ * skips joined to the runs holding them. Each answer reports every target, listed or unknown with
+ * the reason it could not be read, never an empty answer in an unknown one's place. Then what
+ * apply verifies of it (`docs/specs/plan-apply.md` §Verifying the foreman): `host foreman
+ * inspect`'s document, each target readable or unknown with its reason, and the rule judging it,
+ * under which only a target the tailnet reports online, and EC2 running unless its inventory
+ * cannot be read, that the foreman cannot read fails. Pure: the host reads the targets
  * (`src/host/foreman-read.ts`), the CLI runs the inspection (`src/application/verify-factory.ts`).
  */
-import { busyDispatched, type PerLane, type PullRequest, perLane } from "./dispatch-policy";
+import {
+  busyDispatched,
+  type PerLane,
+  type PullRequest,
+  perLane,
+  type Skipped,
+} from "./dispatch-policy";
 import {
   type ForemanTick,
   type InspectedTick,
   inspectedTickFields,
+  type LastTickRead,
   readInspectedTick,
 } from "./foreman-tick";
 import {
@@ -336,6 +344,18 @@ function perTarget<T extends { readonly kind: "listed" }>(
 const optional = <K extends string, V>(key: K, value: V | undefined) =>
   (value === undefined ? {} : { [key]: value }) as Partial<Record<K, V>>;
 
+/** `run` on `target` as runs across workers shows it, its open pull request among `pulls`. */
+function runSeen(run: Run, target: ConfiguredTarget, pulls: readonly RepositoryPulls[]): RunSeen {
+  return {
+    id: run.id,
+    state: run.state,
+    ...optional("work", run.work),
+    ...optional("lane", run.lane),
+    ...optional("workspace", run.workspace),
+    pr: runPullRequest(run, target, pulls),
+  };
+}
+
 /**
  * Runs across workers: every target's runs, with their state, work and lane, where each works and
  * its open pull request among `pulls` (`runPullRequest`).
@@ -347,14 +367,7 @@ export function runsAcrossWorkers(
   return perTarget(reads, (target, runs) => ({
     key: target.key,
     kind: "listed" as const,
-    runs: runs.map((run) => ({
-      id: run.id,
-      state: run.state,
-      ...optional("work", run.work),
-      ...optional("lane", run.lane),
-      ...optional("workspace", run.workspace),
-      pr: runPullRequest(run, target, pulls),
-    })),
+    runs: runs.map((run) => runSeen(run, target, pulls)),
   }));
 }
 
@@ -411,6 +424,129 @@ export function dispatchStatus(
         slots,
         busy: perLane((lane) => busyDispatched(runs.runs, lane)),
       };
+    }),
+  };
+}
+
+/**
+ * What holds skipped work as the foreman reads it now (`docs/specs/foreman.md` §Blocked work): a
+ * run on its target, as runs across workers shows it; the run a skip names, its target no longer
+ * listing it; or a target that could not be read, with its reason, which may hold it.
+ */
+export type Holder =
+  | { readonly target: HostKey; readonly kind: "run"; readonly run: RunSeen }
+  | { readonly target: HostKey; readonly kind: "not_listed"; readonly agent_id: string }
+  | { readonly target: HostKey; readonly kind: "unknown"; readonly reason: string };
+
+/** A skip as the last tick recorded it, its work, reason and blocker, and what holds it now. */
+export type BlockedSkip = Skipped & { readonly held_by: readonly Holder[] };
+
+/** A dispatched tick's times and outcome; its skips are listed apart. */
+export interface DispatchedTick {
+  readonly state: "recorded";
+  readonly started: string;
+  readonly finished: string;
+  readonly outcome: "dispatched";
+}
+
+/**
+ * Blocked work: the last tick, dispatched, with each skip it recorded and what holds it; or the
+ * tick as dispatch status reports it when it has no summary (none yet, unreadable, or skipped or
+ * failed whole), never an empty list in its place.
+ */
+export type BlockedWork =
+  | { readonly tick: DispatchedTick; readonly skipped: readonly BlockedSkip[] }
+  | {
+      readonly tick: Exclude<LastTickRead, { readonly outcome: "dispatched" }>;
+      readonly skipped?: never;
+    };
+
+/**
+ * Every run, on any target, whose workspace is on `branch` in `repository` by the run's own
+ * repository (`runRepository`, a run's open pull request's join); a target not read is unknown
+ * with its reason, never taken for holding nothing. A pull request blocker from a fork still lists
+ * a local run on a branch of the same name: the record does not say whose head it is, and each
+ * holder's own `pr` says whether its branch's pull request is the blocker.
+ */
+function onBranch(
+  repository: string,
+  branch: string,
+  reads: readonly TargetRead[],
+  pulls: readonly RepositoryPulls[],
+): Holder[] {
+  return reads.flatMap(({ target, runs }): Holder[] => {
+    if (runs.kind === "unknown")
+      return [{ target: target.key, kind: "unknown", reason: runs.reason }];
+    // TODO(re-evaluate when a recorded pull request blocker carries crossRepository): leave out
+    // the local runs of a fork's pull request blocker rather than list them by branch name alone.
+    return runs.runs
+      .filter(
+        (run) =>
+          run.workspace?.branch === branch &&
+          runRepository(run, target, pulls)?.repository.key === repository,
+      )
+      .map((run) => ({ target: target.key, kind: "run", run: runSeen(run, target, pulls) }));
+  });
+}
+
+/** The run a skip names, as read now on its target: listed, not listed, or its target unknown. */
+function namedRun(
+  key: HostKey,
+  agent_id: string,
+  reads: readonly TargetRead[],
+  pulls: readonly RepositoryPulls[],
+): Holder {
+  const read = reads.find(({ target }) => target.key === key);
+  if (read?.runs.kind === "unknown")
+    return { target: key, kind: "unknown", reason: read.runs.reason };
+  const run = read?.runs.runs.find(({ id }) => id === agent_id);
+  if (read === undefined || run === undefined) return { target: key, kind: "not_listed", agent_id };
+  return { target: key, kind: "run", run: runSeen(run, read.target, pulls) };
+}
+
+const isText = (value: unknown): value is string => typeof value === "string";
+
+/** A recorded value's own fields when it is an object, else none. */
+const fieldsOf = (value: unknown): Fields =>
+  typeof value === "object" && value !== null ? (value as Fields) : {};
+
+/**
+ * What holds one recorded skip, read as written: by its blocker's kind, none without one. A
+ * malformed blocker is held by none: a branch or pull request one needs its branch and the skip's
+ * repository as text, a run one its target and agent ID, and any other kind holds nothing, so a
+ * missing field never matches a run's missing one.
+ */
+function holdersOf(
+  skip: Fields,
+  reads: readonly TargetRead[],
+  pulls: readonly RepositoryPulls[],
+): Holder[] {
+  const { kind, branch, target, agent_id } = fieldsOf(skip.blocker);
+  if ((kind === "pull_request" || kind === "branch") && isText(branch) && isText(skip.repository))
+    return onBranch(skip.repository, branch, reads, pulls);
+  if (kind === "run" && isText(target) && isText(agent_id))
+    return [namedRun(target as HostKey, agent_id, reads, pulls)];
+  return [];
+}
+
+/**
+ * Blocked work (`docs/specs/foreman.md` §Blocked work): the last tick's skips, each as recorded,
+ * its entries read as written, with what holds it among every target's runs as read now
+ * (`reads`), each shown with its open pull request among `pulls`.
+ */
+export function blockedWork(
+  last: LastTickRead,
+  reads: readonly TargetRead[],
+  pulls: readonly RepositoryPulls[],
+): BlockedWork {
+  if (last.state !== "recorded" || last.outcome !== "dispatched") return { tick: last };
+  const { started, finished, summary } = last;
+  return {
+    tick: { state: "recorded", started, finished, outcome: "dispatched" },
+    skipped: summary.skipped.map((skip) => {
+      const fields = fieldsOf(skip);
+      const held_by = holdersOf(fields, reads, pulls);
+      return Object.fromEntries([...Object.entries(fields), ["held_by", held_by]]) as BlockedSkip;
     }),
   };
 }

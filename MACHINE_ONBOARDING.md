@@ -70,7 +70,7 @@ chain. Every such command first refuses unless the caller is in factory.json's
 | [10. Enroll Paseo clients](#10-enroll-paseo-clients) | Human | Paseo Desktop or iOS | The client connects to `HOSTNAME.TAILNET:6767`. |
 | [11. Place repositories and request dispatch](#11-place-repositories-and-request-dispatch) | Agent, after plan approval | edit factory.json, `plan`, `apply --plan-id ID` | Repositories `synchronized`, dispatch `active`. |
 | [12. Mark an epic or issue ready](#12-mark-an-epic-or-issue-ready) | Human | GitHub | The dispatcher starts a Paseo agent that opens a PR. |
-| [13. Connect an MCP client to the foreman](#13-connect-an-mcp-client-to-the-foreman) | Human | the MCP client's settings | The client lists the foreman's three tools. |
+| [13. Connect an MCP client to the foreman](#13-connect-an-mcp-client-to-the-foreman) | Human | the MCP client's settings | The client lists the foreman's four tools. |
 
 ## 0. Prerequisites
 
@@ -822,11 +822,12 @@ The foreman serves read-only MCP tools from its host, `foreman.host` in
 factory.json: `runs_across_workers` (each agent's branch and the open pull
 request headed by it, listed with `factory`'s own `gh` login on the foreman's
 host, or `unknown` when gh could not list its repository), `stuck_agents` (each
-waiting agent, its branch and pull request, and what it waits on) and
+waiting agent, its branch and pull request, and what it waits on),
 `dispatch_status` (with the last tick and its timer's next run; `none` before
-the first tick). A worker the foreman cannot read is unknown in their answers,
-never empty. In the MCP client, add a server using
-the streamable HTTP transport at:
+the first tick) and `blocked_work` (why the last tick skipped work, and which
+agents hold it: target, ID, branch and pull request). A worker the foreman
+cannot read is unknown in their answers, never empty. In the MCP client, add a
+server using the streamable HTTP transport at:
 
 ```text
 http://FACTORY_ID-KEY.TAILNET:6768/mcp
@@ -840,7 +841,7 @@ grant of [step 5](#5-prepare-the-tailnet) decides which users reach port 6768.
 The foreman speaks MCP revisions up to 2025-11-25: a client must negotiate one
 of those.
 
-**Done when** the client lists the three tools and `runs_across_workers`
+**Done when** the client lists the four tools and `runs_across_workers`
 answers every worker.
 
 **Otherwise:**

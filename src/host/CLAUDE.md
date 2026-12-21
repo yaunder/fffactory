@@ -229,9 +229,10 @@ Rules:
   process's account, `factory`, in `GH_ENVIRONMENT` (its home and `RUNTIME_PATH`), never its
   output or error in an answer, and `listPullRequests` lists every repository concurrently, each
   within its own budget on the same clock, a slow or failing one unknown for that repository
-  alone; `foremanReads` answers the three reads, each reading every target afresh, runs across
-  workers and stuck agents also every repository's open pull requests, concurrently, by
-  `domain/foreman.ts`'s rules (`runPullRequest`), dispatch status also the tick it is given.
+  alone; `foremanReads` answers the four reads, each reading every target afresh, runs across
+  workers, stuck agents and blocked work also every repository's open pull requests,
+  concurrently, by `domain/foreman.ts`'s rules (`runPullRequest`, `blockedWork`), dispatch status
+  and blocked work also the tick it is given, blocked work its last tick alone.
   `readTick` is the foreman's tick as read on its host (`docs/specs/foreman.md` §The last tick):
   `LAST_TICK` under the root, none without it, unreadable with the system's code or the
   reader's problem, and the tick's timer asked of `systemctl show` and `list-timers` with
@@ -253,8 +254,9 @@ Rules:
   starts and given a silent logger; cross-origin headers are off and the legacy SSE endpoint
   disabled. Its seams carry each repository's pull request source, `ghPullRequests` over the
   host's runner on a host. Its tools are read-only, take no arguments and answer
-  `foreman-read.ts`'s reads as JSON text, `dispatch_status` with the tick `readTick` reads under
-  its system's root; add no tool that acts without replacing the authorization seam (its TODO).
+  `foreman-read.ts`'s reads as JSON text, `dispatch_status` and `blocked_work` with the tick
+  `readTick` reads under its system's root; add no tool that acts without replacing the
+  authorization seam (its TODO).
   `foremanSeams` is a host's wiring: tailscaled, `hostTargets` (`dispatchTarget`, each
   target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`,
   `secret-value.ts`, never `AWS_ENV`, whose home is root's), `systemClock`; tests give their own seams. Given
