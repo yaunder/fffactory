@@ -37,6 +37,34 @@ const FACTORY = instance({
   hosts: [{ key: "builder-1" }, { key: "builder-2", instance_type: "m7i.large" }],
 });
 
+const GOOGLE_CLIENT_ARN =
+  "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-abcd1234/foreman-google-client-AbCdEf" as SecretReference;
+const IDENTITY = {
+  kind: "google_workspace",
+  hosted_domain: "clientco.example",
+  client_id: "1234-abc.apps.googleusercontent.com",
+};
+
+/** `FACTORY` with a public foreman on builder-1, its identity without a client secret. */
+const PUBLIC_FACTORY = instance({
+  factory_id: "fff-abcd1234",
+  network: {
+    secondary_availability_zone: "eu-west-2b",
+    secondary_public_subnet_cidr: "10.0.2.0/24",
+  },
+  hosts: [{ key: "builder-1" }],
+  foreman: {
+    host: "builder-1",
+    public: {
+      domain_name: "foreman.clientco.example",
+      certificate_arn:
+        "arn:aws:acm:eu-west-2:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
+      identity: IDENTITY,
+    },
+    dispatch: { enabled: false },
+  },
+});
+
 describe("SecretMaterial", () => {
   test("never shows its value when printed, interpolated, inspected or serialized", () => {
     const material = new SecretMaterial(VALUE);
@@ -126,6 +154,21 @@ describe("resolveSecretTarget", () => {
     });
   });
 
+  test("a public foreman's Google client goes to foreman.public.identity.client_secret_secret, named under the factory ID", () => {
+    expect(
+      resolveSecretTarget(PUBLIC_FACTORY, "foreman-google-client", undefined) as unknown,
+    ).toEqual({
+      ok: true,
+      target: {
+        name: "foreman-google-client",
+        field: "foreman.public.identity.client_secret_secret",
+        secretName: "fff-abcd1234/foreman-google-client",
+        description: "Google OAuth client of the public foreman of factory fff-abcd1234",
+        factoryId: "fff-abcd1234",
+      },
+    });
+  });
+
   test("a Paseo password goes to its host's paseo_password_secret", () => {
     expect(resolveSecretTarget(FACTORY, "paseo-password", "builder-2") as unknown).toEqual({
       ok: true,
@@ -147,7 +190,21 @@ describe("resolveSecretTarget", () => {
       VALUE,
       undefined,
       "unknown secret name; expected tailscale-auth-key, tailscale-admin-client, paseo-password, " +
-        "github-token, anthropic-api-key or openai-api-key",
+        "github-token, anthropic-api-key, openai-api-key or foreman-google-client",
+    ],
+    [
+      "a host for a public foreman's Google client",
+      PUBLIC_FACTORY,
+      "foreman-google-client",
+      "builder-1",
+      "foreman-google-client belongs to the whole factory and takes no --host",
+    ],
+    [
+      "a Google client for a foreman that is not public",
+      FACTORY,
+      "foreman-google-client",
+      undefined,
+      "foreman-google-client belongs to a public foreman: declare foreman.public in factory.json first",
     ],
     [
       "a factory without an ID",
@@ -285,6 +342,27 @@ describe("secret references in factory.json", () => {
     ).toBeUndefined();
   });
 
+  test("setting a public foreman's Google client changes only its identity's reference", () => {
+    const target = resolveSecretTarget(PUBLIC_FACTORY, "foreman-google-client", undefined);
+    if (!target.ok) throw new Error(target.message);
+    expect(secretReference(PUBLIC_FACTORY, target.target)).toBeUndefined();
+    const updated = withSecretReference(PUBLIC_FACTORY, target.target, GOOGLE_CLIENT_ARN);
+    expect(updated.foreman?.public?.identity as unknown).toEqual({
+      ...IDENTITY,
+      client_secret_secret: GOOGLE_CLIENT_ARN,
+    });
+    const { identity: _updated, ...settings } = updated.foreman?.public ?? {};
+    const { identity: _before, ...before } = PUBLIC_FACTORY.foreman?.public ?? {};
+    expect(settings).toEqual(before);
+    expect(Object.keys(updated.foreman ?? {})).toEqual(["host", "public", "dispatch"]);
+    expect(updated.foreman?.dispatch).toEqual({ enabled: false });
+    expect(Object.keys(updated)).toEqual(Object.keys(PUBLIC_FACTORY));
+    expect(PUBLIC_FACTORY.foreman?.public?.identity.client_secret_secret).toBeUndefined();
+    expect(secretReference(updated, target.target)).toBe(GOOGLE_CLIENT_ARN);
+    expect(parseFactoryInstance(updated).valid).toBe(true);
+    expect(secretReference(FACTORY, target.target)).toBeUndefined();
+  });
+
   test("secrets carry the factory ID and managed-by tags", () => {
     expect(secretTags(FACTORY.factory_id as never)).toEqual({
       "fffactory:factory-id": "fff-abcd1234",
@@ -356,9 +434,17 @@ describe("secret ownership (secrets §Deleting a factory's secrets)", () => {
           { key: "builder-2", paseo_password_secret: paseo },
           { key: "builder-3" },
         ],
+        network: PUBLIC_FACTORY.network,
+        foreman: {
+          ...PUBLIC_FACTORY.foreman,
+          public: {
+            ...PUBLIC_FACTORY.foreman?.public,
+            identity: { ...IDENTITY, client_secret_secret: GOOGLE_CLIENT_ARN },
+          },
+        },
       }),
     );
-    expect(references).toEqual([ARN, ADMIN_ARN, github, source, paseo]);
+    expect(references).toEqual([ARN, ADMIN_ARN, github, source, paseo, GOOGLE_CLIENT_ARN]);
     expect(secretReferences(instance({ factory_id: "acme" }))).toEqual([]);
   });
 

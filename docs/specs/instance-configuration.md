@@ -42,7 +42,10 @@ needs schema migration
 ([plan and apply §Compatibility refusals](plan-apply.md#compatibility-refusals-d11)).
 An editor-only `$schema` string is allowed at the root. The published JSON
 Schema is [`schemas/factory.schema.json`](../../schemas/factory.schema.json), and
-[`examples/factory.json`](../../examples/factory.json) is a complete example.
+[`examples/factory.json`](../../examples/factory.json) is a complete example;
+[`examples/factory-public-foreman.json`](../../examples/factory-public-foreman.json)
+is the same factory with its foreman public
+([Public foreman](#public-foreman)).
 
 Schema version 2 replaced version 1's per-host dispatch settings,
 `hosts[].dispatch`, with one placed [foreman](foreman.md#placement), added
@@ -63,6 +66,7 @@ earlier document.
 | `log_archive.enabled` | Optional; whether the factory has a worker log archive (required inside `log_archive`). Its bucket name is derived. See [Log archive](#log-archive). |
 | `network.vpc_cidr`, `network.public_subnet_cidr` | IPv4 CIDR blocks. |
 | `network.availability_zone` | Availability zone, such as `us-east-1a`. |
+| `network.secondary_availability_zone`, `network.secondary_public_subnet_cidr` | Optional, set together: a second public subnet's availability zone, another than `network.availability_zone`, and its IPv4 CIDR block, inside `network.vpc_cidr` and not overlapping `network.public_subnet_cidr`. Required by a public foreman. See [Public foreman](#public-foreman). |
 | `tailscale.tag` | Tailscale tag, such as `tag:software-factory`. |
 | `tailscale.auth_key_secret` | Secret reference to the factory's Tailscale enrollment key. |
 | `tailscale.admin_client_secret` | Secret reference to the client secret of the operator's Tailscale OAuth client with the `devices:core` scope, the factory's admin client ([secrets](secrets.md#the-tailscale-admin-client)). Workers never receive it. |
@@ -76,6 +80,12 @@ earlier document.
 | `hosts[].interactive_logins[]` | Accounts kept on a human's login on this host, each at most once: `github`, `openai`, `anthropic`. See [API credentials](#api-credentials). |
 | `foreman` | Optional; the factory's one foreman. Absent, dispatch is requested on no host. See [foreman §Placement](foreman.md#placement). |
 | `foreman.host` | Required inside `foreman`: the key of a host `hosts[]` declares, where the foreman is placed and dispatch is requested, placing repositories or none ([A host that runs only the foreman](#a-host-that-runs-only-the-foreman)). Removing that host with [`fffactory worker terminate KEY`](worker-lifecycle.md#the-foremans-host) removes `foreman` with it. |
+| `foreman.public` | Optional; the foreman reachable from the internet, signing in one Google Workspace. Absent, it is reached on the tailnet alone. Requires `domain_name`, `certificate_arn` and `identity`. See [Public foreman](#public-foreman). |
+| `foreman.public.domain_name` | The name the foreman is reached by: a lowercase DNS name of two or more labels, never an IP address. |
+| `foreman.public.certificate_arn` | An ACM certificate ARN, `arn:aws:acm:REGION:ACCOUNT:certificate/ID`, in `aws.region` and `aws.account_id`. |
+| `foreman.public.allowed_cidrs[]` | Optional; the only source IPv4 CIDR blocks admitted, at least one. Absent, every source is. |
+| `foreman.public.identity` | Who may sign in. Requires `kind`, exactly `google_workspace`, `hosted_domain`, a domain name as `domain_name` is, and `client_id`, a Google OAuth client ID ending in `.apps.googleusercontent.com`. |
+| `foreman.public.identity.client_secret_secret` | Secret reference to the Google OAuth client's secret ([secrets](secrets.md#the-public-foremans-google-client)). Required for completeness. |
 | `foreman.dispatch` | Desired dispatch settings: `enabled` (boolean), `interval` (see below), and the launch settings `provider`, `model` and `mode` (non-blank strings). When enabled, every one is required; no runtime default is applied. Any other field is refused as unrecognized, the Paseo schedule's `cron`, `timezone` and `cwd` among them, which schema version 1 had ([#220](https://github.com/yaunder/fffactory/issues/220)). |
 | `foreman.dispatch.interval` | The foreman's tick cadence, a systemd time span written verbatim into its tick timer: one or more `<integer><unit>` components, one space apart, each integer without a leading zero, units `s`, `min` and `h` only (systemd's canonical spellings; `m`, `sec`, `minutes` and the rest are refused), totalling 1min to 24h. For example `15min`, `1h`, `1h 30min`. The JSON Schema's pattern holds the grammar; only validation holds the bounds. |
 
@@ -85,7 +95,9 @@ Schema version 1 declared dispatch per host, `hosts[].dispatch`, with the
 settings `foreman.dispatch` holds but `interval`, and the Paseo schedule's
 `cron`, `timezone` and `cwd` (an absolute path) beside them, and had no
 `hosts[].lanes`; version 2 is
-otherwise version 1, save that a host may place a repository only once. This
+otherwise version 1, save that a host may place a repository only once, and
+that it may declare a [public foreman](#public-foreman) and its second subnet,
+`network.secondary_*`, which version 1 refuses as unrecognized. This
 release reads only version 2.
 Every command but `fffactory upgrade` refuses a version-1 document before
 anything reaches AWS, with this issue alone and no other, and leaves it as it
@@ -199,11 +211,79 @@ The account-regional namespace is unavailable in `me-south-1` and
 once `aws.region` names it, with a message naming the Region; `false` is
 accepted anywhere. The JSON Schema cannot express this rule.
 
+### Public foreman
+
+`foreman.public` makes the foreman reachable from the internet, by a client
+team off the operator's tailnet signing in with their own Google Workspace
+accounts ([decision 0004](../decisions/0004-public-foreman.md)). It is
+optional and kept the schema version, as `network.secondary_*` did: a document
+without them is valid, complete and means what it did. `fffactory init`
+writes none of these fields.
+
+```json
+"network": {
+  "vpc_cidr": "10.78.0.0/16",
+  "public_subnet_cidr": "10.78.1.0/24",
+  "availability_zone": "us-east-1a",
+  "secondary_availability_zone": "us-east-1b",
+  "secondary_public_subnet_cidr": "10.78.2.0/24"
+},
+"foreman": {
+  "host": "builder-1",
+  "public": {
+    "domain_name": "foreman.clientco.example",
+    "certificate_arn": "arn:aws:acm:us-east-1:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
+    "allowed_cidrs": ["203.0.113.0/24"],
+    "identity": {
+      "kind": "google_workspace",
+      "hosted_domain": "clientco.example",
+      "client_id": "123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com",
+      "client_secret_secret": "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/foreman-google-client-AbCdEf"
+    }
+  }
+}
+```
+
+- `domain_name` is the name the foreman is served at; `certificate_arn` is
+  the ACM certificate it is served with, which must be the factory's own, in
+  `aws.region` and `aws.account_id`, each checked once that field is set and
+  well formed, as a secret's ARN is ([Secret references](#secret-references)).
+  Whether the certificate covers `domain_name` is AWS's to check.
+- `allowed_cidrs`, when present, lists the only sources admitted, at least
+  one: an empty list would admit no one, so it is refused rather than read as
+  either.
+- `identity.kind` names the provider, `google_workspace` alone in this
+  release; another is added by a release, with no new schema version.
+  `hosted_domain` is the Workspace's primary domain, one alone, and
+  `client_id` its OAuth client's ID. The client's secret is a reference,
+  `client_secret_secret`, set with `fffactory secret set
+  foreman-google-client` ([secrets](secrets.md#the-public-foremans-google-client)):
+  a public foreman is complete only with it.
+- A public foreman's load balancer needs subnets in two availability zones,
+  so it requires the second public subnet: both `network.secondary_*` fields,
+  each missing one reported as `is required for a public foreman,
+  foreman.public: its load balancer needs subnets in two availability zones`.
+  Public or not, the two are set together (one without the other is `is
+  required with network.FIELD`), the zone differs from
+  `network.availability_zone`, and the block lies inside `network.vpc_cidr`
+  and, once it does, does not overlap `network.public_subnet_cidr`, each
+  compared once both sides are well formed.
+
+This release reads and validates these fields, and `secret set` stores the
+client secret; no host projection, foreman configuration or Terraform input
+carries them yet, so a factory declaring them plans, applies and runs exactly
+as it would without them. The names its AWS resources will take are reserved
+([provisioning §Names](provisioning.md#names)). The JSON Schema holds the
+fields' formats, the pair set together and a public foreman's need of both; the
+certificate's Region and account, the zone and the block are validation's
+alone.
+
 ### Secret references
 
 A secret field (`tailscale.auth_key_secret`, `tailscale.admin_client_secret`,
 `credentials.github_token_secret`, `credentials.anthropic_api_key_secret`,
-`credentials.openai_api_key_secret`, `hosts[].paseo_password_secret`) holds
+`credentials.openai_api_key_secret`, `hosts[].paseo_password_secret`,
+`foreman.public.identity.client_secret_secret`) holds
 only a Secrets Manager secret ARN,
 `arn:aws:secretsmanager:REGION:ACCOUNT:secret:NAME`. Any other string, such as
 a pasted key or password, is rejected as a raw secret value. `fffactory secret
@@ -278,6 +358,18 @@ Validation reports every issue, each with a field path such as `factory_id`,
 - placement of a repository that is not declared in `repositories`, or that a
   host already places;
 - `foreman` without `host`, or with a `host` that `hosts[]` does not declare;
+- a `foreman.public` without `domain_name`, `certificate_arn` or `identity`,
+  an `identity` without `kind`, `hosted_domain` or `client_id`, or with a
+  `kind` other than `google_workspace`; a `domain_name` or `hosted_domain`
+  that is not a domain name, a `certificate_arn` that is not an ACM
+  certificate ARN or names another Region than `aws.region` or another account
+  than `aws.account_id`, an empty `allowed_cidrs` or an entry that is not an
+  IPv4 CIDR block, and a `client_id` not ending in
+  `.apps.googleusercontent.com`;
+- a public foreman without both `network.secondary_*` fields, one of them
+  without the other, a `network.secondary_availability_zone` equal to
+  `network.availability_zone`, and a `network.secondary_public_subnet_cidr`
+  outside `network.vpc_cidr` or overlapping `network.public_subnet_cidr`;
 - a `foreman.dispatch.interval` that is not a span of `s`, `min` and `h`
   components from 1min to 24h, reported as `must be a systemd time span of
   space-separated <integer><unit> components, units s, min and h, from 1min to
@@ -298,9 +390,12 @@ when it has `release`, `factory_id`, `name`, `aws.account_id`, `aws.region`,
 `state_backend.bucket`, `network.vpc_cidr`, `network.public_subnet_cidr`,
 `network.availability_zone`, `tailscale.tag`, `tailscale.auth_key_secret`,
 `hosts`, and `instance_type`, `root_volume_gib`, `lanes` and
-`paseo_password_secret` for every host, and, while `foreman.dispatch.enabled`
+`paseo_password_secret` for every host, a public foreman's
+`foreman.public.identity.client_secret_secret`, and, while `foreman.dispatch.enabled`
 is true, every other `foreman.dispatch` field, `interval` first. The report lists missing fields
-by path in that order. Every host needs its `lanes`, the foreman's or not, and
+by path in that order. A public foreman signs no one in without its client
+secret, so the report names the command that stores it, `fffactory secret set
+foreman-google-client`. Every host needs its `lanes`, the foreman's or not, and
 nothing stands in for them: a host without them is reported as
 `hosts[i].lanes`, never given a default. `{ "epic": 0, "issue": 0 }` is
 complete: that host takes no dispatched work. A worker is
@@ -441,7 +536,7 @@ pass the same selection and the factory Region.
 
 | Layer | Module | Responsibility |
 | --- | --- | --- |
-| Domain | `src/domain/instance.ts`, `src/domain/validation.ts`, `src/domain/initialization.ts`, `src/domain/resource-naming.ts` | `FactoryInstance`, `FactoryId`, `HostKey`, `Release`, secret references, validation rules (`documentIssues` over a schema version's `SchemaRule`, a host's `Lanes` and their rule, version 2's alone, version 1's kept in `src/domain/instance-migration.ts` for `upgrade`'s migration alone), the schema-1 refusal, the delivered-account rule (`deliveredAccounts`), the foreman's placement rule (`dispatchSettingsOf`, [foreman](foreman.md)), the dispatch interval's span rule, completeness report, factory ID generation from injected random bytes, the gap-filling merge, and the log archive's derived bucket name (`archiveBucketName`). Pure. |
+| Domain | `src/domain/instance.ts`, `src/domain/validation.ts`, `src/domain/initialization.ts`, `src/domain/resource-naming.ts` | `FactoryInstance`, `FactoryId`, `HostKey`, `Release`, secret references, a public foreman (`PublicForeman`, its `ForemanIdentity`) and the second public subnet's rules, validation rules (`documentIssues` over a schema version's `SchemaRule`, a host's `Lanes` and their rule, version 2's alone, version 1's kept in `src/domain/instance-migration.ts` for `upgrade`'s migration alone), the schema-1 refusal, the delivered-account rule (`deliveredAccounts`), the foreman's placement rule (`dispatchSettingsOf`, [foreman](foreman.md)), the dispatch interval's span rule, completeness report, factory ID generation from injected random bytes, the gap-filling merge, and the log archive's derived bucket name (`archiveBucketName`). Pure. |
 | Application | `src/application/resolve-instance.ts`, `src/application/validate-instance.ts`, `src/application/init-instance.ts`, `src/application/instance-store.ts` | Discovery precedence, reading and validating a document, initialization, the `InstanceStore` port. `describeSource`, each discovery source's words, is published wording: doctor's JSON `summary` embeds it, so it stays here. |
 | CLI adapter | `src/cli/presentation/instance-source.ts` | `instanceLine`, the `Instance: PATH (SOURCE)` line commands print, and `instanceHeader`, the restyled commands' header (`fffactory COMMAND · release R`, then `Instance  PATH (SOURCE)`, a path under home shown from `~`; [plan and apply §Before anything reaches AWS](plan-apply.md#before-anything-reaches-aws)), both in `describeSource`'s words. |
 | Infrastructure | `src/infrastructure/filesystem-instance-store.ts` | Filesystem `InstanceStore`, including the atomic write and the create-only one (`create`, `upgrade`'s schema-1 backup). |
@@ -452,10 +547,16 @@ Tests: `tests/domain/instance.test.ts` (the schema-1 refusal, the foreman,
 `enabled` beside the launch settings, `cron`, `timezone` and `cwd` refused as
 unrecognized, duplicate placement, `hosts[].lanes`' bounds, keys and completeness, a
 foreman's host placing no repositories complete and delivered the GitHub
-credential),
-`tests/domain/instance-schema.test.ts` (JSON Schema agrees with the domain),
+credential; a public foreman: each field's rule refusing and accepting, no
+message carrying a value, the certificate's and client secret's Region and
+account, the second subnet required, set together, in another zone, inside
+the VPC and clear of the first subnet, and the client secret's completeness
+with its command),
+`tests/domain/instance-schema.test.ts` (JSON Schema agrees with the domain,
+and the public foreman's example is `examples/factory.json` with its foreman
+public, valid and complete),
 `tests/domain/instance-migration.test.ts` (schema version 1 refuses
-`hosts[].lanes` and `hosts[].dispatch.interval`, and its migration gives every
+`hosts[].lanes`, `hosts[].dispatch.interval` and `network.secondary_*`, and its migration gives every
 host one slot per lane and the foreman its interval in its cron's place,
 dropping its timezone and directory, refusing a cron of any other form, the
 migrated document complete), `tests/application/plan-factory.test.ts` and
@@ -464,7 +565,8 @@ naming `hosts[i].lanes`), `tests/domain/host-removal.test.ts` (a removed
 host's lanes go with its entry), `tests/cli/schema-version.test.ts`
 (every command but `upgrade` refuses a schema-1 document, before AWS, leaving it
 as it is), `tests/domain/initialization.test.ts`,
-`tests/domain/resource-naming.test.ts` (the log archive's bucket name),
+`tests/domain/resource-naming.test.ts` (the log archive's bucket name, and a
+public foreman's reserved names),
 `tests/cli/teardown.test.ts` (a state bucket named as the log archive refused
 before teardown reads anything of AWS, the archive left in place),
 `tests/application/resolve-instance.test.ts`,
@@ -472,7 +574,8 @@ before teardown reads anything of AWS, the archive left in place),
 `tests/cli/presentation/instance-source.test.ts` (the instance line for each
 source), `tests/application/validate-instance.test.ts`,
 `tests/application/init-instance.test.ts` (never merging into a schema-1
-document),
+document), `tests/cli/init.test.ts` (writing no public foreman, and leaving a
+public one as it is),
 `tests/infrastructure/filesystem-instance-store.test.ts`, `tests/cli/`.
 `tests/cli/init-offline.test.ts` proves `init` is offline two ways: it runs
 `init` while `fetch` is replaced by a fake that fails on use, and it walks the
@@ -498,4 +601,6 @@ state bucket's refusal of its name, by
 foreman in place of `hosts[].dispatch`, by
 [#181](https://github.com/yaunder/fffactory/issues/181); `upgrade`'s migration
 of a schema-1 document by [#182](https://github.com/yaunder/fffactory/issues/182), its
-lanes by [#188](https://github.com/yaunder/fffactory/issues/188).
+lanes by [#188](https://github.com/yaunder/fffactory/issues/188); the public
+foreman and its second subnet by
+[#239](https://github.com/yaunder/fffactory/issues/239).

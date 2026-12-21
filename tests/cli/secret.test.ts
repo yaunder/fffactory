@@ -25,6 +25,27 @@ const DOCUMENT = {
 };
 const ARN =
   "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-abcd1234/tailscale-auth-key-AbCdEf";
+/** `DOCUMENT` with a public foreman on builder-1, its client secret not yet set. */
+const PUBLIC_DOCUMENT = {
+  ...DOCUMENT,
+  network: {
+    secondary_availability_zone: "eu-west-2b",
+    secondary_public_subnet_cidr: "10.0.2.0/24",
+  },
+  foreman: {
+    host: "builder-1",
+    public: {
+      domain_name: "foreman.clientco.example",
+      certificate_arn:
+        "arn:aws:acm:eu-west-2:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
+      identity: {
+        kind: "google_workspace",
+        hosted_domain: "clientco.example",
+        client_id: "1234-abc.apps.googleusercontent.com",
+      },
+    },
+  },
+};
 
 function setup(
   options: {
@@ -176,12 +197,47 @@ describe("fffactory secret set", () => {
     },
   );
 
-  test("refuses an unknown name, never echoed, listing the six it takes", async () => {
+  test("stores a public foreman's Google client and writes only its ARN, in its identity", async () => {
+    const prompt = fakePrompt({ interactive: true, answers: [VALUE] });
+    const { context, out, err, store, secrets, everything } = setup({
+      prompt,
+      document: PUBLIC_DOCUMENT,
+    });
+    expect(await run(["secret", "set", "foreman-google-client"], context)).toBe(0);
+    const arn =
+      "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-abcd1234/foreman-google-client-AbCdEf";
+    expect(err).toEqual([]);
+    expect(prompt.hidden).toEqual([
+      "Google OAuth client of the public foreman of factory fff-abcd1234 (input is hidden): ",
+    ]);
+    expect(out.slice(1)).toEqual([
+      "Stored the Google OAuth client of the public foreman of factory fff-abcd1234 in Secrets Manager as fff-abcd1234/foreman-google-client (a new secret).",
+      `foreman.public.identity.client_secret_secret now refers to it: ${arn}`,
+    ]);
+    expect(secrets.writes.map(({ value }) => value)).toEqual([VALUE]);
+    expect(JSON.parse(store.files[PATH] ?? "").foreman.public.identity.client_secret_secret).toBe(
+      arn,
+    );
+    expect(everything()).not.toContain(VALUE);
+  });
+
+  test("refuses a Google client while the foreman is not public", async () => {
+    const { context, err, secrets, store } = setup();
+    expect(await run(["secret", "set", "foreman-google-client"], context)).toBe(1);
+    expect(err).toEqual([
+      "fffactory secret set: foreman-google-client belongs to a public foreman: declare foreman.public in factory.json first",
+    ]);
+    expect(secrets.writes).toEqual([]);
+    expect(store.writes).toEqual([]);
+  });
+
+  test("refuses an unknown name, never echoed, listing the seven it takes", async () => {
     const { context, err, everything } = setup();
     expect(await run(["secret", "set", VALUE], context)).toBe(1);
     expect(err).toEqual([
       "fffactory secret set: unknown secret name; expected tailscale-auth-key, " +
-        "tailscale-admin-client, paseo-password, github-token, anthropic-api-key or openai-api-key",
+        "tailscale-admin-client, paseo-password, github-token, anthropic-api-key, openai-api-key " +
+        "or foreman-google-client",
     ]);
     expect(everything()).not.toContain(VALUE);
   });
@@ -318,6 +374,7 @@ describe("fffactory secret set", () => {
       ["github-token", "credentials.github_token_secret"],
       ["anthropic-api-key", "credentials.anthropic_api_key_secret"],
       ["openai-api-key", "credentials.openai_api_key_secret"],
+      ["foreman-google-client", "foreman.public.identity.client_secret_secret"],
     ]) {
       expect(help.out).toContain(`  ${name}`);
       expect(help.out.join("\n")).toContain(`(${field})`);

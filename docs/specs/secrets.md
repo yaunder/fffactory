@@ -23,6 +23,7 @@ fffactory secret set NAME [--host KEY] [--instance PATH] [--profile NAME]
 | `github-token` | `credentials.github_token_secret` | `<factory ID>/github-token` | `GitHub token of factory <factory ID>` |
 | `anthropic-api-key` | `credentials.anthropic_api_key_secret` | `<factory ID>/anthropic-api-key` | `Anthropic API key of factory <factory ID>` |
 | `openai-api-key` | `credentials.openai_api_key_secret` | `<factory ID>/openai-api-key` | `OpenAI API key of factory <factory ID>` |
+| `foreman-google-client` | `foreman.public.identity.client_secret_secret` | `<factory ID>/foreman-google-client` | `Google OAuth client of the public foreman of factory <factory ID>` |
 
 Each factory's secrets are its own (D5): their names begin with the factory
 ID, and each secret fffactory creates is tagged
@@ -53,6 +54,22 @@ to it with the instance role and writes each into its tool's own store; renew
 one with `secret set NAME`, then `fffactory apply`
 ([credential delivery](credential-delivery.md)).
 
+### The public foreman's Google client
+
+`foreman-google-client` is the client secret of the Google OAuth client a
+[public foreman](instance-configuration.md#public-foreman) signs its users in
+through: an Internal client in the client team's own Google Cloud
+organization ([decision 0004](../decisions/0004-public-foreman.md)), whose ID
+is `foreman.public.identity.client_id`. It belongs to the whole factory, so
+it takes no `--host`, and only a factory.json declaring `foreman.public`
+takes it: setting it never leaves the document invalid. A public foreman is
+complete only once it is set
+([instance configuration §Completeness](instance-configuration.md#completeness)).
+`secret set` stores it as it stores every other secret, and setting it again
+rotates it. Nothing reads it in this release: no host projection or
+Terraform input carries it, so the hosts' IAM policy does not allow reading
+it yet.
+
 ### The Tailscale admin client
 
 `tailscale-admin-client` is the client secret of an operator-side Tailscale
@@ -81,14 +98,17 @@ Refusals, each exiting 1 with `fffactory secret set: MESSAGE` and before any
 AWS call:
 
 - an unknown name: `unknown secret name; expected tailscale-auth-key,
-  tailscale-admin-client, paseo-password, github-token, anthropic-api-key or
-  openai-api-key`;
+  tailscale-admin-client, paseo-password, github-token, anthropic-api-key,
+  openai-api-key or foreman-google-client`;
 - no `factory_id`: `factory.json needs factory_id before a secret can be
   named`;
 - `--host` with a factory-wide name, any but `paseo-password`: `NAME belongs
   to the whole factory and takes no --host`;
 - `paseo-password` without `--host`: `paseo-password belongs to one host: name
   it with --host KEY`;
+- `foreman-google-client` while factory.json declares no `foreman.public`:
+  `foreman-google-client belongs to a public foreman: declare foreman.public in
+  factory.json first`;
 - a malformed host key: `--host must be a host key declared in factory.json`;
 - an undeclared host: `host "KEY" is not declared in factory.json`;
 - no `aws.region`: `factory.json needs aws.region: secrets are stored in the
@@ -128,8 +148,8 @@ them, and a missing instance as every command reports it.
    `(a new value)` for an existing secret; `already referred to it` or `now
    refers to it, in place of its previous reference` for the field.
 
-If factory.json became invalid, or no longer declares the host, while the
-secret was being stored, it is left as it is, and the command exits 1 with
+If factory.json became invalid, or no longer declares the host or the public
+foreman, while the secret was being stored, it is left as it is, and the command exits 1 with
 `Stored the DESCRIPTION in Secrets Manager as NAME, but factory.json changed
 meanwhile and no longer takes the reference. Set FIELD to ARN yourself.`
 
@@ -364,7 +384,7 @@ The operator's credentials need, beyond `secret set`'s:
 
 | Layer | Module | Responsibility |
 | --- | --- | --- |
-| Domain | `src/domain/secrets.ts` | `SecretMaterial`, reading material from a prompt or standard input, the names and their targets (the factory-wide ones under `tailscale` or `credentials`, a host's under its entry), setting a reference in factory.json, the secrets' tags, the Region a secret's ARN names (`secretRegion`); the ownership rule (`ownsSecret`), every reference factory.json holds (`secretReferences`), the classification of listed secrets and references (`classifySecrets`, which alone makes an `OwnedSecret`), and `SecretDeletion`. Pure. |
+| Domain | `src/domain/secrets.ts` | `SecretMaterial`, reading material from a prompt or standard input, the names and their targets (the factory-wide ones under `tailscale` or `credentials`, a host's under its entry, a public foreman's Google client under its identity), setting a reference in factory.json, the secrets' tags, the Region a secret's ARN names (`secretRegion`); the ownership rule (`ownsSecret`), every reference factory.json holds (`secretReferences`), the classification of listed secrets and references (`classifySecrets`, which alone makes an `OwnedSecret`), and `SecretDeletion`. Pure. |
 | Application | `src/application/set-secret.ts` | `setSecret`: the order above. |
 | Application | `src/application/delete-owned-secret.ts` | `deleteOwnedSecret`: restore if pending, force-delete (restoring once and retrying once on `InvalidRequestException`), then look until absent, with an injected clock, sleep and interrupt and a deadline; once interrupted, no further call starts. |
 | Application | `src/application/secret-store.ts`, `src/application/operator-prompt.ts` | The `SecretStore` (`write`, `read`, `list`, `restore`, `remove` with its `SecretRemoval`, `describe` with its `SecretDescription`, `exists`) and `OperatorPrompt` ports. |
@@ -387,8 +407,10 @@ a deletion timed out, the deadline, a stalled clock, an interrupt while
 waiting, before the first call, and during each restore and deletion, the
 retry's included, starting no further call),
 `tests/application/set-secret.test.ts` (standard input and the hidden prompt, the admin client, a host's password, each API
-credential stored and rotated, `--host` refused for each, rotation, a
-replaced reference, the
+credential stored and rotated, `--host` refused for each, a public foreman's
+Google client stored under its identity, refused without a public foreman or
+with `--host`, and left unreferenced once the public foreman is withdrawn
+meanwhile, rotation, a replaced reference, the
 account check before any material is read, refusals before AWS, material that
 is cancelled, empty or too large, factory.json changing meanwhile),
 `tests/infrastructure/aws-secrets-manager-store.test.ts` (stubbed calls, and
@@ -419,4 +441,5 @@ Introduced by v2 epic E2 ([phase 2](../roadmap/fffactory-v2-roadmap/phases/phase
 client by [#8](https://github.com/yaunder/fffactory/issues/8), and its read by
 [#9](https://github.com/yaunder/fffactory/issues/9); the API credentials by
 [#67](https://github.com/yaunder/fffactory/issues/67); deleting a factory's
-secrets by [#81](https://github.com/yaunder/fffactory/issues/81).
+secrets by [#81](https://github.com/yaunder/fffactory/issues/81); the public
+foreman's Google client by [#239](https://github.com/yaunder/fffactory/issues/239).

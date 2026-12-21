@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import Ajv2020 from "ajv/dist/2020";
 import example from "../../examples/factory.json";
+import publicExample from "../../examples/factory-public-foreman.json";
 import schema from "../../schemas/factory.schema.json";
-import { parseFactoryInstance } from "../../src/domain/instance";
+import { assessCompleteness, parseFactoryInstance } from "../../src/domain/instance";
 
 // The published JSON Schema serves editors; the domain validator is authoritative.
 // These cases keep their structural rules in agreement.
@@ -10,10 +11,40 @@ const schemaAccepts = new Ajv2020({ allErrors: true }).compile(schema);
 
 const ARN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:x-AbCdEf";
 const repository = { key: "r", remote: "https://github.com/a/b.git", path: "r", branch: "main" };
+const CERTIFICATE =
+  "arn:aws:acm:us-east-1:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b";
+const IDENTITY = {
+  kind: "google_workspace",
+  hosted_domain: "clientco.com",
+  client_id: "1234-abc.apps.googleusercontent.com",
+};
+const PUBLIC = {
+  domain_name: "foreman.clientco.com",
+  certificate_arn: CERTIFICATE,
+  identity: IDENTITY,
+};
+const SECONDARY = {
+  secondary_availability_zone: "us-east-1b",
+  secondary_public_subnet_cidr: "10.0.2.0/24",
+};
+
+/** A document whose foreman, on host `a`, has `fields` over `PUBLIC`, with `network`. */
+const publicForeman = (fields: object = {}, network: object = SECONDARY) => ({
+  schema_version: 2,
+  network,
+  hosts: [{ key: "a" }],
+  foreman: { host: "a", public: { ...PUBLIC, ...fields } },
+});
 
 const valid: Record<string, unknown>[] = [
   { schema_version: 2 },
   example,
+  publicExample,
+  publicForeman(),
+  publicForeman({ allowed_cidrs: ["203.0.113.0/24", "0.0.0.0/0"] }),
+  publicForeman({ identity: { ...IDENTITY, client_secret_secret: ARN } }),
+  publicForeman({ domain_name: "xn--bcher-kva.example" }),
+  { schema_version: 2, network: SECONDARY },
   {
     schema_version: 2,
     network: { vpc_cidr: "0.0.0.0/0", public_subnet_cidr: "255.255.255.255/32" },
@@ -151,6 +182,34 @@ const invalid: Record<string, unknown>[] = [
   { schema_version: 2, log_archive: true },
   { schema_version: 2, log_archive: { enabled: "true" } },
   { schema_version: 2, log_archive: { enabled: true, bucket: "example-logs" } },
+  // A public foreman (instance-configuration §Public foreman): its structure; the certificate's
+  // Region and account, and the second subnet's zone and block, are the domain's alone.
+  publicForeman({}, {}),
+  publicForeman({}, { secondary_availability_zone: "us-east-1b" }),
+  { schema_version: 2, hosts: [{ key: "a" }], foreman: { host: "a", public: PUBLIC } },
+  { schema_version: 2, network: { secondary_public_subnet_cidr: "10.0.2.0/24" } },
+  { schema_version: 2, network: { ...SECONDARY, secondary_availability_zone: "us-east-1" } },
+  { schema_version: 2, network: { ...SECONDARY, secondary_public_subnet_cidr: "10.0.2.0" } },
+  publicForeman({ extra: true }),
+  publicForeman({ domain_name: undefined }),
+  publicForeman({ certificate_arn: undefined }),
+  publicForeman({ identity: undefined }),
+  publicForeman({ domain_name: "Foreman.ClientCo.com" }),
+  publicForeman({ domain_name: "203.0.113.7" }),
+  publicForeman({ domain_name: "foreman" }),
+  publicForeman({ certificate_arn: ARN }),
+  publicForeman({ certificate_arn: "arn:aws:acm:us-east-1:123456789012:certificate/x" }),
+  publicForeman({ allowed_cidrs: [] }),
+  publicForeman({ allowed_cidrs: ["203.0.113.0"] }),
+  publicForeman({ allowed_cidrs: "203.0.113.0/24" }),
+  publicForeman({ identity: { ...IDENTITY, kind: "google" } }),
+  publicForeman({ identity: { ...IDENTITY, kind: undefined } }),
+  publicForeman({ identity: { ...IDENTITY, hosted_domain: undefined } }),
+  publicForeman({ identity: { ...IDENTITY, hosted_domain: "ClientCo.com" } }),
+  publicForeman({ identity: { ...IDENTITY, client_id: undefined } }),
+  publicForeman({ identity: { ...IDENTITY, client_id: "1234-abc" } }),
+  publicForeman({ identity: { ...IDENTITY, client_secret_secret: "GOCSPX-pasted" } }),
+  publicForeman({ identity: { ...IDENTITY, allowed_emails: ["a@b.c"] } }),
 ];
 
 describe("schemas/factory.schema.json", () => {
@@ -186,5 +245,24 @@ describe("examples/factory.json (instance-configuration §Document, schema versi
     expect(example.schema_version).toBe(2);
     expect(example.foreman.host).toBe(example.hosts[0]?.key ?? "");
     expect(example.hosts.every((host) => !("dispatch" in host))).toBe(true);
+  });
+});
+
+describe("examples/factory-public-foreman.json (instance-configuration §Public foreman)", () => {
+  test("is examples/factory.json with its foreman public and a second subnet, and nothing else", () => {
+    const { foreman, network, ...rest } = publicExample;
+    const { public: settings, ...tailnetForeman } = foreman;
+    const { secondary_availability_zone, secondary_public_subnet_cidr, ...firstSubnet } = network;
+    expect({ ...rest, network: firstSubnet, foreman: tailnetForeman }).toEqual(example);
+    expect(settings.identity.kind).toBe("google_workspace");
+    expect([secondary_availability_zone, secondary_public_subnet_cidr]).toEqual([
+      "us-east-1b",
+      "10.78.2.0/24",
+    ]);
+  });
+
+  test("is valid and complete, its client secret set", () => {
+    const parsed = parseFactoryInstance(publicExample);
+    expect(parsed.valid && assessCompleteness(parsed.instance).complete).toBe(true);
   });
 });

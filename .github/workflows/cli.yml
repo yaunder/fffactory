@@ -47,8 +47,10 @@ jobs:
       - name: Test with coverage
         run: bun test --coverage
 
-      - name: Validate example instance
-        run: bun run fffactory validate --instance examples/factory.json
+      - name: Validate example instances
+        run: |
+          bun run fffactory validate --instance examples/factory.json
+          bun run fffactory validate --instance examples/factory-public-foreman.json
 
   terraform:
     name: Terraform modules

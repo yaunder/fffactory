@@ -1,0 +1,67 @@
+{
+  "$schema": "../schemas/factory.schema.json",
+  "schema_version": 2,
+  "release": "0.1.0",
+  "factory_id": "example",
+  "name": "Example factory",
+  "aws": {
+    "account_id": "123456789012",
+    "region": "us-east-1"
+  },
+  "state_backend": {
+    "bucket": "example-fffactory-state-123456789012"
+  },
+  "log_archive": {
+    "enabled": true
+  },
+  "network": {
+    "vpc_cidr": "10.78.0.0/16",
+    "public_subnet_cidr": "10.78.1.0/24",
+    "availability_zone": "us-east-1a",
+    "secondary_availability_zone": "us-east-1b",
+    "secondary_public_subnet_cidr": "10.78.2.0/24"
+  },
+  "tailscale": {
+    "tag": "tag:software-factory",
+    "auth_key_secret": "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/tailscale-auth-key-AbCdEf"
+  },
+  "repositories": [
+    {
+      "key": "factory",
+      "remote": "https://github.com/example/factory.git",
+      "path": "factory",
+      "branch": "main"
+    }
+  ],
+  "hosts": [
+    {
+      "key": "builder-1",
+      "instance_type": "m7i.xlarge",
+      "root_volume_gib": 200,
+      "lanes": { "epic": 1, "issue": 1 },
+      "paseo_password_secret": "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/builder-1/paseo-password-AbCdEf",
+      "repositories": ["factory"]
+    }
+  ],
+  "foreman": {
+    "host": "builder-1",
+    "public": {
+      "domain_name": "foreman.clientco.example",
+      "certificate_arn": "arn:aws:acm:us-east-1:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
+      "allowed_cidrs": ["203.0.113.0/24"],
+      "identity": {
+        "kind": "google_workspace",
+        "hosted_domain": "clientco.example",
+        "client_id": "123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com",
+        "client_secret_secret": "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/foreman-google-client-AbCdEf"
+      }
+    },
+    "dispatch": {
+      "enabled": false,
+      "interval": "15min",
+      "provider": "claude",
+      "model": "claude-sonnet-5",
+      "mode": "default"
+    }
+  }
+}

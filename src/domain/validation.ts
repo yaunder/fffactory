@@ -68,6 +68,15 @@ export function arrayOf(item: Rule): Rule {
   };
 }
 
+/** `arrayOf(item)` holding at least one element; `message` says what an empty one lacks. */
+export function nonEmptyArrayOf(item: Rule, message: string): Rule {
+  const array = arrayOf(item);
+  return (value, path, issues) => {
+    if (Array.isArray(value) && value.length === 0) issues.push({ path, message });
+    else array(value, path, issues);
+  };
+}
+
 /** An object with known fields only; `required` names fields that must be present. */
 export function object(fields: Record<string, Rule>, required: readonly string[] = []): Rule {
   return (value, path, issues) => {

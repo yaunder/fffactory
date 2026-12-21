@@ -280,7 +280,8 @@ resource's own name (`src/domain/resource-naming.ts`):
 | State bucket | `state_backend.bucket`, which must start with `<id>-` ([instance configuration](instance-configuration.md#state-bucket)) |
 | Log archive bucket | `<id>-logs-<account>-<region>-an`, derived by `archiveBucketName`, in S3's account-regional namespace ([instance configuration §Log archive](instance-configuration.md#log-archive)) |
 | Factory-wide lock, its break log | Objects `<id>-lock.json` and `<id>-lock-log/…` in the state bucket ([Lock](#lock)) |
-| Secrets `fffactory secret set` creates | `<id>/tailscale-auth-key`, `<id>/tailscale-admin-client`, `<id>/<host key>/paseo-password`, `<id>/github-token`, `<id>/anthropic-api-key`, `<id>/openai-api-key`: Secrets Manager names are paths, as in `examples/factory.json` ([secrets](secrets.md)) |
+| Secrets `fffactory secret set` creates | `<id>/tailscale-auth-key`, `<id>/tailscale-admin-client`, `<id>/<host key>/paseo-password`, `<id>/github-token`, `<id>/anthropic-api-key`, `<id>/openai-api-key`, `<id>/foreman-google-client`: Secrets Manager names are paths, as in `examples/factory.json` ([secrets](secrets.md)) |
+| A public foreman's load balancer, its target group and its WAF web ACL; the second public subnet | Reserved, no resource yet: `<id>-foreman` each (`foremanEndpointName`, at most 28 characters, within the 32 a load balancer's and a target group's names allow); `Name` tag `<id>-public-2` (`secondarySubnetName`) ([instance configuration §Public foreman](instance-configuration.md#public-foreman)) |
 
 The AWS provider's default tags put `fffactory:factory-id = <id>` and
 `fffactory:managed-by = fffactory` on every taggable resource; a host's
@@ -1272,7 +1273,7 @@ The operator's credentials need, beyond the lock's:
 | Infrastructure | `src/infrastructure/terraform/runner.ts` | `terraformEnvironment` and `terraformRunner` over an injected `ProcessRunner`, stopping Terraform with SIGINT and a grace period. |
 | Infrastructure | `src/infrastructure/local-tool-probe.ts` | `bunProcessRunner` with its graceful stop, `stopsGracefully`, `stopRunningTools` and `killRunningTools`. |
 | Infrastructure | `src/infrastructure/terraform/provisioner.ts` | `terraformProvisioner`: per-operation directories, the Terraform commands, and failed commands' diagnostics files. |
-| Domain | `src/domain/resource-naming.ts`, `src/domain/stable-host-keys.ts` | The namespacing rule, the factory-ID and host-key tags, the state bucket's suffix, the log archive's derived bucket name; the stable host key check. Pure. |
+| Domain | `src/domain/resource-naming.ts`, `src/domain/stable-host-keys.ts` | The namespacing rule, the factory-ID and host-key tags, the state bucket's suffix, the log archive's derived bucket name, a public foreman's reserved names (`foremanEndpointName`, `secondarySubnetName`); the stable host key check. Pure. |
 | Application | `src/application/project-terraform-inputs.ts` | factory.json projected into each root module's variables. |
 | Infrastructure | `src/infrastructure/terraform/resource-names.ts` | `NAMED_RESOURCES`, and the namespacing check over a Terraform JSON plan. |
 | Infrastructure | `assets/terraform/` | The Terraform modules and their provider lockfiles. |
@@ -1328,7 +1329,8 @@ only while such a tool runs; and
 `stopRunningTools`, run in its own process by
 `tests/support/stop-tools-main.ts`: tools with and without a graceful stop, a
 forced kill while stopping, one stop signal only, and new commands refused).
-Resources and namespacing: `tests/domain/resource-naming.test.ts`,
+Resources and namespacing: `tests/domain/resource-naming.test.ts` (a public
+foreman's reserved names among them, within 32 characters),
 `tests/domain/stable-host-keys.test.ts` (renaming or removing a recorded key
 rejected, adding accepted, malformed keys never echoed),
 `tests/domain/instance.test.ts` (the state bucket rule),

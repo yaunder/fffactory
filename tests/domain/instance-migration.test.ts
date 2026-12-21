@@ -144,6 +144,22 @@ describe("schema version 1, read only to migrate it (plan-apply §Upgrade)", () 
     });
   });
 
+  test("refuses network.secondary_*, the second subnet only schema version 2's public foreman has", () => {
+    const document = v1Document(host("builder-1"));
+    const network = {
+      ...(document.network as object),
+      secondary_availability_zone: "us-east-1b",
+      secondary_public_subnet_cidr: "10.78.2.0/24",
+    };
+    expect(parseSchemaV1({ ...document, network })).toEqual({
+      valid: false,
+      issues: [
+        { path: "network.secondary_availability_zone", message: "is not a recognized field" },
+        { path: "network.secondary_public_subnet_cidr", message: "is not a recognized field" },
+      ],
+    });
+  });
+
   test("allows a repository a host places twice, as schema version 1 did", () => {
     const document = v1Document(host("builder-1", { repositories: ["factory", "factory"] }));
     expect(parseSchemaV1(document).valid).toBe(true);
