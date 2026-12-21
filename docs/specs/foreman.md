@@ -300,10 +300,15 @@ the tailnet grant
 `foremanReads(configuration, options)` answers the foreman's three reads:
 
 - **Runs across workers** (`runsAcrossWorkers`): per target its runs, each with
-  its ID, state, and the work it was launched for and its lane when reported;
-  or `unknown` with its reason.
+  its ID, state, the work it was launched for and its lane when reported,
+  where it works (`workspace`: its branch, and its base and project when
+  reported, [execution backend §Reading](execution-backend.md#reading)) when
+  reported, and its open pull request (`pr`,
+  [§A run's open pull request](#a-runs-open-pull-request)); or `unknown` with
+  its reason.
 - **Stuck agents** (`stuckAgents`): per target each agent in `needs_input`,
-  with the work it was launched for when reported and what it waits on
+  with the work it was launched for when reported, its `workspace` and `pr` as
+  runs across workers shows them, and what it waits on
   (`waiting`, each request's ID, kind, name, title and detail); an agent whose
   requests were not reported waits on none known and is still listed. An
   unreadable target is `unknown` with its reason, never no stuck agents.
@@ -320,6 +325,64 @@ the tailnet grant
   dispatcher's own, [dispatch §Capacity](dispatch.md#capacity)), so a finished
   run or one launched before lanes takes no slot. An unreadable target shows
   its slots and its reason, its busy runs unknown.
+
+#### A run's open pull request
+
+Runs across workers and stuck agents each list every repository the
+configuration carries, one `gh pr list --repo OWNER/REPO --state open --limit
+1000 --json number,title,url,author,isDraft,headRefName,isCrossRepository` per
+repository (`ghPullRequests`), the dispatcher's own list command
+(`openPullRequestList`) with the foreman's fields, and reading of it
+(`readPullRequests`, [dispatch §The dispatcher](dispatch.md#the-dispatcher)),
+which reads `isCrossRepository` only when gh says a boolean. gh runs as the
+server's account, `factory`, with its existing login
+(`~factory/.config/gh/hosts.yml`), with the home and PATH the tick's service
+gives the tick's gh (`GH_ENVIRONMENT`: `factory`'s home, its PATH with its own
+tools first, `RUNTIME_PATH`, and `LANG=C.UTF-8`), never the server's own
+environment. Every repository is listed afresh at each
+read, concurrently with the target reads, each within the read's budget on the
+same clock (`listPullRequests`): gh's own timeout is the target's 10 seconds,
+and the foreman's wait for it 12. Dispatch status lists none.
+
+A run is joined to the open pull request whose head branch is its workspace's
+branch, exactly, in the same repository (`runPullRequest`). A head branch's name
+does not say whose branch it is, so only a pull request gh says is not
+cross-repository (`isCrossRepository` the boolean `false`) is joined: a fork's
+pull request on a branch of the same name (`feat/x`, `main`) is never a run's,
+and one whose `isCrossRepository` gh left out or gave as anything but a boolean
+is not taken for the repository's own, so a run on that branch shows `none`
+rather than a guess. Its repository is
+the one dispatch launched it for (its work's `factory-repository`) when its
+work is reported; else the configured repository placed on that target whose
+placed checkout (`/workspace/repos/PATH`, `placedCheckout`) is its workspace's
+project path. Neither, or a work naming a repository the configuration does not
+carry, is no repository. Its `pr` is:
+
+- `{ "kind": "open", "number", "title", "branch", "url", "author", "draft" }`:
+  the first such pull request in gh's order, a fork's passed over;
+  `author` is the login, empty for a deleted account, and `draft` is `true`
+  only when gh says so;
+- `{ "kind": "none" }`: the run has no workspace, no repository, or no open
+  pull request from its repository headed by its branch;
+- `{ "kind": "unknown", "reason": REASON }`: its repository's list could not
+  be had, never `none` in its place. A run without a workspace or repository
+  needs no list and is `none` whatever the lists did.
+
+Each repository's list is its own: one failing leaves every other's runs their
+pull requests. The reasons are fffactory's words, naming the repository by its
+key, never gh's output or an error's message:
+
+- `listing KEY's open pull requests timed out`: gh outran its timeout, or the
+  foreman's wait for it ended first;
+- `listing KEY's open pull requests failed`: gh exited non-zero (not logged in,
+  the repository not found, GitHub unreachable), could not start or was not
+  found, the source threw or rejected, or the remote names no GitHub
+  repository (which validation never lets a configuration carry);
+- `KEY's open pull requests could not be read`: gh's answer was not JSON, not
+  a list, or held a pull request without a number.
+
+Closed and merged pull requests are never listed, and a pull request's checks
+and review decision are not shown.
 
 ## Dispatching across targets
 
@@ -550,8 +613,8 @@ read's shape, reading every target afresh at each call:
 
 | Tool | Answers |
 | --- | --- |
-| `runs_across_workers` | `runsAcrossWorkers` |
-| `stuck_agents` | `stuckAgents` |
+| `runs_across_workers` | `runsAcrossWorkers`, each run's pull request listed with gh ([§A run's open pull request](#a-runs-open-pull-request)) |
+| `stuck_agents` | `stuckAgents`, likewise |
 | `dispatch_status` | `dispatchStatus`, with the tick read on its host ([§The last tick](#reading-it)) |
 
 No tool acts: none answers a prompt, launches, pauses or ticks.
@@ -643,8 +706,9 @@ the first to exercise whois as `factory`
 | The foreman removed with its host (`foremanGoesWith`, `withoutHost`) | domain (pure) | `src/domain/host-removal.ts` |
 | The removal plan's foreman line | cli | `src/cli/presentation/plan.ts` (`describeRemovalPlan`) |
 | The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host | domain (pure) | `src/domain/host-projection.ts` |
-| The foreman's configuration and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
-| Reading the configuration and every target within its budget (`readForemanConfiguration`, `readTargets`, `foremanReads`) | host | `src/host/foreman-read.ts` |
+| The foreman's configuration and the three reads' answers from every target's runs, each run joined to its repository's open pull request (`runPullRequest`) | domain (pure) | `src/domain/foreman.ts` |
+| The open pull request list's command and reading, shared with the dispatcher (`openPullRequestList`, `readPullRequests`) | domain (pure) | `src/domain/dispatch-policy.ts` |
+| Reading the configuration, every target and every repository's open pull requests within its budget (`readForemanConfiguration`, `readTargets`, `ghPullRequests`, `listPullRequests`, `foremanReads`) | host | `src/host/foreman-read.ts` |
 | The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`), run by `host foreman tick` (`runForemanTick`: its gates skipping, the lock without waiting, its record) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher), [§The tick](#the-tick)) |
 | The last tick's record, its path, text and reader (`LAST_TICK`, `lastTickJson`, `parseLastTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
 | The tick as read: the record as a reader finds it, the timer from systemctl's answers, and the tick as the inspection carries it (`lastTickOf`, `NO_TICK`, `tickTimer`, `ForemanTick`, `inspectedTick`, `inspectedTickFields`, `readInspectedTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
@@ -708,14 +772,24 @@ settings' order, `interval` carried right after `enabled`, dispatch settings nev
 and each target's keys carried in order, each missing or malformed field, a
 repository twice, and a target naming one twice or one not carried invalid
 without quoting a value; each read's shape,
-every target listed or unknown with its reason; lane occupancy by the busy
+every target listed or unknown with its reason; each run's pull request joined
+by repository and branch, the same branch in two repositories, a hand-started
+agent matched by its project path on a target placing the repository, no
+workspace, no repository or no pull request `none`, and a failed list
+`unknown`, never `none`; lane occupancy by the busy
 rule against the configured slots; dispatch status's `interval` and its tick as
 read, none, unreadable or failed, never an empty summary) and `tests/host/foreman-read.test.ts` (the
 configuration read under the worker's root, missing, unreadable or invalid an
 error; every target read concurrently over fake ports, one slow, one failing,
 one unknown, the others answered, each within its own budget on a fake clock
 and the system's; each read reading every target afresh, dispatch status the
-tick too),
+tick too; gh's arguments, environment and timeout exactly, gh failing,
+timing out, not found, throwing or answering invalid JSON each `unknown` for its
+repository in fffactory's words, one repository's failure leaving the others,
+every repository listed concurrently with the targets within its budget, and
+dispatch status listing none),
+`tests/domain/dispatch-policy.test.ts` (the list's command and its reading,
+shared with the dispatcher),
 `tests/domain/foreman.test.ts` (port 6768; the one tailnet IPv4 address, never
 every address, loopback, IPv6, another range or several),
 `tests/host/foreman-server.test.ts` (through the MCP SDK's client, on loopback
@@ -724,11 +798,12 @@ shape afresh; a user accepted, a tagged node and an unresolved peer refused
 with 403 before anything is read, a peer refused mid-session reading nothing
 more, a browser page refused asking nothing; health and `/ping` answering without
 identity, `/ready` not served; listening on the address given alone and a taken port refused;
-`host foreman serve`'s composition over fake seams, `dispatch_status` reading
+`host foreman serve`'s composition over fake seams, `runs_across_workers`
+showing a run's pull request listed through the seams, `dispatch_status` reading
 the last tick under its root and the timer from a scripted `systemctl`, its configuration missing
 or invalid and no tailnet address each listening nowhere; the production
-seams' port, tailscaled call and the password's read as `factory` with the
-instance role alone; and the server compiled as `scripts/build.ts` compiles,
+seams' port, tailscaled call, the password's read as `factory` with the
+instance role alone and gh's in the tick's environment; and the server compiled as `scripts/build.ts` compiles,
 `tests/support/foreman-server-main.ts`, answering there),
 `tests/host/peer-identity.test.ts` (the authorization rule over a fake identity
 source, never an error's words), `tests/host/tailscaled.test.ts` (whois and

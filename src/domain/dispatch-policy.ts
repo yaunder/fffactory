@@ -122,7 +122,8 @@ export interface TaskIssue {
 /**
  * An open pull request: its number, title and body, which name the tasks it holds, and its head
  * branch, URL, author's login (none for a deleted account) and whether it is a draft, which a skip
- * it holds names.
+ * it holds names. Whether its head is in another repository, a fork's (`crossRepository`), only
+ * when gh was asked and said a boolean: a branch's name alone does not say whose it is.
  */
 export interface PullRequest {
   readonly number: number;
@@ -132,6 +133,55 @@ export interface PullRequest {
   readonly url: string;
   readonly author: string;
   readonly draft: boolean;
+  readonly crossRepository?: boolean;
+}
+
+/**
+ * `gh pr list` of `repo`'s (`owner/name`) open pull requests with `fields`, as the tick and the
+ * foreman both ask it: up to 1000, gh's own order.
+ */
+export const openPullRequestList = (repo: string, fields: string): readonly string[] => [
+  ...["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "1000"],
+  ...["--json", fields],
+];
+
+/** A text field as the Python dispatcher's `value or ""` read it. */
+const textOf = (value: unknown) => (typeof value === "string" ? value : "");
+
+/** An author's login as gh reports it; none for a deleted account's, which it reports as null. */
+export const authorLogin = (author: unknown): string =>
+  typeof author === "object" && author !== null
+    ? textOf((author as { login?: unknown }).login)
+    : "";
+
+/** `isCrossRepository` as gh said it, a boolean, or left out: never guessed either way. */
+const crossRepositoryOf = (value: unknown) =>
+  typeof value === "boolean" ? { crossRepository: value } : {};
+
+/**
+ * gh's open pull request list, parsed JSON: each one's number, required, its texts as given or
+ * none (a body not asked for among them), its head branch, its author's login, draft only when
+ * `true`, and whether its head is in another repository only when gh said a boolean (left out when
+ * not asked for). Anything else malformed throws `Invalid`, naming what, never quoting it.
+ */
+export function readPullRequests(value: unknown): readonly PullRequest[] {
+  if (!Array.isArray(value)) throw new Invalid("the pull request list is not a list");
+  return value.map((pr) => {
+    if (typeof pr !== "object" || pr === null || Array.isArray(pr))
+      throw new Invalid("a pull request is not an object");
+    const fields = pr as Fields;
+    if (!Number.isSafeInteger(fields.number)) throw new Invalid("a pull request has no number");
+    return {
+      number: fields.number as number,
+      title: textOf(fields.title),
+      body: textOf(fields.body),
+      branch: textOf(fields.headRefName),
+      url: textOf(fields.url),
+      author: authorLogin(fields.author),
+      draft: fields.isDraft === true,
+      ...crossRepositoryOf(fields.isCrossRepository),
+    };
+  });
 }
 
 /** A state GitHub reports, regardless of case. */

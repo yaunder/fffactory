@@ -22,6 +22,7 @@ import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
   type AdoptionReport,
+  authorLogin,
   branchExistsSkip,
   type DispatchRepository,
   dispatchBranch,
@@ -34,11 +35,13 @@ import {
   isClosed,
   isOpen,
   isPickupMarker,
+  openPullRequestList,
   openPullRequestSkip,
   type PreparationFailure,
   type PullRequest,
   pickupComment,
   pickupCommentFailed,
+  readPullRequests,
   SKIPS,
   type Skip,
   type Skipped,
@@ -460,12 +463,6 @@ async function pickedUp(tick: Tick, repo: string, work: LaunchedWork): Promise<b
   });
 }
 
-/** A comment's author's login; none for a deleted account's, which GitHub reports as null. */
-const authorLogin = (author: unknown) =>
-  typeof author === "object" && author !== null
-    ? textOf((author as { login?: unknown }).login)
-    : "";
-
 /**
  * Posts the pickup comment on the launched work's issue, its body on standard input; why not,
  * or undefined once posted. A failed post never undoes the launch.
@@ -721,22 +718,6 @@ async function readyWork(run: Run, repo: string) {
 /** The PR list's fields: those naming a task, then those a skip's blocker names. */
 const PULL_REQUEST_FIELDS = "number,title,body,headRefName,url,author,isDraft";
 
-/** The open pull requests as listed: a text missing read as none, a draft only when `true`. */
-function pullRequests(value: unknown): readonly PullRequest[] {
-  return listOf(value, "the pull request list").map((pr) => {
-    const fields = fieldsOf(pr, "a pull request");
-    return {
-      number: numberOf(fields.number, "a pull request"),
-      title: textOf(fields.title),
-      body: textOf(fields.body),
-      branch: textOf(fields.headRefName),
-      url: textOf(fields.url),
-      author: authorLogin(fields.author),
-      draft: fields.isDraft === true,
-    };
-  });
-}
-
 const ascending = (numbers: readonly number[]) => [...numbers].sort((a, b) => a - b);
 
 /** Whether any target places `repository`: one no target places is not dispatched. */
@@ -755,8 +736,7 @@ async function repositoryTick(tick: Tick, repository: DispatchRepository) {
   const repo = slug(repository.remote);
   const work = await readyWork(run, repo);
   if (work.epics.length === 0 && work.issues.length === 0) return;
-  const prList = ["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "1000"];
-  const prs = pullRequests(await json(run, [...prList, "--json", PULL_REQUEST_FIELDS]));
+  const prs = readPullRequests(await json(run, openPullRequestList(repo, PULL_REQUEST_FIELDS)));
   const reads = { repository, repo, prs, dependencies: new Map<number, string>() };
   for (const epic of ascending(work.epics)) await epicTick(tick, reads, epic);
   for (const issue of ascending(work.issues)) await issueTick(tick, reads, issue);

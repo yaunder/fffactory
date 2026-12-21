@@ -23,12 +23,14 @@ import {
   isOpen,
   isPickupMarker,
   issueBranch,
+  openPullRequestList,
   openPullRequestSkip,
   type Pickup,
   type PullRequest,
   pickupComment,
   pickupCommentFailed,
   pullRequestFor,
+  readPullRequests,
   SKIPS,
   standaloneIssue,
   summaryWork,
@@ -463,6 +465,70 @@ describe("GitHub remotes", () => {
     "https://github.com/acme/product\n",
   ])("%s is unsupported", (remote) => {
     expect(githubSlug(remote)).toBeUndefined();
+  });
+});
+
+describe("the open pull request list (dispatch §The dispatcher, foreman §The reads)", () => {
+  test("gh lists a repository's open pull requests, up to 1000, with the fields asked", () => {
+    expect(openPullRequestList("acme/product", "number,headRefName")).toEqual([
+      ...["gh", "pr", "list", "--repo", "acme/product", "--state", "open", "--limit", "1000"],
+      ...["--json", "number,headRefName"],
+    ]);
+  });
+
+  test("each pull request reads with what gh gave: a text missing as none, a draft only when true", () => {
+    expect(
+      readPullRequests([
+        {
+          number: 273,
+          title: "T3",
+          body: "Closes #232",
+          headRefName: "feat/x",
+          url: "https://github.com/acme/product/pull/273",
+          author: { login: "octocat" },
+          isDraft: true,
+        },
+        { number: 274, author: null, isDraft: "yes" },
+      ]),
+    ).toEqual([
+      {
+        number: 273,
+        title: "T3",
+        body: "Closes #232",
+        branch: "feat/x",
+        url: "https://github.com/acme/product/pull/273",
+        author: "octocat",
+        draft: true,
+      },
+      { number: 274, title: "", body: "", branch: "", url: "", author: "", draft: false },
+    ]);
+  });
+
+  test("whether a pull request's head is in another repository reads only when gh says a boolean", () => {
+    expect(
+      readPullRequests([
+        { number: 1, isCrossRepository: false },
+        { number: 2, isCrossRepository: true },
+        { number: 3, isCrossRepository: "false" },
+        { number: 4 },
+      ]).map(({ number, crossRepository }) => ({ number, crossRepository })),
+    ).toEqual([
+      { number: 1, crossRepository: false },
+      { number: 2, crossRepository: true },
+      { number: 3, crossRepository: undefined },
+      { number: 4, crossRepository: undefined },
+    ]);
+    expect(Object.keys(readPullRequests([{ number: 4 }])[0] ?? {})).not.toContain(
+      "crossRepository",
+    );
+  });
+
+  test.each([
+    [{ number: 1 }, "the pull request list is not a list"],
+    [["secret-looking"], "a pull request is not an object"],
+    [[{ title: "secret-looking" }], "a pull request has no number"],
+  ])("a malformed list is invalid, naming what and quoting nothing", (value, problem) => {
+    expect(() => readPullRequests(value)).toThrow(problem);
   });
 });
 

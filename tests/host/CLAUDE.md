@@ -67,7 +67,10 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
 - `foreman-read.test.ts` runs the foreman's reads over fake `DispatchTarget`s (one answering,
   one never answering, one rejecting with an address and a password in its message, one
   unknown, one empty) on a fake clock whose deadlines a test expires, and on the system's with a
-  short budget; its configuration and last tick under a temporary worker root, the tick's timer
+  short budget, and each repository's open pull requests from a fake source by key (`fakePulls`)
+  and, for `ghPullRequests`, a scripted runner answering as gh (exiting, failing, timing out,
+  not found, throwing, invalid JSON, with an address and a password in what it says); its
+  configuration and last tick under a temporary worker root, the tick's timer
   from `worker-scenarios.ts`'s `systemctl`, whose `ScriptedTimer` answers `show` and
   `list-timers` (`DORMANT_TIMER`, written and never enabled, unless a test gives another).
 - `foreman-inspect.test.ts` runs `host foreman inspect` over fake `DispatchTarget`s (one
@@ -79,7 +82,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   tailnet address or 6768, against fake reads and a fake identity source, through
   `@modelcontextprotocol/sdk`'s client (a dev dependency pinned to the version fastmcp resolves)
   and raw `fetch` for refusals and health. It runs `host foreman serve`'s composition over fake
-  seams and a temporary worker root, the production seams over a scripted runner, and compiles
+  seams (each repository's pull requests from a fake source) and a temporary worker root, the
+  production seams over a scripted runner (gh's among its commands), and compiles
   `support/foreman-server-main.ts` with `Bun.build` and `scripts/unbundled.ts`'s externals, as
   `scripts/build.ts` compiles, answering there. `peer-identity.test.ts` runs the authorization
   seam over a fake identity source; `tailscaled.test.ts` the tailscaled adapter over a scripted

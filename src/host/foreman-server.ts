@@ -3,15 +3,16 @@
  * adapter `fffactory host foreman serve` runs as `factory` on the foreman's host. fastmcp over
  * streamable HTTP, bound to the host's tailnet IPv4 address on `FOREMAN_PORT` and nowhere else,
  * serving three read-only tools that answer from the foreman's reads (`foreman-read.ts`), each
- * reading every target afresh, and a health endpoint of its own (fastmcp's would also serve
- * `/ready`, the open sessions' count, to any peer). Every MCP request is authorized through the
- * authorization seam (`peer-identity.ts`) by its peer's address; a request from a browser page is
- * refused before it. fastmcp is imported only once a server starts, so no other command loads it,
- * and logs nothing: what it would say can carry a peer's request. Its transport, mcp-proxy, is not
- * given that logger and writes its own lines (a session's log ID, the first 8 hex characters of
- * the SHA-256 of its session ID, a reconnecting client's `Last-Event-ID`, and its own errors,
- * which can quote part of a malformed request body) to standard output and error, the service's
- * journal; no password passes through the server.
+ * reading every target afresh, the run reads every repository's open pull requests too, and a
+ * health endpoint of its own (fastmcp's would also serve `/ready`, the open sessions' count, to
+ * any peer). Every MCP request is authorized through the authorization seam (`peer-identity.ts`)
+ * by its peer's address; a request from a browser page is refused before it. fastmcp is imported
+ * only once a server starts, so no other command loads it, and logs nothing: what it would say can
+ * carry a peer's request. Its transport, mcp-proxy, is not given that logger and writes its own
+ * lines (a session's log ID, the first 8 hex characters of the SHA-256 of its session ID, a
+ * reconnecting client's `Last-Event-ID`, and its own errors, which can quote part of a malformed
+ * request body) to standard output and error, the service's journal; no password passes through
+ * the server.
  */
 import type { FastMCP } from "fastmcp";
 import { type ConfiguredTarget, FOREMAN_PORT, type ForemanConfiguration } from "../domain/foreman";
@@ -24,6 +25,8 @@ import { type Clock, systemClock } from "./clock";
 import {
   type ForemanReads,
   foremanReads,
+  ghPullRequests,
+  type PullRequestSource,
   readForemanConfiguration,
   readTick,
 } from "./foreman-read";
@@ -34,9 +37,9 @@ import { type TailnetAddress, tailscaled } from "./tailscaled";
 /** The three read-only tools and what each tells its caller, the only ones the foreman serves. */
 export const FOREMAN_TOOLS = {
   runs_across_workers:
-    "Every worker's agents: each one's ID and state, and the work and lane dispatch launched it for when reported. A worker the foreman cannot read is unknown with its reason, never an empty list.",
+    "Every worker's agents: each one's ID and state, the work and lane dispatch launched it for when reported, its workspace (branch, base and project) when reported, and its pr: the open pull request headed by its branch in its repository (number, title, branch, URL, author, draft), none, or unknown with why when its repository's pull requests could not be listed. A worker the foreman cannot read is unknown with its reason, never an empty list.",
   stuck_agents:
-    "Every worker's agents waiting on a person (needs_input), each with the work it was launched for when reported and what it waits on: a tool it asks to use or a question, by ID, name, title and detail. A worker the foreman cannot read is unknown with its reason.",
+    "Every worker's agents waiting on a person (needs_input), each with the work it was launched for when reported, its workspace and pr as runs_across_workers shows them, and what it waits on: a tool it asks to use or a question, by ID, name, title and detail. A worker the foreman cannot read is unknown with its reason.",
   dispatch_status:
     "The host the foreman is placed on, its dispatch settings (enabled, interval, provider, model), its tick, and per worker its dispatch slots per lane against its busy dispatched runs. The tick is the last one, when it started and finished, its outcome and its summary or why it was skipped or failed (state none before the first, unreadable with why), and its timer: whether it is enabled, its active state and its next run. A worker the foreman cannot read shows its slots and its reason, its busy runs unknown.",
 } as const;
@@ -47,7 +50,10 @@ type ToolName = keyof typeof FOREMAN_TOOLS;
 export const FOREMAN_MCP_PATH = "/mcp";
 export const FOREMAN_HEALTH_PATH = "/health";
 
-/** A target's read, its password's included, ends within this; the foreman's read just after. */
+/**
+ * A target's read, its password's included, and a repository's pull request list end within this;
+ * the foreman's read of each just after.
+ */
 const TARGET_BUDGET_MS = 10_000;
 const READ_BUDGET_MS = TARGET_BUDGET_MS + 2_000;
 
@@ -163,15 +169,18 @@ export interface ForemanSeams {
   readonly address: TailnetAddress;
   readonly identities: PeerIdentities;
   readonly targetOf: (target: ConfiguredTarget) => DispatchTarget;
+  /** Each repository's open pull requests: gh as the service's account, `factory`, on a host. */
+  readonly pullRequests: PullRequestSource;
   readonly clock: Clock;
   readonly budgetMs: number;
 }
 
 /**
- * A host's seams: port 6768, tailscaled for the address and every peer's identity, and each
- * target through the one selection point, its password read with the AWS CLI as `factory` with
- * the instance role alone (`INSTANCE_ROLE_AWS_ENV`), or, for `host foreman inspect`, as
- * `fffactory-admin` (`ADMIN_INSTANCE_ROLE_AWS_ENV`).
+ * A host's seams: port 6768, tailscaled for the address and every peer's identity, each target
+ * through the one selection point, its password read with the AWS CLI as `factory` with the
+ * instance role alone (`INSTANCE_ROLE_AWS_ENV`), or, for `host foreman inspect`, as
+ * `fffactory-admin` (`ADMIN_INSTANCE_ROLE_AWS_ENV`), and each repository's open pull requests
+ * with gh as the process's own account (`ghPullRequests`), which the inspection never asks.
  */
 export function foremanSeams(
   system: { readonly run: ProcessRunner },
@@ -184,6 +193,7 @@ export function foremanSeams(
     address: node,
     identities: node,
     targetOf: (target) => targetOf(target, TARGET_BUDGET_MS),
+    pullRequests: ghPullRequests(system.run, TARGET_BUDGET_MS),
     clock: systemClock,
     budgetMs: READ_BUDGET_MS,
   };
@@ -214,7 +224,12 @@ async function serve(
 ): Promise<ForemanServing> {
   const reads = foremanReads(
     configuration,
-    { budgetMs: seams.budgetMs, clock: seams.clock, targetOf: seams.targetOf },
+    {
+      budgetMs: seams.budgetMs,
+      clock: seams.clock,
+      targetOf: seams.targetOf,
+      pullRequests: seams.pullRequests,
+    },
     () => readTick(system),
   );
   const started = await startForemanServer({

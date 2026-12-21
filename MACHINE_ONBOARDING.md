@@ -819,10 +819,13 @@ tagged device. **Spec:**
 [foreman §The MCP surface](docs/specs/foreman.md#the-mcp-surface).
 
 The foreman serves read-only MCP tools from its host, `foreman.host` in
-factory.json: `runs_across_workers`, `stuck_agents` (each waiting agent and
-what it waits on) and `dispatch_status` (with the last tick and its timer's next
-run; `none` before the first tick). A worker the foreman cannot read is
-unknown in their answers, never empty. In the MCP client, add a server using
+factory.json: `runs_across_workers` (each agent's branch and the open pull
+request headed by it, listed with `factory`'s own `gh` login on the foreman's
+host, or `unknown` when gh could not list its repository), `stuck_agents` (each
+waiting agent, its branch and pull request, and what it waits on) and
+`dispatch_status` (with the last tick and its timer's next run; `none` before
+the first tick). A worker the foreman cannot read is unknown in their answers,
+never empty. In the MCP client, add a server using
 the streamable HTTP transport at:
 
 ```text

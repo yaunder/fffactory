@@ -20,9 +20,12 @@ Rules:
   (`dispatcher.ts`), which runs `gh`, `git` and the release's repository programs in the
   environment it was started with (`DispatchCaller`, that environment alone: no directory since
   the dispatch settings lost `cwd`), as the Python dispatcher did; its skip reasons carry a
-  command's error, as that one's did.
+  command's error, as that one's did. The foreman's `gh` (`ghPullRequests`) is found on its fixed
+  environment's PATH (`GH_ENVIRONMENT`, `RUNTIME_PATH`), as the tick's is on its service's, so
+  both run the same `gh`; its output never reaches an answer.
 - `factory`'s PATH with its own tools first, as Paseo's agents have it, is
   `domain/readiness.ts`'s `RUNTIME_PATH` wherever a command or unit is given it (`AS_FACTORY`,
+  the foreman's `gh` (`GH_ENVIRONMENT`),
   the dispatcher's, Paseo's adapters', the foreman's tick service), never a copy; the shell
   assets that cannot import it (`paseo.service`, `harness.sh`, `setup-host.sh`) are held equal to
   it by `tests/assets/steps/steps.test.ts`.
@@ -78,11 +81,12 @@ Rules:
   host and reads GitHub and the remote there (the `epic/N` branch by `git ls-remote` of the
   remote's URL), so a host placing nothing ticks too, and passes over a repository no target
   places. Its open pull request list asks gh for the fields a skip's blocker names
-  (`PULL_REQUEST_FIELDS`), and each readiness answers a `Skip`, its reason with the blocker
-  the domain gives it, which the summary's entry carries. Epics and standalone issues share
-  one path (`workTick`, `epicTick` and `issueTick` beside it): the same readiness reads,
-  never-twice rule, target choice and pickup comment, each kind with its own readiness
-  (`READINESS`); a repository's issues are one `gh issue list`
+  (`PULL_REQUEST_FIELDS`), by the domain's command and reading (`openPullRequestList`,
+  `readPullRequests`), which the foreman's run reads share, and each readiness answers a `Skip`,
+  its reason with the blocker the domain gives it, which the summary's entry carries. Epics and
+  standalone issues share one path (`workTick`, `epicTick` and `issueTick` beside it): the same
+  readiness reads, never-twice rule, target choice and pickup comment, each kind with its own
+  readiness (`READINESS`); a repository's issues are one `gh issue list`
   beside its epics', kept by `standaloneIssue`. A ready item's target is `targetChoice`'s; its
   candidates are asked in turn to `prepare` the configuration's repository record (a refusal or
   unknown tries the next, every one failing `SKIPS.unprepared`), and the run started with
@@ -219,8 +223,15 @@ Rules:
   `WorkerSystem`'s root, missing, unreadable or invalid an error in fffactory's words, never a
   default; `readTargets` reads every target through `DispatchTarget` concurrently, each within its
   own budget on the injected `Clock` (`clock.ts`), never waiting past it, a port that throws or rejects unknown
-  in its own words, never the error's; `foremanReads` answers the three reads, each reading every
-  target afresh, by `domain/foreman.ts`'s rules, dispatch status also the tick it is given.
+  in its own words, never the error's; `ghPullRequests` lists one repository's open pull
+  requests with `gh` (`domain/dispatch-policy.ts`'s `openPullRequestList` and
+  `readPullRequests`, the dispatcher's own, never a copy) through the injected runner as the
+  process's account, `factory`, in `GH_ENVIRONMENT` (its home and `RUNTIME_PATH`), never its
+  output or error in an answer, and `listPullRequests` lists every repository concurrently, each
+  within its own budget on the same clock, a slow or failing one unknown for that repository
+  alone; `foremanReads` answers the three reads, each reading every target afresh, runs across
+  workers and stuck agents also every repository's open pull requests, concurrently, by
+  `domain/foreman.ts`'s rules (`runPullRequest`), dispatch status also the tick it is given.
   `readTick` is the foreman's tick as read on its host (`docs/specs/foreman.md` §The last tick):
   `LAST_TICK` under the root, none without it, unreadable with the system's code or the
   reader's problem, and the tick's timer asked of `systemctl show` and `list-timers` with
@@ -240,9 +251,10 @@ Rules:
   error and nothing listening, then `startForemanServer` listens on that address and
   `FOREMAN_PORT` alone, never every address or loopback. fastmcp is imported only once a server
   starts and given a silent logger; cross-origin headers are off and the legacy SSE endpoint
-  disabled. Its tools are read-only, take no arguments and answer `foreman-read.ts`'s reads as
-  JSON text, `dispatch_status` with the tick `readTick` reads under its system's root; add no
-  tool that acts without replacing the authorization seam (its TODO).
+  disabled. Its seams carry each repository's pull request source, `ghPullRequests` over the
+  host's runner on a host. Its tools are read-only, take no arguments and answer
+  `foreman-read.ts`'s reads as JSON text, `dispatch_status` with the tick `readTick` reads under
+  its system's root; add no tool that acts without replacing the authorization seam (its TODO).
   `foremanSeams` is a host's wiring: tailscaled, `hostTargets` (`dispatchTarget`, each
   target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`,
   `secret-value.ts`, never `AWS_ENV`, whose home is root's), `systemClock`; tests give their own seams. Given

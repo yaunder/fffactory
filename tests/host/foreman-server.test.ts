@@ -31,7 +31,7 @@ import type { Release } from "../../src/domain/instance";
 import type { WorkerRuns } from "../../src/domain/run";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
 import { systemClock } from "../../src/host/clock";
-import type { ForemanReads } from "../../src/host/foreman-read";
+import { type ForemanReads, GH_ENVIRONMENT } from "../../src/host/foreman-read";
 import {
   FOREMAN_TOOLS,
   type ForemanSeams,
@@ -55,6 +55,16 @@ const FACTORY = "fff-aaaa1111" as FactoryId;
 const BUILDER = "builder-1" as HostKey;
 const SPARE = "spare-1" as HostKey;
 
+const PR_273 = {
+  kind: "open",
+  number: 273,
+  title: "Runs show their open PR",
+  url: "https://github.com/example/product/pull/273",
+  author: "octocat",
+  draft: false,
+  branch: "feat/x",
+} as const;
+
 const RUNS: TargetRuns[] = [
   {
     key: BUILDER,
@@ -65,7 +75,10 @@ const RUNS: TargetRuns[] = [
         state: "needs_input",
         work: { kind: "epic", repository: "product", workItem: 101 },
         lane: "epic",
+        workspace: { branch: "feat/x", base: "main" },
+        pr: PR_273,
       },
+      { id: "a2", state: "finished", pr: { kind: "none" } },
     ],
   },
   { key: SPARE, kind: "unknown", reason: "Paseo could not be reached" },
@@ -79,6 +92,8 @@ const STUCK: TargetStuck[] = [
       {
         id: "a1",
         work: { kind: "epic", repository: "product", workItem: 101 },
+        workspace: { branch: "feat/x", base: "main" },
+        pr: { kind: "unknown", reason: "listing product's open pull requests timed out" },
         waiting: [{ id: "permission-1", kind: "tool", name: "Bash", detail: "bun test" }],
       },
     ],
@@ -407,6 +422,7 @@ describe("host foreman serve (foreman §The MCP surface)", () => {
       address: { ipv4: async () => ({ ok: true, address: "127.0.0.1" }) },
       identities: fakeIdentities(USER).source,
       targetOf: () => target,
+      pullRequests: async () => ({ kind: "listed", pulls: [] }),
       clock: systemClock,
       budgetMs: 1_000,
       ...overrides,
@@ -430,6 +446,61 @@ describe("host foreman serve (foreman §The MCP surface)", () => {
     expect(textOf(await client.callTool({ name: "runs_across_workers" }))).toEqual([
       { key: BUILDER, kind: "listed", runs: [] },
     ]);
+  });
+
+  test("runs show the open pull request their repository's list gives, listed through the seams", async () => {
+    const product = {
+      key: "product",
+      remote: "https://github.com/example/product",
+      path: "product",
+      branch: "main",
+    };
+    const root = await worker(
+      foremanConfigurationText({ ...CONFIGURATION, repositories: [product] }),
+    );
+    const onBranch: WorkerRuns = {
+      kind: "listed",
+      runs: [
+        {
+          id: "a1",
+          state: "working",
+          dispatched: true,
+          work: { kind: "epic", repository: "product", workItem: 101 },
+          lane: "epic",
+          workspace: { branch: "feat/x" },
+        },
+      ],
+    };
+    const listed: string[] = [];
+    const given = await seams({
+      targetOf: () => readTarget(async () => onBranch),
+      pullRequests: async (repository) => {
+        listed.push(repository.key);
+        const { kind: _, ...pull } = PR_273;
+        return { kind: "listed", pulls: [{ ...pull, crossRepository: false }] };
+      },
+    });
+    const result = served(
+      await workerForeman({ root, run: unused, release: RELEASE }, given).serveForeman(),
+    );
+    const client = await connected(result.url);
+    expect(textOf(await client.callTool({ name: "runs_across_workers" }))).toEqual([
+      {
+        key: BUILDER,
+        kind: "listed",
+        runs: [
+          {
+            id: "a1",
+            state: "working",
+            work: { kind: "epic", repository: "product", workItem: 101 },
+            lane: "epic",
+            workspace: { branch: "feat/x" },
+            pr: PR_273,
+          },
+        ],
+      },
+    ]);
+    expect(listed).toEqual(["product"]);
   });
 
   test("dispatch status reads the last tick under its root and the timer from systemd", async () => {
@@ -563,6 +634,28 @@ describe("the production seams (foreman §The MCP surface, §Reading the factory
       AWS_CONFIG_FILE: "/dev/null",
       AWS_SHARED_CREDENTIALS_FILE: "/dev/null",
     });
+  });
+});
+
+describe("the production seams' pull requests (foreman §The reads)", () => {
+  test("list a repository's open pull requests with gh as the service's account, in the tick's environment", async () => {
+    const calls: { argv: readonly string[]; timeoutMs: number; options?: ProcessOptions }[] = [];
+    const run = async (argv: readonly string[], timeoutMs: number, options?: ProcessOptions) => {
+      calls.push({ argv, timeoutMs, ...(options === undefined ? {} : { options }) });
+      return { kind: "exited", exitCode: 0, stdout: "[]", stderr: "" } as const;
+    };
+    const given = foremanSeams({ run });
+    const product = {
+      key: "product",
+      remote: "https://github.com/example/product",
+      path: "product",
+      branch: "main",
+    };
+    expect(await given.pullRequests(product)).toEqual({ kind: "listed", pulls: [] });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.argv.slice(0, 5)).toEqual(["gh", "pr", "list", "--repo", "example/product"]);
+    expect(calls[0]?.timeoutMs).toBe(10_000);
+    expect(calls[0]?.options).toEqual({ env: GH_ENVIRONMENT });
   });
 });
 

@@ -395,8 +395,15 @@ tick is recorded ([foreman §The tick](foreman.md#the-tick)). In order, it:
    it moves on. Then lists its open pull requests (`gh pr list --state open
    --limit 1000 --json number,title,body,headRefName,url,author,isDraft`): the
    title and body name the tasks a pull request holds, the rest the
-   [blocker](#what-blocks-skipped-work) of a skip it causes. No checkout is
-   looked at here: the target's preparation checks it.
+   [blocker](#what-blocks-skipped-work) of a skip it causes. The list's
+   command (`openPullRequestList`) and its reading (`readPullRequests`, a list
+   that is not one, or a pull request that is no object or has no number,
+   failing the tick) are the domain's, which the foreman's run reads share
+   with fields of their own
+   ([foreman §A run's open pull request](foreman.md#a-runs-open-pull-request)):
+   the tick does not ask `isCrossRepository`, since it matches pull requests
+   to tasks by `#N`, never by branch.
+   No checkout is looked at here: the target's preparation checks it.
 6. For each epic, by number: it is ready when no
    [pickup comment](#the-pickup-comment) by dispatch's own login holds it
    (`picked up by dispatch`), read first, and it has captured tasks

@@ -11,7 +11,11 @@ import {
   FOREMAN_PORT,
   type ForemanConfiguration,
   foremanConfigurationText,
+  type ListedPullRequest,
+  type OpenPullRequest,
   parseForemanConfiguration,
+  type RepositoryPulls,
+  runPullRequest,
   runsAcrossWorkers,
   stuckAgents,
   type TargetRead,
@@ -35,6 +39,7 @@ import {
 import type { MachineInventory, MachineState } from "../../src/domain/status";
 import type { PeerView, TailnetPeer } from "../../src/domain/tailnet";
 import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
+import { placedCheckout } from "../../src/domain/repository-registration";
 import type { Run, WorkerRuns } from "../../src/domain/run";
 
 const FACTORY = "fff-aaaa1111" as FactoryId;
@@ -337,6 +342,10 @@ describe("the foreman's configuration (foreman §Reading the factory)", () => {
   });
 });
 
+/** No repository listed: every run's pull request is none. */
+const NO_PULLS: readonly RepositoryPulls[] = [];
+const NONE = { kind: "none" } as const;
+
 const reads = (...answers: WorkerRuns[]): TargetRead[] =>
   CONFIGURATION.targets.map((target, index) => ({
     target,
@@ -344,17 +353,20 @@ const reads = (...answers: WorkerRuns[]): TargetRead[] =>
   }));
 
 describe("runs across workers (foreman §Reading the factory)", () => {
-  test("every target is reported, in order: its runs with their state, work and lane", () => {
+  test("every target is reported, in order: its runs with their state, work, lane and pull request", () => {
     expect(
-      runsAcrossWorkers(reads(listed(WORKING_EPIC, OPERATOR_WAITING, BEFORE_LANES), listed())),
+      runsAcrossWorkers(
+        reads(listed(WORKING_EPIC, OPERATOR_WAITING, BEFORE_LANES), listed()),
+        NO_PULLS,
+      ),
     ).toEqual([
       {
         key: BUILDER.key,
         kind: "listed",
         runs: [
-          { id: "a1", state: "working", work: EPIC_101, lane: "epic" },
-          { id: "a4", state: "needs_input" },
-          { id: "a5", state: "working", work: EPIC_101 },
+          { id: "a1", state: "working", work: EPIC_101, lane: "epic", pr: NONE },
+          { id: "a4", state: "needs_input", pr: NONE },
+          { id: "a5", state: "working", work: EPIC_101, pr: NONE },
         ],
       },
       { key: SPARE.key, kind: "listed", runs: [] },
@@ -363,13 +375,13 @@ describe("runs across workers (foreman §Reading the factory)", () => {
 
   test("a target that could not be read is unknown with its reason, never an empty list", () => {
     expect(
-      runsAcrossWorkers(reads(unknown("reading Paseo timed out"), listed(WORKING_EPIC))),
+      runsAcrossWorkers(reads(unknown("reading Paseo timed out"), listed(WORKING_EPIC)), NO_PULLS),
     ).toEqual([
       { key: BUILDER.key, kind: "unknown", reason: "reading Paseo timed out" },
       {
         key: SPARE.key,
         kind: "listed",
-        runs: [{ id: "a1", state: "working", work: EPIC_101, lane: "epic" }],
+        runs: [{ id: "a1", state: "working", work: EPIC_101, lane: "epic", pr: NONE }],
       },
     ]);
   });
@@ -383,14 +395,15 @@ describe("stuck agents (foreman §Reading the factory)", () => {
           listed(WORKING_EPIC, WAITING_ISSUE, FINISHED_EPIC, OPERATOR_WAITING),
           listed(WORKING_EPIC),
         ),
+        NO_PULLS,
       ),
     ).toEqual([
       {
         key: BUILDER.key,
         kind: "listed",
         agents: [
-          { id: "a2", work: ISSUE_7, waiting: ASKING },
-          { id: "a4", waiting: RUNNING_TESTS },
+          { id: "a2", work: ISSUE_7, pr: NONE, waiting: ASKING },
+          { id: "a4", pr: NONE, waiting: RUNNING_TESTS },
         ],
       },
       { key: SPARE.key, kind: "listed", agents: [] },
@@ -399,18 +412,188 @@ describe("stuck agents (foreman §Reading the factory)", () => {
 
   test("a waiting agent whose requests were not reported waits on none known, never dropped", () => {
     const unreported: Run = { id: "a6", state: "needs_input", dispatched: false };
-    expect(stuckAgents(reads(listed(unreported), listed()))[0]).toEqual({
+    expect(stuckAgents(reads(listed(unreported), listed()), NO_PULLS)[0]).toEqual({
       key: BUILDER.key,
       kind: "listed",
-      agents: [{ id: "a6", waiting: [] }],
+      agents: [{ id: "a6", pr: NONE, waiting: [] }],
     });
   });
 
   test("an unreadable target is unknown with its reason, never no stuck agents", () => {
-    expect(stuckAgents(reads(listed(), unknown("Paseo refused its password")))[1]).toEqual({
+    expect(
+      stuckAgents(reads(listed(), unknown("Paseo refused its password")), NO_PULLS)[1],
+    ).toEqual({
       key: SPARE.key,
       kind: "unknown",
       reason: "Paseo refused its password",
+    });
+  });
+});
+
+describe("a run's open pull request (foreman §The reads)", () => {
+  const PR_273: OpenPullRequest = {
+    number: 273,
+    title: "T3 — Runs show their open PR",
+    branch: "feat/x",
+    url: "https://github.com/example/product/pull/273",
+    author: "octocat",
+    draft: false,
+  };
+  const TOOLS_9: OpenPullRequest = {
+    number: 9,
+    title: "Tools on the same branch name",
+    branch: "feat/x",
+    url: "https://github.com/example/tools/pull/9",
+    author: "hubot",
+    draft: true,
+  };
+  const OTHER_BRANCH: OpenPullRequest = { ...PR_273, number: 274, branch: "feat/y" };
+  /** `pull` as gh lists it from its own repository's head. */
+  const sameRepository = (pull: OpenPullRequest): ListedPullRequest => ({
+    ...pull,
+    crossRepository: false,
+  });
+  /** A fork's pull request whose head branch is also named `feat/x`. */
+  const FORK_900: ListedPullRequest = {
+    ...PR_273,
+    number: 900,
+    title: "A fork's feat/x",
+    url: "https://github.com/example/product/pull/900",
+    author: "stranger",
+    crossRepository: true,
+  };
+  const PRODUCT = repository("product");
+  const TOOLS = repository("tools");
+  const PULLS: readonly RepositoryPulls[] = [
+    {
+      repository: PRODUCT,
+      pulls: { kind: "listed", pulls: [OTHER_BRANCH, PR_273].map(sameRepository) },
+    },
+    { repository: TOOLS, pulls: { kind: "listed", pulls: [sameRepository(TOOLS_9)] } },
+  ];
+  /** `product` listing `pulls`, `tools` as in `PULLS`. */
+  const productListing = (...pulls: ListedPullRequest[]): readonly RepositoryPulls[] => [
+    { repository: PRODUCT, pulls: { kind: "listed", pulls } },
+    PULLS[1] as RepositoryPulls,
+  ];
+  const ON_FEAT_X = { branch: "feat/x", base: "main" } as const;
+  /** A dispatched run for `product`'s epic 101 working on `feat/x`. */
+  const DISPATCHED: Run = { ...WORKING_EPIC, workspace: ON_FEAT_X };
+  /** An agent a person started in `checkout`, on `feat/x`. */
+  const handStarted = (checkout: string): Run => ({
+    id: "h1",
+    state: "working",
+    dispatched: false,
+    workspace: { ...ON_FEAT_X, project: placedCheckout(checkout) },
+  });
+
+  test("a run on feat/x in product shows product's open PR headed feat/x", () => {
+    expect(runPullRequest(DISPATCHED, BUILDER, PULLS)).toEqual({ kind: "open", ...PR_273 });
+  });
+
+  test("a fork's PR headed by a branch of the same name is never the run's", () => {
+    expect(runPullRequest(DISPATCHED, BUILDER, productListing(FORK_900))).toEqual(NONE);
+    expect(
+      runPullRequest(DISPATCHED, BUILDER, productListing(FORK_900, sameRepository(PR_273))),
+    ).toEqual({ kind: "open", ...PR_273 });
+  });
+
+  test("a PR gh did not say is from the same repository is skipped, never guessed", () => {
+    expect(runPullRequest(DISPATCHED, BUILDER, productListing(PR_273))).toEqual(NONE);
+  });
+
+  test("the same branch in two repositories: each run shows its own repository's PR", () => {
+    const toolsRun: Run = {
+      ...DISPATCHED,
+      id: "a9",
+      work: { kind: "issue", repository: "tools", workItem: 3 },
+      lane: "issue",
+    };
+    expect(runPullRequest(DISPATCHED, BUILDER, PULLS)).toMatchObject({ number: 273 });
+    expect(runPullRequest(toolsRun, BUILDER, PULLS)).toMatchObject({ number: 9 });
+  });
+
+  test("a hand-started agent is matched by its project path to a repository placed on its target", () => {
+    expect(runPullRequest(handStarted(TOOLS.path), BUILDER, PULLS)).toEqual({
+      kind: "open",
+      ...TOOLS_9,
+    });
+    // The same path on a target placing nothing names no repository.
+    expect(runPullRequest(handStarted(TOOLS.path), SPARE, PULLS)).toEqual(NONE);
+    // A project that is no placed checkout names none either.
+    expect(runPullRequest(handStarted("elsewhere/tools"), BUILDER, PULLS)).toEqual(NONE);
+  });
+
+  test("a run without a workspace, or on a branch without an open PR, shows none", () => {
+    expect(runPullRequest(WORKING_EPIC, BUILDER, PULLS)).toEqual(NONE);
+    const onZ: Run = { ...DISPATCHED, workspace: { branch: "feat/z" } };
+    expect(runPullRequest(onZ, BUILDER, PULLS)).toEqual(NONE);
+  });
+
+  test("a run in a repository whose list failed is unknown with its reason, never none", () => {
+    const failing: readonly RepositoryPulls[] = [
+      {
+        repository: PRODUCT,
+        pulls: { kind: "unknown", reason: "listing its open pull requests timed out" },
+      },
+      PULLS[1] as RepositoryPulls,
+    ];
+    expect(runPullRequest(DISPATCHED, BUILDER, failing)).toEqual({
+      kind: "unknown",
+      reason: "listing its open pull requests timed out",
+    });
+    // Another repository's runs still show theirs.
+    expect(runPullRequest(handStarted(TOOLS.path), BUILDER, failing)).toMatchObject({ number: 9 });
+    // A run with no workspace needs no list: none, even beside a failed one.
+    expect(runPullRequest(WORKING_EPIC, BUILDER, failing)).toEqual(NONE);
+  });
+
+  test("a dispatched run whose repository the configuration does not carry shows none", () => {
+    const elsewhere: Run = {
+      ...DISPATCHED,
+      work: { kind: "epic", repository: "retired", workItem: 1 },
+    };
+    expect(runPullRequest(elsewhere, BUILDER, PULLS)).toEqual(NONE);
+  });
+
+  test("both reads show each run's workspace and pull request", () => {
+    const waiting: Run = { ...WAITING_ISSUE, workspace: ON_FEAT_X };
+    const [runs] = runsAcrossWorkers(reads(listed(DISPATCHED, waiting), listed()), PULLS);
+    expect(runs).toEqual({
+      key: BUILDER.key,
+      kind: "listed",
+      runs: [
+        {
+          id: "a1",
+          state: "working",
+          work: EPIC_101,
+          lane: "epic",
+          workspace: ON_FEAT_X,
+          pr: { kind: "open", ...PR_273 },
+        },
+        {
+          id: "a2",
+          state: "needs_input",
+          work: ISSUE_7,
+          lane: "issue",
+          workspace: ON_FEAT_X,
+          pr: { kind: "open", ...PR_273 },
+        },
+      ],
+    });
+    const [stuck] = stuckAgents(reads(listed(DISPATCHED, waiting), listed()), PULLS);
+    expect(stuck).toEqual({
+      key: BUILDER.key,
+      kind: "listed",
+      agents: [
+        {
+          id: "a2",
+          work: ISSUE_7,
+          workspace: ON_FEAT_X,
+          pr: { kind: "open", ...PR_273 },
+          waiting: ASKING,
+        },
+      ],
     });
   });
 });

@@ -21,12 +21,18 @@ import {
   type LastTick,
   lastTickJson,
 } from "../../src/domain/foreman-tick";
-import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
+import type { FactoryId, HostKey, Repository, SecretReference } from "../../src/domain/instance";
+import type { PullRequestList } from "../../src/domain/foreman";
+import { RUNTIME_PATH } from "../../src/domain/readiness";
 import type { Run, WorkerRuns } from "../../src/domain/run";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
 import { type Clock, systemClock } from "../../src/host/clock";
 import {
   foremanReads,
+  GH_ENVIRONMENT,
+  ghPullRequests,
+  listPullRequests,
+  type PullRequestSource,
   readForemanConfiguration,
   readTargets,
   readTick,
@@ -57,24 +63,79 @@ const FAILING = target("failing-1");
 const UNREADABLE = target("unreadable-1");
 const EMPTY = target("empty-1");
 
+const PRODUCT: Repository = {
+  key: "product",
+  remote: "https://github.com/example/Product.git",
+  path: "product",
+  branch: "main",
+};
+const TOOLS: Repository = {
+  key: "tools",
+  remote: "https://github.com/example/tools",
+  path: "tools",
+  branch: "main",
+};
+
 const CONFIGURATION: ForemanConfiguration = {
   protocol_version: 2,
   factory_id: FACTORY,
   host_key: ANSWERED.key,
   dispatch: { enabled: false },
-  repositories: [],
+  repositories: [PRODUCT, TOOLS],
   targets: [ANSWERED, SLOW, FAILING, UNREADABLE, EMPTY],
 };
 
 const WAITS_ON = [{ id: "permission-1", kind: "tool", name: "Bash", detail: "bun test" }] as const;
 const WORK = { kind: "epic", repository: "product", workItem: 101 } as const;
+const ON_BRANCH = { branch: "feat/x", base: "main" } as const;
 const WAITING: Run = {
   id: "a1",
   state: "needs_input",
   dispatched: true,
   work: WORK,
   lane: "epic",
+  workspace: ON_BRANCH,
   waiting: WAITS_ON,
+};
+
+/** gh's own JSON for one open pull request, as `--json` asks it. */
+const GH_PR_273 = {
+  number: 273,
+  title: "Runs show their open PR",
+  url: "https://github.com/example/product/pull/273",
+  author: { login: "octocat", is_bot: false },
+  isDraft: true,
+  headRefName: "feat/x",
+  isCrossRepository: false,
+};
+/** That pull request as a run shows it. */
+const SHOWN_273 = {
+  number: 273,
+  title: "Runs show their open PR",
+  url: "https://github.com/example/product/pull/273",
+  author: "octocat",
+  draft: true,
+  branch: "feat/x",
+} as const;
+/** That pull request as the foreman lists it: headed in its own repository. */
+const PR_273 = { ...SHOWN_273, crossRepository: false } as const;
+
+/** Pull request sources answering by repository key, recording each list as it starts. */
+function fakePulls(answers: Readonly<Record<string, () => Promise<PullRequestList>>>) {
+  const started: string[] = [];
+  const source: PullRequestSource = (repository) => {
+    started.push(repository.key);
+    const answer = answers[repository.key];
+    if (answer === undefined) throw new Error(LEAKY);
+    return answer();
+  };
+  return { started, source };
+}
+
+const NO_PULLS = async (): Promise<PullRequestList> => ({ kind: "listed", pulls: [] });
+const OPEN = {
+  [PRODUCT.key]: async (): Promise<PullRequestList> => ({ kind: "listed", pulls: [PR_273] }),
+  [TOOLS.key]: NO_PULLS,
 };
 
 /** A message a failure might carry, which must never reach a reason. */
@@ -207,15 +268,16 @@ describe("the three reads (foreman §Reading the factory)", () => {
   /** The reads over the fleet, on the system's clock with a short budget for the slow target. */
   function reads() {
     const { started, targetOf } = fakeTargets(FLEET);
+    const pulls = fakePulls(OPEN);
     const foreman = foremanReads(
       CONFIGURATION,
-      { budgetMs: 20, clock: systemClock, targetOf },
+      { budgetMs: 20, clock: systemClock, targetOf, pullRequests: pulls.source },
       async () => ({
         last: { state: "none" },
         timer: { enabled: false, active: "inactive", next: null },
       }),
     );
-    return { started, reads: foreman };
+    return { started, listed: pulls.started, reads: foreman };
   }
 
   test("runs across workers reports every target, listed or unknown with its reason", async () => {
@@ -224,7 +286,16 @@ describe("the three reads (foreman §Reading the factory)", () => {
       {
         key: ANSWERED.key,
         kind: "listed",
-        runs: [{ id: "a1", state: "needs_input", work: WORK, lane: "epic" }],
+        runs: [
+          {
+            id: "a1",
+            state: "needs_input",
+            work: WORK,
+            lane: "epic",
+            workspace: ON_BRANCH,
+            pr: { kind: "open", ...SHOWN_273 },
+          },
+        ],
       },
       { key: SLOW.key, kind: "unknown", reason: "reading the target timed out" },
       { key: FAILING.key, kind: "unknown", reason: "reading the target failed" },
@@ -239,7 +310,15 @@ describe("the three reads (foreman §Reading the factory)", () => {
     expect(stuck[0]).toEqual({
       key: ANSWERED.key,
       kind: "listed",
-      agents: [{ id: "a1", work: WORK, waiting: WAITS_ON }],
+      agents: [
+        {
+          id: "a1",
+          work: WORK,
+          workspace: ON_BRANCH,
+          pr: { kind: "open", ...SHOWN_273 },
+          waiting: WAITS_ON,
+        },
+      ],
     });
     expect(stuck.map(({ kind }) => kind)).toEqual([
       "listed",
@@ -275,6 +354,47 @@ describe("the three reads (foreman §Reading the factory)", () => {
     await foreman.stuckAgents();
     await foreman.dispatchStatus();
     expect(started.length).toBe(3 * CONFIGURATION.targets.length);
+  });
+
+  test("the two run reads list each repository's open pull requests afresh, dispatch status none", async () => {
+    const { listed, reads: foreman } = reads();
+    await foreman.runsAcrossWorkers();
+    expect(listed).toEqual(["product", "tools"]);
+    await foreman.stuckAgents();
+    await foreman.dispatchStatus();
+    expect(listed).toEqual(["product", "tools", "product", "tools"]);
+  });
+
+  test("the pull requests are listed concurrently with the target reads", async () => {
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const order: string[] = [];
+    const foreman = foremanReads(
+      { ...CONFIGURATION, targets: [ANSWERED], repositories: [PRODUCT] },
+      {
+        budgetMs: 1_000,
+        clock: systemClock,
+        targetOf: () =>
+          readTarget(async () => {
+            order.push("target asked");
+            await held;
+            return { kind: "listed", runs: [WAITING] };
+          }),
+        pullRequests: async () => {
+          order.push("pull requests asked");
+          answer();
+          return { kind: "listed", pulls: [PR_273] };
+        },
+      },
+      async () => {
+        throw new Error("no tick was expected");
+      },
+    );
+    const runs = await foreman.runsAcrossWorkers();
+    expect(order.sort()).toEqual(["pull requests asked", "target asked"]);
+    expect(runs[0]).toMatchObject({ runs: [{ pr: { kind: "open", number: 273 } }] });
   });
 });
 
@@ -484,7 +604,7 @@ describe("dispatch status reads the tick (foreman §Reading the factory)", () =>
     };
     const foreman = foremanReads(
       CONFIGURATION,
-      { budgetMs: 20, clock: systemClock, targetOf },
+      { budgetMs: 20, clock: systemClock, targetOf, pullRequests: fakePulls(OPEN).source },
       async () => {
         asked += 1;
         return tick;
@@ -495,5 +615,146 @@ describe("dispatch status reads the tick (foreman §Reading the factory)", () =>
     await foreman.runsAcrossWorkers();
     expect(asked).toBe(2);
     expect(started.length).toBe(3 * CONFIGURATION.targets.length);
+  });
+});
+
+describe("each repository's open pull requests (foreman §The reads)", () => {
+  function scripted(answer: (argv: readonly string[]) => ProcessOutcome | Promise<ProcessOutcome>) {
+    const calls: { argv: readonly string[]; timeoutMs: number; options?: ProcessOptions }[] = [];
+    const run: ProcessRunner = async (argv, timeoutMs, options) => {
+      calls.push({ argv, timeoutMs, ...(options === undefined ? {} : { options }) });
+      return answer(argv);
+    };
+    return { calls, run };
+  }
+  const exited = (exitCode: number, stdout: string, stderr = ""): ProcessOutcome => ({
+    kind: "exited",
+    exitCode,
+    stdout,
+    stderr,
+  });
+
+  test("gh lists a repository's open pull requests as factory, in the tick's environment", async () => {
+    const { calls, run } = scripted(() => exited(0, `${JSON.stringify([GH_PR_273])}\n`));
+    expect(await ghPullRequests(run, 10_000)(PRODUCT)).toEqual({
+      kind: "listed",
+      pulls: [PR_273],
+    });
+    expect(calls).toEqual([
+      {
+        argv: [
+          ...["gh", "pr", "list", "--repo", "example/product", "--state", "open"],
+          ...["--limit", "1000", "--json"],
+          "number,title,url,author,isDraft,headRefName,isCrossRepository",
+        ],
+        timeoutMs: 10_000,
+        options: { env: GH_ENVIRONMENT },
+      },
+    ]);
+    expect(GH_ENVIRONMENT).toEqual({ HOME: "/home/factory", PATH: RUNTIME_PATH, LANG: "C.UTF-8" });
+  });
+
+  test("a pull request without a body, from a deleted account, reads with what gh gave", async () => {
+    const deleted = { ...GH_PR_273, author: null, isDraft: false };
+    const { run } = scripted(() => exited(0, JSON.stringify([deleted])));
+    expect(await ghPullRequests(run, 10_000)(PRODUCT)).toEqual({
+      kind: "listed",
+      pulls: [{ ...PR_273, author: "", draft: false }],
+    });
+  });
+
+  test("a fork's pull request reads as from another repository, one gh did not say as neither", async () => {
+    const fork = { ...GH_PR_273, number: 900, isCrossRepository: true };
+    const { isCrossRepository: _, ...unsaid } = { ...GH_PR_273, number: 901 };
+    const { run } = scripted(() => exited(0, JSON.stringify([fork, unsaid])));
+    expect(await ghPullRequests(run, 10_000)(PRODUCT)).toEqual({
+      kind: "listed",
+      pulls: [
+        { ...PR_273, number: 900, crossRepository: true },
+        { ...SHOWN_273, number: 901 },
+      ],
+    });
+  });
+
+  test.each([
+    ["exits non-zero", async () => exited(1, "", `HTTP 401: ${LEAKY}`), "failed"],
+    ["is not found", async (): Promise<ProcessOutcome> => ({ kind: "not_found" }), "failed"],
+    [
+      "cannot start",
+      async (): Promise<ProcessOutcome> => ({ kind: "not_started", code: "EACCES" }),
+      "failed",
+    ],
+    [
+      "throws",
+      async (): Promise<ProcessOutcome> => {
+        throw new Error(LEAKY);
+      },
+      "failed",
+    ],
+    ["times out", async (): Promise<ProcessOutcome> => ({ kind: "timed_out" }), "timed out"],
+  ])("gh that %s leaves the repository unknown in fffactory's words", async (_, answer, ended) => {
+    const { run } = scripted(answer);
+    const list = await ghPullRequests(run, 10_000)(PRODUCT);
+    expect(list).toEqual({
+      kind: "unknown",
+      reason: `listing product's open pull requests ${ended}`,
+    });
+    expect(JSON.stringify(list)).not.toContain("hunter2");
+  });
+
+  test.each([
+    ["is not JSON", `not json ${LEAKY}`],
+    ["is no list", JSON.stringify({ message: LEAKY })],
+    ["has a pull request without a number", JSON.stringify([{ title: LEAKY }])],
+  ])("gh's answer that %s leaves the repository unknown, never quoted", async (_, stdout) => {
+    const { run } = scripted(() => exited(0, stdout));
+    const list = await ghPullRequests(run, 10_000)(PRODUCT);
+    expect(list).toEqual({
+      kind: "unknown",
+      reason: "product's open pull requests could not be read",
+    });
+    expect(JSON.stringify(list)).not.toContain("hunter2");
+  });
+
+  test("a remote gh cannot name is failed without running it", async () => {
+    const { calls, run } = scripted(() => exited(0, "[]"));
+    const elsewhere = { ...PRODUCT, remote: "https://gitlab.com/example/product" };
+    expect(await ghPullRequests(run, 10_000)(elsewhere)).toEqual({
+      kind: "unknown",
+      reason: "listing product's open pull requests failed",
+    });
+    expect(calls).toEqual([]);
+  });
+
+  test("every repository is listed concurrently, each within its own budget; one failing leaves the others", async () => {
+    const { clock, deadlines } = fakeClock();
+    const { started, source } = fakePulls({
+      [PRODUCT.key]: () => new Promise<PullRequestList>(() => undefined),
+      [TOOLS.key]: NO_PULLS,
+    });
+    const third: Repository = { ...TOOLS, key: "third" };
+    const listing = listPullRequests([PRODUCT, TOOLS, third], {
+      budgetMs: 4_000,
+      clock,
+      pullRequests: source,
+    });
+    await settle();
+    expect(started).toEqual(["product", "tools", "third"]);
+    expect(deadlines.map(({ ms }) => ms)).toEqual([4_000, 4_000, 4_000]);
+    deadlines[0]?.expire();
+    const lists = await listing;
+    expect(lists).toEqual([
+      {
+        repository: PRODUCT,
+        pulls: { kind: "unknown", reason: "listing product's open pull requests timed out" },
+      },
+      { repository: TOOLS, pulls: { kind: "listed", pulls: [] } },
+      {
+        repository: third,
+        pulls: { kind: "unknown", reason: "listing third's open pull requests failed" },
+      },
+    ]);
+    expect(JSON.stringify(lists)).not.toContain("hunter2");
+    expect(deadlines.every(({ cancelled }) => cancelled)).toBe(true);
   });
 });
