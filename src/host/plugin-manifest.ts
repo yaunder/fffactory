@@ -45,6 +45,7 @@ function pin(value: unknown): PluginPin {
     throw new Error("Invalid plugin manifest");
   if (
     !row.id.endsWith(`@${row.marketplace}`) ||
+    row.marketplace === "builtin" ||
     source.type !== "github" ||
     !matches(source.repository, /^[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9][a-zA-Z0-9_.-]*$/) ||
     !matches(source.revision, /^[0-9a-f]{40}$/)

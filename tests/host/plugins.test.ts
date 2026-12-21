@@ -143,6 +143,7 @@ describe("plugin metadata", () => {
       expect(() => pluginPins(bad)).toThrow();
     for (const patch of [
       { id: "../x@ffflow" },
+      { id: "fff@builtin", marketplace: "builtin" },
       { path: "../plugin" },
       { marketplace: "other" },
       { source: { ...PIN.source, revision: "main" } },
@@ -237,6 +238,17 @@ describe("native worker plugins", () => {
     expect(
       w.calls.some(({ argv }) => argv.includes("uninstall") && argv.includes("project@project")),
     ).toBe(false);
+  });
+  test("leaves Claude Code's built-in plugins alone: verify passes, install never uninstalls them", async () => {
+    const builtins = ["cc-plugin-agents-md@builtin", "cc-plugin-plugin-authoring@builtin"].map(
+      (id) => ({ id, version: "unknown", scope: "user", enabled: true, hasUserConfig: true }),
+    );
+    const w = worker();
+    w.plugins.push(...builtins);
+    expect(await w.act("verify")).toBe(true);
+    expect(await w.act("install")).toBe(true);
+    expect(w.calls.some(({ argv }) => argv.includes("uninstall"))).toBe(false);
+    expect(w.calls.some(({ argv }) => argv.join(" ").includes("/cache/builtin"))).toBe(false);
   });
   test("fails closed on malformed metadata, command failure or an exhausted budget", async () => {
     const w = worker();
