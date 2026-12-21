@@ -274,8 +274,12 @@ client secret, and the foreman's host is told them, all but the certificate,
 in its projection and its configuration
 ([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)):
 declaring them changes that host's configuration alone, which apply installs.
-No Terraform input carries them and nothing serves them yet, so the factory
-otherwise plans, applies and runs as it would without them. The names its AWS
+The foreman then also listens on its host's private address, signing accounts
+in with Google ([foreman §The public listener](foreman.md#the-public-listener)).
+No Terraform input carries them yet: no load balancer forwards to that
+listener, and the hosts' role cannot read the client secret, so the foreman's
+service cannot start and apply's foreman step fails its health check. The
+factory otherwise plans and applies as it would without them. The names its AWS
 resources will take are reserved
 ([provisioning §Names](provisioning.md#names)). The JSON Schema holds the
 fields' formats, the pair set together and a public foreman's need of both; the

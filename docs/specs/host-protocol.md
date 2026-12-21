@@ -913,8 +913,8 @@ With `foreman` in the projection, in order:
    target KEY has no lanes`, `the foreman's public identity has no client
    secret`, `the foreman's configuration would be invalid: PROBLEM`). It holds
    ARNs, never a secret value, and never a public foreman's certificate. A
-   public foreman's settings change nothing else the step does yet: the same
-   service, restarted, and its health on the tailnet address alone.
+   public foreman has the same service, restarted, and its health asked on
+   its private address too (5 below).
 2. `/etc/systemd/system/fffactory-foreman.service`, the text below.
 3. With `foreman.dispatch.interval` in the configuration, the tick's units
    (`foremanTickUnitsOf`), the texts below:
@@ -940,8 +940,13 @@ With `foreman` in the projection, in order:
    `200` with `ok`, each request within 5 s, a refused connection or an HTTP
    error retried every second, all within 60 s
    (`FOREMAN_HEALTH_DEADLINE_MS`) and what is left of the step's budget,
-   never through a proxy and with only `PATH` and `LANG` in its environment;
-   then `systemctl is-active --quiet fffactory-foreman.service` must succeed.
+   never through a proxy and with only `PATH` and `LANG` in its environment.
+   For a public foreman, then, the host's private address asked of instance
+   metadata as the server asks it
+   ([foreman §The public listener](foreman.md#the-public-listener)), and `GET
+   http://<private IPv4>:6769/health` the same way, within 60 s of its own
+   and what is left of the budget. Then `systemctl is-active --quiet
+   fffactory-foreman.service` must succeed.
 
 Without it, on a host where any of its files is present: `systemctl disable
 --now fffactory-foreman-tick.timer` while the timer's unit file is there (a
@@ -963,7 +968,12 @@ steps there: `writing <path> failed (<code>)`, `systemctl restart
 fffactory-foreman.service exited with status 1`, `the foreman's health could
 not be checked: <tailscaled's reason>`, `curl could not be started (ENOENT)`,
 `the foreman's health endpoint did not answer ok on the tailnet address within
-60 s`, or `fffactory-foreman.service is not active`. A failed install leaves
+60 s`, for a public foreman `the foreman's health could not be checked:
+<instance metadata's reason>` or `the foreman's health endpoint did not answer
+ok on the private address within 60 s`, or `fffactory-foreman.service is not
+active`. Its last line says where it answered: `foreman:
+fffactory-foreman.service active, its health endpoint answering on the tailnet
+address`, or, public, `on the tailnet and private addresses`. A failed install leaves
 the service as far as the step got; the next apply's rerun repairs it.
 
 The service (`FOREMAN_SERVICE_UNIT`):
@@ -1096,8 +1106,9 @@ interval removing them with the timer disabled first, a rerun restarting, the
 health wait within the budget, removing every unit with the timer disabled
 first, tick units left alone removed, a host that never had it, every failure,
 the log free of configuration values, a public foreman's settings in its
-configuration and none in its log, one without its client secret installing
-nothing), and runs the health check's own `curl`
+configuration and none in its log, nor either address or instance metadata's
+token, its health asked on the private address after the tailnet's, either
+failing the step, one without its client secret installing nothing), and runs the health check's own `curl`
 command against a loopback stand-in that answers `ok` only after failing, and
 against nothing listening; `tests/host/apply.test.ts` runs it last inside
 `host apply` and its record, an unhealthy service failing the install before
@@ -1759,8 +1770,8 @@ and it never takes the host-operation lock. It reads
 
 | Run | Exit and output |
 | --- | --- |
-| As `factory`, serving | One line on standard output, `fffactory host foreman serve: serving the foreman's MCP at http://<tailnet IPv4>:6768/mcp`; it then runs until it is stopped |
-| As `factory`, it could not start (its configuration missing, unreadable or invalid; no tailnet IPv4 address; the port taken) | 1; `fffactory host foreman serve: <reason>` on standard error, nothing listening |
+| As `factory`, serving | One line on standard output, `fffactory host foreman serve: serving the foreman's MCP at http://<tailnet IPv4>:6768/mcp`, and for a public foreman a second, `fffactory host foreman serve: serving its public MCP at http://<private IPv4>:6769/mcp`; it then runs until it is stopped |
+| As `factory`, it could not start (its configuration missing, unreadable or invalid; no tailnet IPv4 address; the port taken; for a public foreman, no private IPv4 address, its Google client secret unreadable or empty, or its port taken) | 1; `fffactory host foreman serve: <reason>` on standard error, nothing listening on either address |
 | As root | 1, nothing: `run it as factory, never root; its service runs it` on standard error |
 | With anything else | 1, nothing |
 
@@ -1930,7 +1941,7 @@ only.
 | Worker | `src/host/collector-step.ts` | `workerCollectorStep`: the `collector` install step ([§The collector step](#the-collector-step)), given the execution backend's private files by `host apply`. |
 | Domain | `src/domain/foreman-installation.ts` | The foreman's service text, its tick's service and timer text from the interval (`foremanTickUnitsOf`), its deadlines and the configuration from the projection (`foremanConfigurationOf`). Pure. |
 | Domain | `src/domain/foreman-tick.ts` | The last tick's record: its path (`LAST_TICK`), `lastTickJson` and `parseLastTick`. Pure. |
-| Worker | `src/host/foreman-step.ts` | `workerForemanStep`: the `foreman` install step ([§The foreman step](#the-foreman-step)), and the health check's `curl` command (`foremanHealthCommand`). |
+| Worker | `src/host/foreman-step.ts` | `workerForemanStep`: the `foreman` install step ([§The foreman step](#the-foreman-step)), and the health check's `curl` command (`foremanHealthCommand`), a public foreman's on its private address too (`instanceMetadata`, `src/host/instance-metadata.ts`). |
 | Worker | `src/host/unit-step.ts` | What the `collector` and `foreman` steps share: `systemctl` within the step's budget, and root's files written, removed and looked at. |
 | Worker | `src/host/verify.ts` | `workerVerifier`: the verifiers and enrollment checks. |
 | Worker | `src/host/dispatch.ts` | Dispatch adoption, reconciliation and checked observation through the dispatch trigger, with privilege drop, and registering the placed checkouts through the execution backend after the trigger. |

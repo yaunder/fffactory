@@ -1,0 +1,276 @@
+/**
+ * Google Workspace identity (`docs/specs/foreman.md` §Authorization), the public listener's rule,
+ * over a fake sign-in source and requests built in the test: a sign-in whose `hd` claim is the
+ * factory's hosted domain, compared without case, with a verified email, is accepted, its email
+ * the login; a personal account (no `hd`), another Workspace, an email Google has not verified and
+ * a source that fails are refused, and a request with no sign-in is unauthenticated, in
+ * fffactory's words alone, never Google's, a claim's or an error's. fastmcp's `GoogleProvider`,
+ * the adapter, is driven through a whole sign-in with Google's token endpoint answered in the test,
+ * pinning that the claims of Google's ID token reach the session the rule reads.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import type { ConfiguredPublic } from "../../src/domain/foreman";
+import type { SecretReference } from "../../src/domain/instance";
+import { SecretMaterial } from "../../src/domain/secrets";
+import {
+  type GoogleSessions,
+  googleSignIn,
+  googleWorkspaceAuthorization,
+  SIGN_IN_REDIRECTS,
+  type SignedIn,
+} from "../../src/host/google-identity";
+import type { AuthorizationRequest } from "../../src/host/peer-identity";
+import {
+  GOOGLE_TOKEN_ENDPOINT,
+  googleAnswering,
+  idToken,
+  pkce,
+  WORKSPACE_CLAIMS,
+} from "../support/google-sign-in";
+
+const HOSTED_DOMAIN = "clientco.com";
+/** A message a failing source might carry, which must never reach a reason. */
+const LEAKY = "token storage failed: Bearer ya29.hunter2";
+
+/** A request carrying `token` as its bearer, or none. */
+const bearing = (token?: string): AuthorizationRequest => ({
+  address: "10.78.1.20",
+  headers: token === undefined ? {} : { authorization: `Bearer ${token}` },
+});
+
+/** A source holding one sign-in per bearer token, recording each request it is asked. */
+function sessions(held: Readonly<Record<string, SignedIn>>) {
+  const asked: AuthorizationRequest[] = [];
+  const source: GoogleSessions = {
+    session: async (request) => {
+      asked.push(request);
+      const header = request.headers.authorization;
+      const token = typeof header === "string" ? header.replace(/^Bearer /, "") : undefined;
+      if (token === "failing") throw new Error(LEAKY);
+      return token === undefined ? undefined : held[token];
+    },
+  };
+  return { asked, source };
+}
+
+const claims = (fields: Readonly<Record<string, unknown>>): SignedIn => ({
+  claims: { sub: "1234567890", email: "dana@clientco.com", email_verified: true, ...fields },
+});
+
+const OTHER_WORKSPACE = "an account outside the factory's Google Workspace is refused";
+const PERSONAL = "a personal Google account is refused; the foreman answers its Workspace's only";
+const UNVERIFIED = "an account without an email Google has verified is refused";
+
+describe("Google Workspace identity (foreman §Authorization)", () => {
+  const { asked, source } = sessions({
+    right: claims({ hd: "clientco.com" }),
+    cased: claims({ hd: "ClientCo.COM" }),
+    other: claims({ hd: "elsewhere.com", email: "eve@elsewhere.com" }),
+    personal: claims({ email: "dana.clientco.com@gmail.com" }),
+    unverified: claims({ hd: "clientco.com", email_verified: false }),
+    unstated: (() => {
+      const { email_verified: _, ...rest } = claims({ hd: "clientco.com" }).claims ?? {};
+      return { claims: rest };
+    })(),
+    stringly: claims({ hd: "clientco.com", email_verified: "true" }),
+    emailless: (() => {
+      const { email: _, ...rest } = claims({ hd: "clientco.com" }).claims ?? {};
+      return { claims: rest };
+    })(),
+    claimless: {},
+    suffixed: claims({ hd: "evilclientco.com", email: "mallory@evilclientco.com" }),
+  });
+  const authorize = googleWorkspaceAuthorization(source, HOSTED_DOMAIN);
+
+  test("accepts an account of the hosted domain with a verified email, its email the login", async () => {
+    expect(await authorize(bearing("right"))).toEqual({ ok: true, login: "dana@clientco.com" });
+  });
+
+  test("compares the hosted domain without case, either side", async () => {
+    expect(await authorize(bearing("cased"))).toEqual({ ok: true, login: "dana@clientco.com" });
+    const upper = googleWorkspaceAuthorization(source, "CLIENTCO.com");
+    expect(await upper(bearing("right"))).toEqual({ ok: true, login: "dana@clientco.com" });
+  });
+
+  test("refuses another Workspace, one whose domain merely ends like it included", async () => {
+    expect(await authorize(bearing("other"))).toEqual({ ok: false, reason: OTHER_WORKSPACE });
+    expect(await authorize(bearing("suffixed"))).toEqual({ ok: false, reason: OTHER_WORKSPACE });
+  });
+
+  test("refuses a personal account, which carries no hd, whatever its email says", async () => {
+    expect(await authorize(bearing("personal"))).toEqual({ ok: false, reason: PERSONAL });
+    expect(await authorize(bearing("claimless"))).toEqual({ ok: false, reason: PERSONAL });
+  });
+
+  test("refuses an email Google has not verified: false, missing, or not the boolean true", async () => {
+    for (const token of ["unverified", "unstated", "stringly", "emailless"])
+      expect(await authorize(bearing(token))).toEqual({ ok: false, reason: UNVERIFIED });
+  });
+
+  test("a request with no sign-in is unauthenticated, answered with the sign-in challenge", async () => {
+    const none = {
+      ok: false,
+      unauthenticated: true,
+      reason: "the request is not signed in, or its sign-in has ended",
+    } as const;
+    expect(await authorize(bearing())).toEqual(none);
+    expect(await authorize(bearing("unknown-or-expired"))).toEqual(none);
+  });
+
+  test("a source that fails is refused in fffactory's words, never the error's", async () => {
+    const verdict = await authorize(bearing("failing"));
+    expect(verdict).toEqual({ ok: false, reason: "the request's sign-in could not be checked" });
+    expect(JSON.stringify(verdict)).not.toContain("hunter2");
+  });
+
+  test("never names the hosted domain, a claim or a token in a reason", async () => {
+    for (const token of ["other", "personal", "unverified", "suffixed", "failing"]) {
+      const text = JSON.stringify(await authorize(bearing(token)));
+      for (const value of ["clientco", "elsewhere", "gmail", "dana", "ya29"])
+        expect(text).not.toContain(value);
+    }
+  });
+
+  test("asks the source for the whole request, afresh each time", async () => {
+    asked.splice(0);
+    await authorize(bearing("right"));
+    await authorize(bearing("right"));
+    expect(asked).toEqual([bearing("right"), bearing("right")]);
+  });
+});
+
+const PUBLIC: ConfiguredPublic = {
+  domain_name: "foreman.clientco.com",
+  identity: {
+    kind: "google_workspace",
+    hosted_domain: HOSTED_DOMAIN,
+    client_id: "1234-abc.apps.googleusercontent.com",
+    client_secret_secret:
+      "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf" as SecretReference,
+  },
+};
+const CLIENT_SECRET = "GOCSPX-not-a-real-secret";
+const CALLBACK = "http://localhost:33418/callback";
+
+const restores: (() => void)[] = [];
+const stops: (() => void)[] = [];
+afterEach(() => {
+  for (const restore of restores.splice(0)) restore();
+  for (const stop of stops.splice(0)) stop();
+});
+
+/**
+ * A whole sign-in through the provider's OAuth proxy, as an MCP client and a browser make it:
+ * registration, the consent page, Google's redirect, its callback and the code's exchange, with
+ * Google's token endpoint answering `claims` in its ID token. The proxy's access token, and what
+ * Google's endpoint was sent.
+ */
+async function signedInThrough(claimsOfGoogle: Readonly<Record<string, unknown>>) {
+  const signIn = await googleSignIn(PUBLIC, new SecretMaterial(CLIENT_SECRET));
+  stops.push(() => signIn.stop());
+  const google = googleAnswering(claimsOfGoogle);
+  restores.push(google.restore);
+  const proxy = signIn.provider.getProxy();
+  const client = await proxy.registerClient({
+    redirect_uris: [CALLBACK],
+    token_endpoint_auth_method: "none",
+  });
+  const { verifier, challenge } = pkce();
+  const consent = await proxy.authorize(
+    {
+      client_id: client.client_id,
+      redirect_uri: CALLBACK,
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "client-state",
+    },
+    new Request("https://foreman.clientco.com/oauth/authorize"),
+  );
+  const cookie = (consent.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  const transaction = /name="transaction_id" value="([^"]+)"/.exec(await consent.text())?.[1] ?? "";
+  const toGoogle = await proxy.handleConsent(
+    new Request("https://foreman.clientco.com/oauth/consent", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ transaction_id: transaction, action: "approve" }),
+    }),
+  );
+  const toward = new URL(toGoogle.headers.get("location") ?? "");
+  const back = await proxy.handleCallback(
+    new Request(
+      `https://foreman.clientco.com/oauth/callback?code=google-code&state=${toward.searchParams.get("state")}`,
+      { headers: { cookie } },
+    ),
+  );
+  const code = new URL(back.headers.get("location") ?? "").searchParams.get("code") ?? "";
+  const tokens = await proxy.exchangeAuthorizationCode({
+    grant_type: "authorization_code",
+    code,
+    client_id: client.client_id,
+    redirect_uri: CALLBACK,
+    code_verifier: verifier,
+  });
+  return { signIn, google: toward, sent: google.sent, accessToken: tokens.access_token };
+}
+
+describe("fastmcp's GoogleProvider, the adapter (foreman §Authorization)", () => {
+  test("the claims of Google's ID token reach the session the rule reads", async () => {
+    const { signIn, accessToken } = await signedInThrough(WORKSPACE_CLAIMS);
+    const signedIn = await signIn.sessions.session(bearing(accessToken));
+    expect(signedIn?.claims).toMatchObject({
+      hd: "clientco.com",
+      email: "dana@clientco.com",
+      email_verified: true,
+    });
+    const authorize = googleWorkspaceAuthorization(signIn.sessions, HOSTED_DOMAIN);
+    expect(await authorize(bearing(accessToken))).toEqual({ ok: true, login: "dana@clientco.com" });
+  });
+
+  test("a personal account's sign-in carries no hd, and is refused", async () => {
+    const { hd: _, ...personal } = { ...WORKSPACE_CLAIMS, email: "dana@gmail.com" };
+    const { signIn, accessToken } = await signedInThrough(personal);
+    const authorize = googleWorkspaceAuthorization(signIn.sessions, HOSTED_DOMAIN);
+    expect(await authorize(bearing(accessToken))).toEqual({ ok: false, reason: PERSONAL });
+  });
+
+  test("sends the browser to Google with the client ID, back to https://<domain_name>/oauth/callback", async () => {
+    const { google, sent } = await signedInThrough(WORKSPACE_CLAIMS);
+    expect(`${google.origin}${google.pathname}`).toBe(
+      "https://accounts.google.com/o/oauth2/v2/auth",
+    );
+    expect(google.searchParams.get("client_id")).toBe("1234-abc.apps.googleusercontent.com");
+    expect(google.searchParams.get("redirect_uri")).toBe(
+      "https://foreman.clientco.com/oauth/callback",
+    );
+    expect(google.searchParams.get("scope")).toBe("openid profile email");
+    expect(google.toString()).not.toContain(CLIENT_SECRET);
+    // The client secret goes to Google's token endpoint alone, in its basic authorization.
+    expect(sent.map(({ url }) => url)).toEqual([GOOGLE_TOKEN_ENDPOINT]);
+    const headers = new Headers(sent[0]?.init?.headers);
+    expect(headers.get("authorization")).toBe(
+      `Basic ${Buffer.from(`1234-abc.apps.googleusercontent.com:${CLIENT_SECRET}`).toString("base64")}`,
+    );
+  });
+
+  test("a token it did not issue, or none, is no sign-in", async () => {
+    const { signIn } = await signedInThrough(WORKSPACE_CLAIMS);
+    expect(await signIn.sessions.session(bearing())).toBeUndefined();
+    expect(await signIn.sessions.session(bearing(idToken(WORKSPACE_CLAIMS)))).toBeUndefined();
+  });
+
+  test("registers a client sent back to loopback alone", async () => {
+    expect(SIGN_IN_REDIRECTS).toEqual(["http://localhost:*", "http://127.0.0.1:*"]);
+    const signIn = await googleSignIn(PUBLIC, new SecretMaterial(CLIENT_SECRET));
+    stops.push(() => signIn.stop());
+    const proxy = signIn.provider.getProxy();
+    for (const uri of ["http://localhost:33418/callback", "http://127.0.0.1:8080/cb"])
+      expect((await proxy.registerClient({ redirect_uris: [uri] })).redirect_uris).toEqual([uri]);
+    for (const uri of [
+      "https://evil.example/callback",
+      "http://localhost.evil.example:80/cb",
+      "http://evil.example/?http://localhost:1",
+    ])
+      await expect(proxy.registerClient({ redirect_uris: [uri] })).rejects.toThrow();
+  });
+});

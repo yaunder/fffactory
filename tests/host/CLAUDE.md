@@ -80,9 +80,16 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   and raw `fetch` for refusals and health. It runs `host foreman serve`'s composition over fake
   seams and a temporary worker root, the production seams over a scripted runner, and compiles
   `support/foreman-server-main.ts` with `Bun.build` and `scripts/unbundled.ts`'s externals, as
-  `scripts/build.ts` compiles, answering there. `peer-identity.test.ts` runs the authorization
-  seam over a fake identity source and requests built in the test; `tailscaled.test.ts` the tailscaled adapter over a scripted
-  runner, never the host's `tailscale`.
+  `scripts/build.ts` compiles, answering there. A public listener runs on 127.0.0.2 with the real
+  `GoogleProvider` and a placeholder client secret; an account signs in over its own OAuth routes
+  with Google's token endpoint answered by `support/google-sign-in.ts` (`googleAnswering`, which
+  passes every other request to the real `fetch`), so nothing reaches Google.
+  `peer-identity.test.ts` runs the authorization seam over a fake identity source and requests
+  built in the test; `google-identity.test.ts` the Google rule over a fake sign-in source, and the
+  `GoogleProvider` adapter through a whole sign-in by its proxy's own methods, which pins
+  fastmcp's ID-token claim passthrough; `tailscaled.test.ts` the tailscaled adapter, and
+  `instance-metadata.test.ts` the instance metadata adapter, over a scripted runner, never the
+  host's `tailscale` or `curl` or a metadata service.
 - `apply.test.ts` runs `host apply` over fake steps: real bash scripts written into the
   temporary release and run by the real process runner, or a scripted runner. It holds the
   real install lock (`install-lock.test.ts`) under the temporary root's `/run`.
@@ -184,7 +191,7 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   `isolatedAwsEnvironment`, whose settings it exists to test.
 - `foreman-step.test.ts` runs the `foreman` install step over a scripted `systemctl` that writes
   to the step's log as the real one does, `tailscale` reporting a tailnet address and `curl`
-  answering the health endpoint, never the host's; the tick's units are checked as written and
+  answering instance metadata and every health endpoint, never the host's; the tick's units are checked as written and
   never named to `systemctl` on install. Only the health check's own `curl` command
   (`foremanHealthCommand`) runs for real, through `bunProcessRunner`, against a loopback
   `Bun.serve` stand-in (failing, then `ok`) and against a closed port.

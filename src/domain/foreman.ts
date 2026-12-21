@@ -366,6 +366,30 @@ export function tailnetListenAddress(text: string): string | undefined {
   return second >= TAILNET_SECOND_MIN && second <= TAILNET_SECOND_MAX ? address : undefined;
 }
 
+/**
+ * The port a public foreman's second listener serves on, on its host's private VPC IPv4 address
+ * alone, where the factory's load balancer forwards to it.
+ */
+export const FOREMAN_PUBLIC_PORT = 6769;
+
+/**
+ * The address a public foreman's second listener listens on, from what instance metadata reports
+ * as the host's private IPv4 address (`local-ipv4`): exactly one unicast IPv4 address. Anything
+ * else, every address (0.0.0.0/8), loopback, link-local, multicast or broadcast, an IPv6 address
+ * or several, is none: the foreman never listens there.
+ */
+export function privateListenAddress(text: string): string | undefined {
+  const lines = text.split("\n").filter((line) => line.trim() !== "");
+  if (lines.length !== 1) return undefined;
+  const address = (lines[0] ?? "").trim();
+  const parts = address.split(".");
+  if (parts.length !== 4 || !parts.every((part) => OCTET.test(part))) return undefined;
+  const [first = 0, second = 0, third = 0, fourth = 0] = parts.map(Number);
+  if ([first, second, third, fourth].some((octet) => octet > 255)) return undefined;
+  if (first === 0 || first === 127 || first >= 224) return undefined;
+  return first === 169 && second === 254 ? undefined : address;
+}
+
 /** `host foreman inspect --json`, run with the active release over SSH as `fffactory-admin`. */
 export const FOREMAN_INSPECT_COMMAND = remoteCommand([
   WORKER_EXECUTABLE,

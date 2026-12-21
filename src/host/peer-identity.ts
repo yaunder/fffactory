@@ -20,10 +20,14 @@ export interface PeerIdentities {
   whois(address: string): Promise<PeerIdentity>;
 }
 
-/** Whether a request may read the foreman: the accepted user, or why it is refused. */
+/**
+ * Whether a request may read the foreman: the accepted user, or why it is refused. A refusal is
+ * `unauthenticated` when the request presents no identity at all, which a listener offering
+ * sign-in answers with its challenge (401) rather than a refusal (403).
+ */
 export type Authorization =
   | { readonly ok: true; readonly login: string }
-  | { readonly ok: false; readonly reason: string };
+  | { readonly ok: false; readonly reason: string; readonly unauthenticated?: true };
 
 /** One request as the seam sees it: its peer's address, as the socket reports it, and its headers. */
 export interface AuthorizationRequest {

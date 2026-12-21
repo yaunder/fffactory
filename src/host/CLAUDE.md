@@ -233,14 +233,25 @@ Rules:
   takes the install lock. `workerForeman` reads the configuration, then the tailnet IPv4 address
   (`tailscaled.ts`'s `ipv4`, by `domain/foreman.ts`'s `tailnetListenAddress`), each missing an
   error and nothing listening, then `startForemanServer` listens on that address and
-  `FOREMAN_PORT` alone, never every address or loopback. fastmcp is imported only once a server
+  `FOREMAN_PORT` alone, never every address or loopback. With `public` in the configuration it
+  also reads, before anything listens, the host's private address (`instance-metadata.ts`, by
+  `domain/foreman.ts`'s `privateListenAddress`) and the Google client secret by its reference
+  (`secret-value.ts`, as `factory` with the instance role), each missing, unreadable or empty an
+  error and nothing listening, then listens on that address and `FOREMAN_PUBLIC_PORT` too, with
+  `google-identity.ts`'s sign-in: on both or on neither, the tailnet listener stopped again when the
+  public one cannot listen. Without `public` it asks none of these. Each listener has exactly one
+  rule, never composed, and only the public one is given the sign-in's provider (`signIn`), so
+  only it serves the OAuth routes and metadata; a refusal `unauthenticated` is answered 401 with
+  the challenge, any other 403. fastmcp is imported only once a server
   starts and given a silent logger; cross-origin headers are off and the legacy SSE endpoint
   disabled. Its tools are read-only, take no arguments and answer `foreman-read.ts`'s reads as
   JSON text, `dispatch_status` with the tick `readTick` reads under its system's root; add no
   tool that acts without replacing the authorization seam (its TODO).
   `foremanSeams` is a host's wiring: tailscaled, `hostTargets` (`dispatchTarget`, each
   target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`,
-  `secret-value.ts`, never `AWS_ENV`, whose home is root's), `systemClock`; tests give their own seams. Given
+  `secret-value.ts`, never `AWS_ENV`, whose home is root's), `systemClock`, and for a public
+  foreman port 6769, instance metadata, the client secret read the same way and `googleSignIn`;
+  tests give their own seams. Given
   `ADMIN_INSTANCE_ROLE_AWS_ENV`, the same seams read as `fffactory-admin`, for the inspection.
 - `foreman-inspect.ts` is `host foreman inspect` (`docs/specs/host-protocol.md` §foreman
   inspect), run unprivileged over SSH as `fffactory-admin` by apply's verification and `fffactory
@@ -256,8 +267,26 @@ Rules:
   over the `PeerIdentities` port, decides by the address alone, never a header, and accepts a
   user's device and refuses a tagged node, an unresolved peer and a failing source, in
   fffactory's words, never an error's. The server refuses a browser page (an `Origin`
-  header) before asking it. Replace it whole, never branch inside it (its TODOs: a tool that
-  acts replaces it; operators signing in on the public listener retire the tailnet listener).
+  header) before asking it, on either listener. A refusal is `unauthenticated` only when the
+  request presents no identity at all, which the tailnet rule never answers. Replace a rule
+  whole, never branch inside it, and never compose two (its TODOs: a tool that acts replaces it;
+  operators signing in on the public listener retire the tailnet listener).
+- `google-identity.ts` is the public listener's rule, `googleWorkspaceAuthorization`, over the
+  `GoogleSessions` port (the sign-ins the foreman holds): no sign-in `unauthenticated`; then the
+  `hd` claim equal to the hosted domain, compared without case, none a personal account; then
+  `email_verified` the boolean `true` and `email`, the login; a failing source refused. Its
+  reasons name no domain, claim or token. `googleSignIn` is its adapter, the only code naming
+  fastmcp's `GoogleProvider`, imported only then: base URL `https://<domain_name>`, redirects
+  `SIGN_IN_REDIRECTS` (loopback alone), PKCE by S256 alone, tokens and keys in memory (its TODO),
+  client registrations unbounded in memory, since no fastmcp option reaches its cache (its TODO),
+  and the client secret revealed to the provider alone. Its sessions are the provider's
+  `authenticate`, given the request's headers. `tests/host/google-identity.test.ts` pins that
+  fastmcp copies the ID token's claims into the session; keep it when fastmcp moves.
+- `instance-metadata.ts` is the host's private address as EC2's instance metadata reports it,
+  beside `tailscaled.ts`: IMDSv2, a token then `local-ipv4`, each with `/usr/bin/curl` through the
+  injected runner with a fixed environment, no proxy and `INSTANCE_METADATA_TIMEOUT_MS`, the token
+  on curl's standard input, never an argument; neither the token nor curl's output reaches a
+  reason. The foreman asks it as `factory`, its install step as root.
 - `tailscaled.ts` is the host's tailscaled as the foreman asks it: `tailscale whois --json` for a
   peer (IPv4 addresses only, anything else unresolved without running anything) and `tailscale
   ip -4` for the host's address, `/usr/bin/tailscale` through the injected runner with a fixed
@@ -287,7 +316,7 @@ Rules:
   `factory` through the auth wrapper within one budget, its failures in fffactory's words.
 - `secret-value.ts` reads a delivered secret by its ARN with `/usr/bin/aws` as root, for the
   `credentials` step and the control-plane install (`AWS_ENV`), and as `factory` for the
-  foreman's targets (`INSTANCE_ROLE_AWS_ENV`: `factory`'s home, no AWS configuration or
+  foreman's targets and a public foreman's Google client secret (`INSTANCE_ROLE_AWS_ENV`: `factory`'s home, no AWS configuration or
   credentials file, so only the instance role), or as `fffactory-admin` for its inspection
   (`ADMIN_INSTANCE_ROLE_AWS_ENV`, that account's home): a `SecretMaterial`, or why not in fffactory's
   words (the AWS error's name at most).
@@ -381,7 +410,8 @@ Rules:
   `domain/foreman-installation.ts` defines, then `daemon-reload`, `enable` and `restart` on every
   run, so a new release serves; it succeeds only once `curl` (`foremanHealthCommand`, retrying
   within `FOREMAN_HEALTH_DEADLINE_MS` and the step's budget) gets `ok` from `/health` on the
-  tailnet address `tailscaled.ts` reports and the unit is active. With the dispatch interval it
+  tailnet address `tailscaled.ts` reports, and a public foreman's also on the private address
+  `instance-metadata.ts` reports, on `FOREMAN_PUBLIC_PORT`, and the unit is active. With the dispatch interval it
   also writes the tick's service and timer (`foremanTickUnitsOf`) before the reload, and never
   enables, starts or names the timer to systemd (`dispatch reconcile` owns it); without one, those
   there are removed, the timer disabled first. Without the foreman, the tick's timer then the
@@ -389,7 +419,7 @@ Rules:
   none is.
   The server's health is the install's, unlike the collector's; it is still not `verify.ts`'s or
   `WORKER_SERVICES`'. Its log holds systemctl's output and its own lines, never a configuration
-  value or the address. Change the unit's directives and the spec's unit text together.
+  value, an address or instance metadata's token. Change the unit's directives and the spec's unit text together.
 - `unit-step.ts` is what the `collector` and `foreman` steps share, never copied: `systemctl`
   within the step's budget and each command's deadline, root's files written, removed and looked
   at, and each failure a `Refused` in fffactory's words.

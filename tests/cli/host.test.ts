@@ -747,6 +747,22 @@ describe("fffactory host foreman serve (foreman §The MCP surface)", () => {
     expect(cli.err).toEqual([]);
   });
 
+  test("a public foreman also says where its second listener serves", async () => {
+    const { cli } = serving({
+      kind: "serving",
+      url: "http://100.64.0.7:6768/mcp",
+      publicUrl: "http://10.78.1.20:6769/mcp",
+      closed: Promise.resolve(),
+      stop: async () => undefined,
+    });
+    expect(await run(["host", "foreman", "serve"], cli.context)).toBe(0);
+    expect(cli.out).toEqual([
+      "fffactory host foreman serve: serving the foreman's MCP at http://100.64.0.7:6768/mcp",
+      "fffactory host foreman serve: serving its public MCP at http://10.78.1.20:6769/mcp",
+    ]);
+    expect(cli.err).toEqual([]);
+  });
+
   test("a failure to start is one line on standard error, exit 1", async () => {
     const { cli } = serving({ kind: "failed", reason: "/etc/fffactory/foreman.json is missing" });
     expect(await run(["host", "foreman", "serve"], cli.context)).toBe(1);

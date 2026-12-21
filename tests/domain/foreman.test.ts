@@ -10,6 +10,7 @@ import {
   dispatchStatus,
   FOREMAN_CONFIGURATION,
   FOREMAN_PORT,
+  FOREMAN_PUBLIC_PORT,
   type ForemanConfiguration,
   foremanConfigurationText,
   parseForemanConfiguration,
@@ -26,6 +27,7 @@ import {
   type TargetPresence,
   targetPresence,
   targetReach,
+  privateListenAddress,
   tailnetListenAddress,
 } from "../../src/domain/foreman";
 import {
@@ -612,6 +614,36 @@ describe("where the foreman listens (foreman §The MCP surface)", () => {
     ["a hostname", "fff-aaaa1111-builder-1\n"],
   ])("never %s", (_, text) => {
     expect(tailnetListenAddress(text)).toBeUndefined();
+  });
+});
+
+describe("where a public foreman also listens (foreman §The MCP surface)", () => {
+  test("on port 6769, beside the tailnet's", () => {
+    expect(FOREMAN_PUBLIC_PORT).toBe(6769);
+  });
+
+  test("on the one private IPv4 address instance metadata reports", () => {
+    expect(privateListenAddress("10.78.1.20")).toBe("10.78.1.20");
+    expect(privateListenAddress("172.31.255.254\n")).toBe("172.31.255.254");
+    expect(privateListenAddress("192.168.0.9")).toBe("192.168.0.9");
+  });
+
+  test.each([
+    ["every address", "0.0.0.0"],
+    ["another of 0.0.0.0/8", "0.1.2.3"],
+    ["loopback", "127.0.0.1"],
+    ["link-local, instance metadata's own", "169.254.169.254"],
+    ["multicast", "224.0.0.1"],
+    ["broadcast", "255.255.255.255"],
+    ["an IPv6 wildcard", "::"],
+    ["an IPv6 address", "fd00::1"],
+    ["a malformed octet", "10.78.1.256"],
+    ["a leading zero", "10.078.1.20"],
+    ["two addresses", "10.78.1.20\n10.78.1.21\n"],
+    ["nothing", ""],
+    ["a hostname", "ip-10-78-1-20.ec2.internal"],
+  ])("never %s", (_, text) => {
+    expect(privateListenAddress(text)).toBeUndefined();
   });
 });
 
