@@ -440,7 +440,11 @@ the factory plans what it did before a public foreman could be declared.
   (`TODO(re-evaluate when an incident needs request forensics)`).
 - **Output.** `foreman_endpoint_dns_name`: the load balancer's DNS name, the
   target of the operator's CNAME for `domain_name`; null without a public
-  foreman. fffactory manages no DNS and issues no certificate.
+  foreman. Apply reads it after its infrastructure stage and status reads it
+  for a public foreman, each showing it with the CNAME to point
+  ([plan-apply §What apply prints](plan-apply.md#what-apply-prints),
+  [status §A public foreman](status.md#a-public-foreman)). fffactory manages
+  no DNS and issues no certificate, and never asks whether the CNAME exists.
 
 Teardown's guarded destroy plan destroys it all with the factory
 ([Destroy plan](#destroy-plan)). `worker terminate` of the foreman's host
@@ -458,7 +462,9 @@ too.
 rule groups, the common rule set's 8 KB body rule among them, pass real MCP
 and OAuth traffic, with its two remote-file-inclusion rules only counted;
 that the rate limit fits a real client; and that fastmcp's pings keep a
-session's stream open through the load balancer's 240 s idle timeout.
+session's stream open through the load balancer's 240 s idle timeout. The
+first live factory checks each
+([machine onboarding §Checks for the first live factory](../../MACHINE_ONBOARDING.md#checks-for-the-first-live-factory)).
 
 ### Guardrails
 

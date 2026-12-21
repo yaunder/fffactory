@@ -77,7 +77,7 @@ import {
 } from "../support/factory-world";
 import type { SecretReference } from "../../src/domain/instance";
 import { MemoryLockStore } from "../support/memory-lock-store";
-import { fakeFactoryWorld, SECRETS_POLICY } from "../support/fake-provisioner";
+import { fakeFactoryWorld, SECRETS_POLICY, statusTerraform } from "../support/fake-provisioner";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
 import { MemoryPlanStore } from "../support/memory-plan-store";
 
@@ -2015,6 +2015,7 @@ describe("after terminate --keep (worker-lifecycle §Terminate (keep))", () => {
         transport: w.deps.transport,
         controlPlane: w.deps.controlPlane,
         sha256: sha256Text,
+        ...statusTerraform(),
       },
       { instance, credentials: { source: "chain" }, running: RELEASE },
     );
@@ -2272,6 +2273,7 @@ describe("fffactory worker terminate (worker-lifecycle §Terminate (remove))", (
         transport: w.deps.transport,
         controlPlane: w.deps.controlPlane,
         sha256: sha256Text,
+        ...statusTerraform(),
       },
       { instance, credentials: { source: "chain" }, running: RELEASE },
     );
@@ -2364,6 +2366,7 @@ describe("fffactory worker terminate (worker-lifecycle §Terminate (remove))", (
         transport: w.deps.transport,
         controlPlane: w.deps.controlPlane,
         sha256: sha256Text,
+        ...statusTerraform(),
       },
       { instance, credentials: { source: "chain" }, running: RELEASE },
     );

@@ -329,6 +329,8 @@ state, release or AWS account invalidates it: plan again. See [plan and apply](d
 
 - [Machine onboarding](MACHINE_ONBOARDING.md) — full setup, expected results,
   recovery and upgrades.
+- [Make the foreman public](MACHINE_ONBOARDING.md#14-make-the-foreman-public-optional) —
+  a client team reads it from the internet, signing in with Google Workspace.
 - [Software development lifecycle](SDLC.md) — planning, readiness, dispatch
   and worktree ownership.
 - [v2 design](docs/designs/fffactory-v2.md) and [specifications](docs/specs/) —

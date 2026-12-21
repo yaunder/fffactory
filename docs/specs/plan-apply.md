@@ -1101,7 +1101,13 @@ After the checks above, and a saved plan's local freshness:
    infrastructure stage `applying`, then `applied`, and a failure of either
    Terraform apply is the infrastructure stage's failure, the factory root not
    applied after a failed archive. A plan without infrastructure changes that
-   creates no archive applies none, and has no such row.
+   creates no archive applies none, and has no such row. Then, with
+   `foreman.public` declared, whether or not Terraform applied anything, the
+   factory root's outputs are read with the managed Terraform
+   (`Provisioner.output`, under the lock) for its load balancer's DNS name, the
+   CNAME target, which the Result shows ([below](#what-apply-prints)). Outputs
+   that cannot be read leave the endpoint unknown with why and fail nothing.
+   Without `foreman.public` nothing more is read.
 6. The workers stage ([above](#the-workers-stage)). It and every later stage
    send a stopped worker nothing ([Stopped workers](#stopped-workers)).
 7. The repository stage, exactly as shown in the plan, under the same lock. A
@@ -1451,7 +1457,8 @@ commands bold cyan, and the Next heading bold.
   a run that shows none has no `Applying` section.
 - **Result**: the infrastructure's outcome (`applied: matches factory.json`,
   or `no changes`, after `State bucket   created` when the run bootstrapped
-  it), each worker's row with its later stages under it
+  it), a public foreman's endpoint ([A public foreman's
+  endpoint](#a-public-foremans-endpoint)), each worker's row with its later stages under it
   ([The workers stage](#the-workers-stage)), the foreman's verdict when one is
   placed ([Verifying the foreman](#verifying-the-foreman)), the end-to-end verification's
   verdict as verification words it (`✔` ready, else `!`), the operation
@@ -1470,7 +1477,7 @@ commands bold cyan, and the Next heading bold.
   the stages' order (workers, repositories, control plane, dispatch, the
   foreman's verification), each
   next action once, after the workers it concerns, however many stages and
-  workers name it: a deferred maintenance the workers, control-plane and
+  workers name it, then a public foreman's CNAME, in a paragraph of its own: a deferred maintenance the workers, control-plane and
   dispatch stages all report is one step. A dispatch gate another stage's
   action already covers is left out: the GitHub credential gate of a worker
   whose GitHub account is to enroll, the repository gate of one whose
@@ -1515,6 +1522,48 @@ terminal showing both. The Next block is always last, after the record and any
 upgrade pin notice, which goes to standard error. A failed or interrupted
 run's Next block ([Failure](#failure), [Interruption](#interruption)) is on
 standard error.
+
+#### A public foreman's endpoint
+
+With `foreman.public` declared, the Result's `Public foreman` row follows the
+infrastructure's, in status's words ([status §A public
+foreman](status.md#a-public-foreman)): `domain_name`, then the load balancer's
+DNS name from the factory root's `foreman_endpoint_dns_name` output, the
+target of the CNAME the operator creates. Apply never resolves DNS and never
+says the CNAME exists, so while the load balancer exists the Next block asks
+for it on every apply, after the stages' next actions and before any
+enrollment, which then no longer titles the Next block; all on standard output:
+
+```text
+── Result ───────────────────────────────────────────
+    Infrastructure     applied: matches factory.json
+    Public foreman     foreman.clientco.example · CNAME target fff-abcd1234-foreman-1234567890.eu-west-2.elb.amazonaws.com
+  ✔ builder-1          installed and verified · every account enrolled
+    ...
+
+── Next ─────────────────────────────────────────────
+  Point a CNAME record for foreman.clientco.example at fff-abcd1234-foreman-1234567890.eu-west-2.elb.amazonaws.com, unless one already does: fffactory never reads or changes DNS.
+  Paseo clients: enrollment is checked from each client, not the worker
+```
+
+Outputs that could not be read show `CNAME target unknown (REASON)`, and the
+Next block's step is to read it again with `fffactory status`; an output that
+names no load balancer shows `no load balancer yet` and asks nothing. The
+endpoint never changes the exit status, the verification or the operation
+record. Without `foreman.public` there is no such row or step: the Result and
+Next block are what they were. Domain name, DNS name and reason are data,
+shown verbatim.
+
+Tests: `tests/application/apply-factory.test.ts` (the outputs read from the
+factory root after the infrastructure stage and carried, read too when it
+changed nothing, unknown with why when they cannot be read, the apply still
+applied, an interrupt while they are read keeping the lock and record and
+installing nothing, and without a public foreman none read after the plan's
+and none carried), `tests/cli/presentation/apply.test.ts` (the row after the
+infrastructure, the CNAME in the Next block, before the enrollment, which then
+no longer titles it, an unknown target with status to read it again, its
+reason verbatim, and without one the Result and Next block unchanged) and
+`tests/cli/apply-stages.test.ts` (on standard output, the exit code unchanged).
 
 ### Failure
 
@@ -2161,7 +2210,7 @@ unchanged by where the plan was made.
 | Domain | `src/domain/stable-host-keys.ts` | `recordedHostKeys`, reading the factory root's `host_keys` output. |
 | Application | `src/application/plan-factory.ts` | `checkPlannable`, `planInfrastructure` (the log archive's plan first), `planFactory` (a missing bucket's bootstrap plan saved too), `declaredMachines` (the one inventory read: the stopped workers and the resize guard). |
 | Application | `src/application/log-archive.ts` | The log archive in the infrastructure stage: `archiveOf` (the archive in the state bucket's account, Region and credentials), `archiveState` (missing, present, or unready), `planArchive` (a missing archive's create-only `archive.tfplan`), `archivePlanFile` and `readBackArchivePlan`. |
-| Application | `src/application/apply-factory.ts` | `applyFactory`: saved-plan freshness (the state bucket gone, and a worker's Paseo state changed, as `StaleReason`s too), the review approved, the lock, infrastructure, workers, repository and control-plane stages, operation records, interruption; `PinUpdate`, upgrade's pin write beside the `PinMove` it shows; a saved bootstrap plan routed to `applySavedBootstrap`, then its record; a saved plan's log archive checked as planned and its `archive.tfplan` read back, any plan's log archive rechecked as planned right after approval, before the pin or Terraform (`approvedArchiveChanged`), and the archive applied before the factory root. |
+| Application | `src/application/apply-factory.ts` | `applyFactory`: saved-plan freshness (the state bucket gone, and a worker's Paseo state changed, as `StaleReason`s too), the review approved, the lock, infrastructure, workers, repository and control-plane stages, operation records, interruption; `PinUpdate`, upgrade's pin write beside the `PinMove` it shows; a saved bootstrap plan routed to `applySavedBootstrap`, then its record; a saved plan's log archive checked as planned and its `archive.tfplan` read back, any plan's log archive rechecked as planned right after approval, before the pin or Terraform (`approvedArchiveChanged`), and the archive applied before the factory root; then a public foreman's endpoint read from the factory root's outputs (`readForemanEndpoint`, `src/application/foreman-endpoint.ts`) and carried on the applied result. |
 | Application | `src/application/bootstrap-backend.ts` | `applySavedBootstrap`: a saved bootstrap plan's bucket and file checks, its read-back (its review, a `PlanReview`), its exact apply, then the lock. |
 | Application | `src/application/plan-control-plane.ts` | Derives Paseo changes and saved live observations from worker inspections. |
 | Application | `src/application/apply-workers.ts` | `applyWorkers`: the workers stage ([host protocol §apply](host-protocol.md#apply)). |
@@ -2181,7 +2230,7 @@ unchanged by where the plan was made.
 | CLI adapter | `src/cli/presentation/plan.ts` | Every plan review and refusal in blocks: `planSection` (the target rows and an upgrade's pin move and schema-1 migration, the log archive's row, the infrastructure tally and changes with Terraform's symbols, then each stage's row with each worker's change), `bootstrapSection`, `reviewBlocks`, `savedPlanReport` and `savedBootstrapPlanReport` (`plan`'s saved plan and Next block), `planRefusalReport` (each `PlanRefusal`), `d11Report`, `staleReport` (a saved plan's) and `staleRunReport` (a plan made in the run, its ID never shown), `unknownPlanReport` and `damagedPlanReport`, with `describeStaleReason` and `describeUnexpectedPlan`, and the unready state bucket's and log archive's AWS CLI commands; `describeRemovalPlan`, still unstyled. |
 | CLI adapter | `src/cli/presentation/command-line.ts` | `fffactoryCommand`: a command a Next block names, with the `--instance` and `--profile` given, quoted for a POSIX shell (`shellWord`). |
 | CLI adapter | `src/cli/presentation/instance-source.ts` | `instanceHeader`: the command, its release, and the instance (`displayPath`, `describeSource`'s words). |
-| CLI adapter | `src/cli/presentation/apply.ts` | Apply's and upgrade's run: the `Applying` rows (`applyingSection`, `applyingRow`, `applyingLabelWidth`, `infrastructureApplyingRow`, `pinnedRow`, `progressRow`), the `Result` (the foreman's row among it, `foremanRow`) and the one Next block laid out from the complete `FactoryApply`, each line on its stream (`appliedLines`, `bootstrappedLines`, `failedLines`, `interruptedLines`), the runs that applied nothing (`refusedRunReport`), and an upgrade's pin notice (`pinNotice`). |
+| CLI adapter | `src/cli/presentation/apply.ts` | Apply's and upgrade's run: the `Applying` rows (`applyingSection`, `applyingRow`, `applyingLabelWidth`, `infrastructureApplyingRow`, `pinnedRow`, `progressRow`), the `Result` (the foreman's row among it, `foremanRow`, and a public foreman's endpoint in status's words, `endpointSpans`, its CNAME `cnameSpans` in the Next block, both from `src/cli/presentation/foreman.ts`) and the one Next block laid out from the complete `FactoryApply`, each line on its stream (`appliedLines`, `bootstrappedLines`, `failedLines`, `interruptedLines`), the runs that applied nothing (`refusedRunReport`), and an upgrade's pin notice (`pinNotice`). |
 | CLI adapter | `src/cli/presentation/workers.ts` | A worker's Result row across every stage that ran for it (`workerRow`, its status the worst stage's), and its enrollment's Next steps rendered from its `WorkerEnrollment` (`workerEnrollmentOf`, `enrollmentSteps`; [readiness §Where it is reported](readiness.md#where-it-is-reported)). |
 | CLI adapter | `src/cli/presentation/lock.ts` | A held lock and the lock refusal (`describeHeldLock`, `lockRefusalReport`; [provisioning §Lock](provisioning.md#lock)). |
 | CLI adapter | `src/cli/commands/plan.ts`, `src/cli/commands/apply.ts`, `src/cli/commands/upgrade.ts`, `src/cli/commands/planning.ts` | The commands, the approval at the terminal (`operatorApproval` shows the review), the `Applying` section as it streams (`applyingProgress`), the exit code of every outcome, writing each line on its stream (`reportApply`), and what they share: the header (`planningBasis`), `printReport` and `printPlanRefusal`, and an upgrade's pin state (`ApplyReporting.pin`). |

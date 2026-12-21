@@ -3,6 +3,7 @@
  * worker's own inspection say about every declared host, the next action for anything not
  * ready, and the report's status. Pure: `application/status.ts` makes the observations.
  */
+import type { ForemanEndpoint } from "./foreman-endpoint";
 import { type CheckResult, type CheckStatus, failed, ready, worstStatus } from "./check-result";
 import type { AgentActivity } from "./control-plane";
 import type { ForemanRead, InspectedTarget } from "./foreman";
@@ -158,6 +159,11 @@ export interface ForemanStatus {
   readonly targets: readonly InspectedTarget[] | null;
   /** Its last tick and its timer; null when not inspected or its inspection does not report it. */
   readonly tick: InspectedTick | null;
+  /**
+   * A public foreman's endpoint, read from Terraform's outputs whether or not the foreman was
+   * inspected; absent without one. Reported, never judged, like the rest.
+   */
+  readonly endpoint?: ForemanEndpoint;
 }
 
 /** The foreman on `host` as status reports it, from what its inspection gave. */

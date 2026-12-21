@@ -813,7 +813,9 @@ answered in the test, fails if fastmcp stops copying them.
 `@unverified-intent`: that Google accepts `https://<domain_name>/oauth/callback`
 and that an Internal client's ID token carries `hd` and `email_verified` as
 fastmcp copies them is not yet proven on a live factory; it is part of
-[decision 0004](../decisions/0004-public-foreman.md)'s acceptance.
+[decision 0004](../decisions/0004-public-foreman.md)'s acceptance, checked on
+the first live factory
+([machine onboarding §Checks for the first live factory](../../MACHINE_ONBOARDING.md#checks-for-the-first-live-factory)).
 
 ## Layer mapping
 

@@ -415,3 +415,27 @@ describe("fffactory apply, phase-3 report (plan-apply §Apply)", () => {
     expect(err).toEqual([]);
   });
 });
+
+describe("fffactory apply, a public foreman's endpoint (plan-apply §What apply prints)", () => {
+  const DOMAIN = "foreman.clientco.example";
+  const TARGET = "fff-abcd1234-foreman-1234567890.eu-west-2.elb.amazonaws.com";
+
+  test("its row and the CNAME on standard output; never judged, so the exit code is unchanged", () => {
+    const without = applied({ workers: [installed("builder-1")] });
+    const withEndpoint = applied({
+      workers: [installed("builder-1")],
+      endpoint: { domainName: DOMAIN, state: "created", target: TARGET },
+    });
+    expect(reportApply(withEndpoint.result, withEndpoint.context, APPLYING)).toBe(
+      reportApply(without.result, without.context, APPLYING),
+    );
+    expect(withEndpoint.err).toEqual([]);
+    expect(withEndpoint.out).toContain(`    Public foreman     ${DOMAIN} · CNAME target ${TARGET}`);
+    expect(withEndpoint.out.slice(-3)).toEqual([
+      NEXT,
+      `  Point a CNAME record for ${DOMAIN} at ${TARGET}, unless one already does: fffactory never reads or changes DNS.`,
+      "  Paseo clients: enrollment is checked from each client, not the worker",
+    ]);
+    expect(without.out.some((line) => line.includes(DOMAIN))).toBe(false);
+  });
+});

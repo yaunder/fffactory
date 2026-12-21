@@ -9,12 +9,14 @@ import type { CheckStatus } from "../../domain/check-result";
 import { exitCodeFor } from "../../domain/check-result";
 import type { Release } from "../../domain/instance";
 import { nextActionFields } from "../../domain/readiness";
+import type { ForemanEndpoint } from "../../domain/foreman-endpoint";
 import type { InspectedTick } from "../../domain/foreman-tick";
 import type { ForemanStatus, StatusReport, WorkerState, WorkerStatus } from "../../domain/status";
 import { sha256Text } from "../../infrastructure/release-tarball";
 import type { CliContext, Command } from "../context";
 import { agentsSummary } from "../presentation/agents";
 import { foremanLines } from "../presentation/foreman";
+import { terraformDirectory } from "./planning";
 import { checkJson, checkLines } from "./doctor";
 import { loadInstance, printAccountRefusal } from "./selected-instance";
 
@@ -76,7 +78,20 @@ function tickJson(tick: InspectedTick | null) {
   };
 }
 
-/** The foreman as the JSON report carries it; null when factory.json places none. */
+/** A public foreman's endpoint as the JSON report carries it: the target and reason null unless had. */
+function endpointJson(endpoint: ForemanEndpoint) {
+  return {
+    domain_name: endpoint.domainName,
+    state: endpoint.state,
+    target: endpoint.state === "created" ? endpoint.target : null,
+    reason: endpoint.state === "unknown" ? endpoint.reason : null,
+  };
+}
+
+/**
+ * The foreman as the JSON report carries it; null when factory.json places none. `public` only
+ * for a public foreman, so a report without one is as it was.
+ */
 function foremanJson(foreman: ForemanStatus | null) {
   if (foreman === null) return null;
   return {
@@ -92,6 +107,7 @@ function foremanJson(foreman: ForemanStatus | null) {
         reason: target.state === "readable" ? null : target.reason,
       })) ?? null,
     tick: tickJson(foreman.tick),
+    ...(foreman.endpoint === undefined ? {} : { public: endpointJson(foreman.endpoint) }),
   };
 }
 
@@ -226,6 +242,8 @@ async function status(args: readonly string[], context: CliContext): Promise<num
       transport: context.transport,
       controlPlane: context.controlPlane,
       sha256: sha256Text,
+      provisioner: context.provisioner,
+      terraformDirectory: () => terraformDirectory(context),
     },
     { instance: loaded.instance, credentials, running: context.release },
   );
@@ -280,9 +298,15 @@ export const statusCommand: Command = {
     "foreman inspect` on its host. A foreman status cannot ask is unknown. The",
     "foreman is shown, never judged: apply verifies it.",
     "",
+    "A public foreman also shows its domain name and its load balancer's DNS",
+    "name, the target of the CNAME you create, read from the factory's",
+    "Terraform outputs with the managed Terraform. status never reads DNS.",
+    "",
     "status changes nothing and takes no lock. It first checks that the",
     "credentials belong to the factory's account, then calls EC2",
-    "DescribeInstances and runs `tailscale status --json` and `ssh`.",
+    "DescribeInstances and runs `tailscale status --json` and `ssh`, and",
+    "only for a public foreman the managed Terraform's `init` and `output`,",
+    "installing Terraform and its providers first when not yet cached.",
     "",
     "  --instance PATH  Select the instance, as for `fffactory validate`.",
     "  --profile NAME   Use this AWS profile. Otherwise AWS_PROFILE, or else the",

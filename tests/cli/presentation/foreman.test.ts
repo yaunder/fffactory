@@ -155,3 +155,52 @@ describe("status's tick line (status §Foreman)", () => {
     ]);
   });
 });
+
+describe("a public foreman's endpoint under its lines (status §Foreman)", () => {
+  const DOMAIN = "foreman.clientco.example";
+  const TARGET = "example-foreman-1234567890.us-east-1.elb.amazonaws.com";
+  const HEAD = "Foreman: builder-1 · service active · reads 0/0 workers";
+
+  test("created: the CNAME target, then the CNAME to point, never claimed done", () => {
+    const endpoint = { domainName: DOMAIN, state: "created", target: TARGET } as const;
+    expect(foremanLines(foreman({ endpoint }))).toEqual([
+      HEAD,
+      NO_TICK_LINE,
+      `  Public: ${DOMAIN} · CNAME target ${TARGET}`,
+      `  Next: Point a CNAME record for ${DOMAIN} at ${TARGET}, unless one already does: fffactory never reads or changes DNS.`,
+    ]);
+  });
+
+  test("not created yet: apply creates it", () => {
+    const endpoint = { domainName: DOMAIN, state: "not_created" } as const;
+    expect(foremanLines(foreman({ endpoint })).slice(2)).toEqual([
+      `  Public: ${DOMAIN} · no load balancer yet`,
+      "  Next: Create it with `fffactory apply`, which shows the CNAME target.",
+    ]);
+  });
+
+  test("unknown: why, and nothing to do it could name", () => {
+    const reason = "Terraform's outputs could not be read: `terraform init` exited with status 1";
+    const endpoint = { domainName: DOMAIN, state: "unknown", reason } as const;
+    expect(foremanLines(foreman({ endpoint })).slice(2)).toEqual([
+      `  Public: ${DOMAIN} · CNAME target unknown (${reason})`,
+    ]);
+  });
+
+  test("shown though the foreman was not inspected", () => {
+    const endpoint = { domainName: DOMAIN, state: "created", target: TARGET } as const;
+    const unread = foreman({
+      state: "unknown",
+      service: "unknown",
+      reason: "its host is stopped",
+      targets: null,
+      tick: null,
+      endpoint,
+    });
+    expect(foremanLines(unread)).toEqual([
+      "Foreman: builder-1 · unknown (its host is stopped)",
+      `  Public: ${DOMAIN} · CNAME target ${TARGET}`,
+      `  Next: Point a CNAME record for ${DOMAIN} at ${TARGET}, unless one already does: fffactory never reads or changes DNS.`,
+    ]);
+  });
+});

@@ -9,6 +9,7 @@ import type { ControlPlane } from "../../src/application/control-plane";
 import type { WorkflowAdoption, WorkflowQueue } from "../../src/application/workflow-queue";
 import type { Approval } from "../../src/application/approval";
 import { factoryStatus } from "../../src/application/status";
+import { statusTerraform } from "../support/fake-provisioner";
 import { planFactory } from "../../src/application/plan-factory";
 import {
   controlPlaneProjection,
@@ -847,6 +848,7 @@ describe("a password-bearing host (host protocol §The host projection, #132)", 
         transport: fleet.transport.transport,
         controlPlane: undefined,
         sha256: sha256Text,
+        ...statusTerraform(),
       },
       { instance: PASSWORD_BEARING, credentials: request.credentials, running: request.release },
     );
@@ -924,6 +926,7 @@ describe("a host delivered credential references (control plane §Planned state,
           transport: fleet.transport.transport,
           controlPlane: undefined,
           sha256: sha256Text,
+          ...statusTerraform(),
         },
         { instance: judged, credentials: request.credentials, running: request.release },
       );
@@ -969,6 +972,7 @@ describe("a factory with the log archive (host protocol §The host projection, w
           transport: fleet.transport.transport,
           controlPlane: undefined,
           sha256: sha256Text,
+          ...statusTerraform(),
         },
         { instance: judged, credentials: request.credentials, running: request.release },
       );
