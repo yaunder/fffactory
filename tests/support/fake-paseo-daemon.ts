@@ -1,21 +1,22 @@
 /**
  * A loopback stand-in for a worker's Paseo daemon, as far as the foreman reaches it over the
- * tailnet (`docs/specs/execution-backend.md` §A remote target): its WebSocket at `/ws`,
- * the password check (a bearer subprotocol checked at the upgrade, closing 4401 `Incorrect
- * password` as 0.20.3 does, or the hello's password, refused with `hello.rejected`), the
- * `server_info` status that admits a client, with 0.20.3's creation lifecycle and workspace
- * terminals, `fetch_agents_request`, answered with the agents it holds, `pageSize` at a time, as
- * 0.20.3's agent directory pages them, and a launch: `workspace.create.request`, answered with a
- * worktree workspace, and `agent.create.request`, answered with a running agent it then holds,
- * newest first. And a preparation, as 0.20.3 behaves in `docs/research/paseo-0.20.x.md` §A
- * command in a terminal: the registered projects (`project.list.request`), a checkout's own
- * workspace opened (`open_project_request`, registering an unregistered directory as 0.20.3
- * does), and one terminal running a scripted command: created in a workspace with its size,
- * listed while its command runs, captured as screen rows (each logical line wrapped at its
- * columns, nothing marking a wrap, blank rows padding the screen), and, once its command has
- * exited, gone from the list with its buffer, its capture empty rather than refused; killed, gone
- * too, and a kill of a terminal already gone still answered success. Never a real daemon: it
- * binds 127.0.0.1 on a free port, and a test points the adapter at it.
+ * tailnet (`docs/specs/execution-backend.md` §A remote target): its WebSocket at `/ws`, the
+ * password check (a bearer subprotocol checked at the upgrade, closing 4401 `Incorrect password` as
+ * 0.20.3 does, or the hello's password, refused with `hello.rejected`), the `server_info` status
+ * that admits a client, with 0.20.3's creation lifecycle, workspace terminals and workspace
+ * multiplicity, `fetch_agents_request`, answered with the agents it holds, `pageSize` at a time, as
+ * 0.20.3's agent directory pages them, `fetch_workspaces_request`, answered with the workspace
+ * descriptors it holds, paged the same way, and a launch: `workspace.create.request`, answered with
+ * a worktree workspace it then holds, and `agent.create.request`, answered with a running agent in
+ * that workspace it then holds, newest first. And a preparation, as 0.20.3 behaves in
+ * `docs/research/paseo-0.20.x.md` §A command in a terminal: the registered projects
+ * (`project.list.request`), a checkout's own workspace opened (`open_project_request`, registering
+ * an unregistered directory as 0.20.3 does), and one terminal running a scripted command: created
+ * in a workspace with its size, listed while its command runs, captured as screen rows (each
+ * logical line wrapped at its columns, nothing marking a wrap, blank rows padding the screen), and,
+ * once its command has exited, gone from the list with its buffer, its capture empty rather than
+ * refused; killed, gone too, and a kill of a terminal already gone still answered success. Never a
+ * real daemon: it binds 127.0.0.1 on a free port, and a test points the adapter at it.
  */
 import type { Server, ServerWebSocket } from "bun";
 
@@ -32,6 +33,17 @@ export type DaemonBehavior =
   /** Admits the client, then answers the agent list with an RPC error. */
   | "rpc_error"
   /** Admits the client, then never answers the agent list. */
+  | "hangs";
+
+/** How the daemon answers the workspace list, whatever it answers the agent list. */
+export type WorkspaceListBehavior =
+  /** As 0.20.3 answers: the workspaces it holds. */
+  | "answers"
+  /** Answers with a payload no schema accepts. */
+  | "malformed"
+  /** Answers with an RPC error carrying `REFUSAL`. */
+  | "rpc_error"
+  /** Never answers. */
   | "hangs";
 
 /** How the daemon answers a launch's two requests. */
@@ -82,6 +94,9 @@ export interface FakeDaemonOptions {
   readonly password: string;
   readonly agents?: readonly Record<string, unknown>[];
   readonly behavior?: DaemonBehavior;
+  /** The workspace descriptors it holds (`workspaceDescriptor`), none unless given. */
+  readonly workspaces?: readonly Record<string, unknown>[];
+  readonly workspaceList?: WorkspaceListBehavior;
   readonly launch?: LaunchBehavior;
   readonly pageSize?: number;
   /** The project roots registered with the daemon, as a worker's registration leaves them. */
@@ -112,6 +127,8 @@ export interface FakeDaemon {
   readonly port: number;
   /** Every agent-list request received, as sent. */
   readonly requests: Record<string, unknown>[];
+  /** Every workspace-list request received, as sent. */
+  readonly workspaceRequests: Record<string, unknown>[];
   /** Every workspace and agent creation request received, as sent, in order. */
   readonly creations: Record<string, unknown>[];
   /** Every project, workspace and terminal request a preparation makes, as sent, in order. */
@@ -170,6 +187,25 @@ export function agentSnapshot(fields: Record<string, unknown>): Record<string, u
   };
 }
 
+/**
+ * A Paseo 0.20.3 workspace descriptor with the fields its schema requires, and `fields` over
+ * them: by default a worktree of `/workspace/repos/product` on no branch.
+ */
+export function workspaceDescriptor(fields: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: "workspace-0",
+    projectId: "project-1",
+    projectDisplayName: "product",
+    projectRootPath: "/workspace/repos/product",
+    projectKind: "git",
+    workspaceKind: "worktree",
+    name: "workspace",
+    status: "running",
+    activityAt: null,
+    ...fields,
+  };
+}
+
 const PROJECT = {
   projectKey: "repo",
   projectName: "repo",
@@ -198,9 +234,22 @@ function serverInfo(): string {
         backgroundAgents: true,
         creationLifecycle: true,
         workspaceTerminals: true,
+        // Every daemon since 0.1.97 says so; without it the client makes a workspace list of agents.
+        workspaceMultiplicity: true,
       },
     },
   });
+}
+
+/** One page of `items` after the request's cursor, `pageSize` long, with the next one's cursor. */
+function paged<T>(items: readonly T[], request: Record<string, unknown>, pageSize: number) {
+  const cursor = (request.page as { cursor?: string } | undefined)?.cursor;
+  const start = cursor === undefined ? 0 : Number(cursor);
+  const next = start + pageSize < items.length ? String(start + pageSize) : null;
+  return {
+    entries: items.slice(start, start + pageSize),
+    pageInfo: { nextCursor: next, prevCursor: cursor ?? null, hasMore: next !== null },
+  };
 }
 
 function page(
@@ -208,18 +257,13 @@ function page(
   request: Record<string, unknown>,
   pageSize: number,
 ): Record<string, unknown> {
-  const cursor = (request.page as { cursor?: string } | undefined)?.cursor;
-  const start = cursor === undefined ? 0 : Number(cursor);
-  const entries = agents
-    .slice(start, start + pageSize)
-    .map((agent) => ({ agent, project: PROJECT }));
-  const next = start + pageSize < agents.length ? String(start + pageSize) : null;
+  const { entries, pageInfo } = paged(agents, request, pageSize);
   return {
     type: "fetch_agents_response",
     payload: {
       requestId: request.requestId,
-      entries,
-      pageInfo: { nextCursor: next, prevCursor: cursor ?? null, hasMore: next !== null },
+      entries: entries.map((agent) => ({ agent, project: PROJECT })),
+      pageInfo,
     },
   };
 }
@@ -281,6 +325,9 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
   const agents = [...(options.agents ?? [])];
   const pageSize = options.pageSize ?? 200;
   const requests: Record<string, unknown>[] = [];
+  const workspaces = [...(options.workspaces ?? [])];
+  const workspaceList = options.workspaceList ?? "answers";
+  const workspaceRequests: Record<string, unknown>[] = [];
   const creations: Record<string, unknown>[] = [];
   const connections = { opened: 0, open: 0 };
   const preparation = options.preparation ?? "answers";
@@ -435,12 +482,14 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
     creations.push(message);
     if (launch === "workspace_hangs") return;
     const refused = launch === "workspace_refused";
+    const workspace = refused ? null : worktreeWorkspace(message.source as Record<string, unknown>);
+    if (workspace !== null) workspaces.unshift(workspace);
     ws.send(
       session({
         type: "workspace.create.response",
         payload: {
           requestId: message.requestId,
-          workspace: refused ? null : worktreeWorkspace(message.source as Record<string, unknown>),
+          workspace,
           setupTerminalId: null,
           error: refused ? REFUSAL : null,
         },
@@ -457,6 +506,7 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
       provider: config.provider,
       model: config.model,
       cwd: config.cwd,
+      workspaceId: message.workspaceId,
       currentModeId: config.modeId,
       status: "running",
       labels: message.labels,
@@ -489,6 +539,27 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
     if (type === "workspace.create.request") return createWorkspace(ws, message);
     if (type === "agent.create.request") return createAgent(ws, message);
     if (type === "fetch_agents_request") listAgents(ws, message);
+    if (type === "fetch_workspaces_request") listWorkspaces(ws, message);
+  }
+
+  function listWorkspaces(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    workspaceRequests.push(message);
+    switch (workspaceList) {
+      case "hangs":
+        return;
+      case "malformed":
+        return respond(ws, "fetch_workspaces_response", {
+          requestId: message.requestId,
+          entries: [{ id: 7 }],
+        });
+      case "rpc_error":
+        return rpcError(ws, message);
+      default:
+        respond(ws, "fetch_workspaces_response", {
+          requestId: message.requestId,
+          ...paged(workspaces, message, pageSize),
+        });
+    }
   }
 
   function listAgents(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
@@ -563,6 +634,7 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
     url: `ws://127.0.0.1:${port}/ws`,
     port,
     requests,
+    workspaceRequests,
     creations,
     preparations,
     terminals,

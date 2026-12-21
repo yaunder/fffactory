@@ -88,7 +88,12 @@ const unknown = (reason: string): WorkerRuns => ({ kind: "unknown", reason });
 const EPIC_101 = { kind: "epic", repository: "product", workItem: 101 } as const;
 const ISSUE_7 = { kind: "issue", repository: "product", workItem: 7 } as const;
 const ASKING = [
-  { kind: "question", name: "AskUserQuestion", detail: "Which colour? (Red / Blue)" },
+  {
+    id: "permission-ask",
+    kind: "question",
+    name: "AskUserQuestion",
+    detail: "Which colour? (Red / Blue)",
+  },
 ] as const;
 
 const WORKING_EPIC: Run = {
@@ -114,7 +119,7 @@ const FINISHED_EPIC: Run = {
   lane: "epic",
 };
 const RUNNING_TESTS = [
-  { kind: "tool", name: "Bash", title: "Run tests", detail: "bun test" },
+  { id: "permission-bash", kind: "tool", name: "Bash", title: "Run tests", detail: "bun test" },
 ] as const;
 const OPERATOR_WAITING: Run = {
   id: "a4",

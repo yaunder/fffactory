@@ -43,6 +43,7 @@ import {
   LAUNCHED_WORKSPACE,
   REFUSAL,
   WORKTREE_DIRECTORY,
+  workspaceDescriptor,
 } from "../support/fake-paseo-daemon";
 import { eventually } from "../support/processes";
 
@@ -181,6 +182,12 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
       page: { limit: 200 },
     });
     expect(at.requests[0]?.scope).toBeUndefined();
+    expect(at.workspaceRequests).toHaveLength(1);
+    expect(at.workspaceRequests[0]).toMatchObject({
+      type: "fetch_workspaces_request",
+      filter: { includeBackground: true },
+      page: { limit: 200 },
+    });
     expect(await settled(at)).toBe(0);
   });
 
@@ -280,7 +287,12 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
           work: { kind: "epic", repository: "product", workItem: 101 },
           lane: "epic",
           waiting: [
-            { kind: "tool", name: "Bash", detail: "touch probe-bash-ok.txt && echo created" },
+            {
+              id: "permission-12f606a2",
+              kind: "tool",
+              name: "Bash",
+              detail: "touch probe-bash-ok.txt && echo created",
+            },
           ],
         },
       ],
@@ -300,6 +312,7 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
           dispatched: false,
           waiting: [
             {
+              id: "permission-06032159",
               kind: "question",
               name: "AskUserQuestion",
               title: "Which colour do you prefer?",
@@ -341,6 +354,7 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
           dispatched: false,
           waiting: [
             {
+              id: "p",
               kind: "tool",
               name: "Edit",
               title: "Edit a.ts",
@@ -364,7 +378,7 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
           id: "a1",
           state: "needs_input",
           dispatched: false,
-          waiting: [{ kind: "tool", name: "ExitPlanMode", title: "Plan" }],
+          waiting: [{ id: "p", kind: "tool", name: "ExitPlanMode", title: "Plan" }],
         },
       ],
     });
@@ -378,6 +392,7 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
     const runs = await remote(at).runs();
     expect(runs.kind === "listed" && runs.runs[0]?.waiting).toEqual([
       {
+        id: "permission-06032159",
         kind: "question",
         name: "AskUserQuestion",
         title: "Which colour do you prefer?",
@@ -416,6 +431,122 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
     ]);
   });
 
+  test("a run in a worktree carries its workspace: the branch, its base and the project", async () => {
+    const at = daemon({
+      agents: [
+        agentSnapshot({
+          id: "e1",
+          status: "running",
+          labels: { ...DISPATCHED_EPIC, "factory-epic": "270" },
+          workspaceId: "workspace-270",
+        }),
+      ],
+      workspaces: [
+        workspaceDescriptor({ id: "workspace-other", branch: "epic/9", baseBranch: "main" }),
+        workspaceDescriptor({
+          id: "workspace-270",
+          branch: "epic/270",
+          baseBranch: "origin/main",
+          projectRootPath: "/workspace/repos/product",
+        }),
+      ],
+    });
+    expect(await remote(at).runs()).toEqual({
+      kind: "listed",
+      runs: [
+        {
+          id: "e1",
+          state: "working",
+          dispatched: true,
+          work: { kind: "epic", repository: "product", workItem: 270 },
+          lane: "epic",
+          workspace: {
+            branch: "epic/270",
+            base: "origin/main",
+            project: "/workspace/repos/product",
+          },
+        },
+      ],
+    });
+  });
+
+  test("a run without a workspace, in one not listed, or in one on no branch carries none", async () => {
+    const at = daemon({
+      agents: [
+        agentSnapshot({ id: "none", status: "idle" }),
+        agentSnapshot({ id: "gone", status: "idle", workspaceId: "workspace-archived" }),
+        agentSnapshot({ id: "nobranch", status: "idle", workspaceId: "workspace-dir" }),
+        agentSnapshot({ id: "nullbranch", status: "idle", workspaceId: "workspace-null" }),
+        agentSnapshot({ id: "unprintable", status: "idle", workspaceId: "workspace-odd" }),
+      ],
+      workspaces: [
+        workspaceDescriptor({ id: "workspace-dir", workspaceKind: "directory" }),
+        workspaceDescriptor({ id: "workspace-null", branch: null, baseBranch: "main" }),
+        workspaceDescriptor({ id: "workspace-odd", branch: "épic/1", baseBranch: "main" }),
+      ],
+    });
+    expect(await remote(at).runs()).toEqual({
+      kind: "listed",
+      runs: ["none", "gone", "nobranch", "nullbranch", "unprintable"].map((id) => ({
+        id,
+        state: "finished",
+        dispatched: false,
+      })),
+    });
+  });
+
+  test("a workspace on a branch with no base reported carries the branch and project", async () => {
+    const at = daemon({
+      agents: [agentSnapshot({ id: "a1", status: "idle", workspaceId: "workspace-main" })],
+      workspaces: [
+        workspaceDescriptor({
+          id: "workspace-main",
+          workspaceKind: "local_checkout",
+          branch: "main",
+          baseBranch: null,
+        }),
+      ],
+    });
+    expect(await remote(at).runs()).toEqual({
+      kind: "listed",
+      runs: [
+        {
+          id: "a1",
+          state: "finished",
+          dispatched: false,
+          workspace: { branch: "main", project: "/workspace/repos/product" },
+        },
+      ],
+    });
+  });
+
+  test("reads every page of the workspace list, each after the last's cursor, once per read", async () => {
+    const ids = ["w1", "w2", "w3", "w4", "w5"];
+    const at = daemon({
+      pageSize: 2,
+      agents: [agentSnapshot({ id: "a1", status: "idle", workspaceId: "w5" })],
+      workspaces: ids.map((id) => workspaceDescriptor({ id, branch: `epic/${id}` })),
+    });
+    const runs = await remote(at).runs();
+    expect(runs.kind === "listed" && runs.runs[0]?.workspace?.branch).toBe("epic/w5");
+    expect(at.workspaceRequests.map((request) => request.page)).toEqual([
+      { limit: 200 },
+      { limit: 200, cursor: "2" },
+      { limit: 200, cursor: "4" },
+    ]);
+  });
+
+  test("a waiting run's every pending request carries its ID, in order", async () => {
+    const at = daemon({
+      agents: [agentSnapshot({ id: "a1", status: "running", pendingPermissions: [BASH, ASK] })],
+    });
+    const runs = await remote(at).runs();
+    expect(runs.kind === "listed" && runs.runs[0]?.waiting?.map(({ id }) => id)).toEqual([
+      "permission-12f606a2",
+      "permission-06032159",
+    ]);
+  });
+
   test("a target with no agents lists none", async () => {
     expect(await remote(daemon()).runs()).toEqual({ kind: "listed", runs: [] });
   });
@@ -446,6 +577,9 @@ describe("the target's password (§A remote target)", () => {
     expect(paseoDaemonUrl("fff-aaaa1111-builder-1")).toBe("ws://fff-aaaa1111-builder-1:6767/ws");
   });
 });
+
+/** An agent working in a worktree workspace, whose run would carry its branch. */
+const WORKTREE_AGENT = agentSnapshot({ id: "a1", status: "running", workspaceId: "workspace-1" });
 
 /** Every way a read fails, each with the reason it answers. */
 const FAILURES: readonly (readonly [
@@ -515,12 +649,52 @@ const FAILURES: readonly (readonly [
     "Paseo's agent list was invalid",
   ],
   [
+    "a pending request's ID is not a printable token",
+    () => {
+      const at = daemon({
+        agents: [
+          agentSnapshot({
+            id: "a1",
+            status: "running",
+            pendingPermissions: [{ ...BASH, id: "permission 1" }],
+          }),
+        ],
+      });
+      return { target: remote(at), daemon: at };
+    },
+    "Paseo's agent list was invalid",
+  ],
+  [
     "the list is refused",
     () => {
       const at = daemon({ behavior: "rpc_error" });
       return { target: remote(at), daemon: at };
     },
     "Paseo's agent list could not be read",
+  ],
+  [
+    "the workspace list is malformed",
+    () => {
+      const at = daemon({ workspaceList: "malformed", agents: [WORKTREE_AGENT] });
+      return { target: remote(at), daemon: at };
+    },
+    "Paseo's workspace list was invalid",
+  ],
+  [
+    "the workspace list is refused",
+    () => {
+      const at = daemon({ workspaceList: "rpc_error", agents: [WORKTREE_AGENT] });
+      return { target: remote(at), daemon: at };
+    },
+    "Paseo's workspace list could not be read",
+  ],
+  [
+    "the daemon never answers the workspace list",
+    () => {
+      const at = daemon({ workspaceList: "hangs", agents: [WORKTREE_AGENT] });
+      return { target: remote(at, { budgetMs: 300 }), daemon: at };
+    },
+    "reading Paseo timed out",
   ],
   [
     "the password cannot be read",
@@ -784,6 +958,11 @@ describe("launching on a remote target (§Launching)", () => {
           dispatched: true,
           work: { kind: "epic", repository: "product", workItem: 101 },
           lane: "epic",
+          workspace: {
+            branch: "dispatch/epic-101-20261109T070503Z",
+            base: "origin/main",
+            project: "/workspace/repos/product",
+          },
         },
       ],
     });
@@ -1401,7 +1580,15 @@ describe("the pinned client", () => {
       });
       expect(built.success).toBe(true);
       const at = daemon({
-        agents: [agentSnapshot({ id: "a1", status: "running", pendingPermissions: [BASH] })],
+        agents: [
+          agentSnapshot({
+            id: "a1",
+            status: "running",
+            pendingPermissions: [BASH],
+            workspaceId: "workspace-1",
+          }),
+        ],
+        workspaces: [workspaceDescriptor({ id: "workspace-1", branch: "epic/270" })],
       });
       const child = Bun.spawn([outfile], {
         stdin: new TextEncoder().encode(JSON.stringify({ url: at.url, password: PASSWORD })),
@@ -1422,8 +1609,14 @@ describe("the pinned client", () => {
             id: "a1",
             state: "needs_input",
             dispatched: false,
+            workspace: { branch: "epic/270", project: "/workspace/repos/product" },
             waiting: [
-              { kind: "tool", name: "Bash", detail: "touch probe-bash-ok.txt && echo created" },
+              {
+                id: "permission-12f606a2",
+                kind: "tool",
+                name: "Bash",
+                detail: "touch probe-bash-ok.txt && echo created",
+              },
             ],
           },
         ],

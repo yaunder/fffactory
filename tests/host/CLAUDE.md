@@ -37,10 +37,12 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
 - Biome leaves `**/fixtures/**/*.json` alone: the fixtures are `JSON.stringify`'s output.
 - `paseo-remote.test.ts` runs the remote Paseo adapter through the pinned `@getpaseo/client`
   against `support/fake-paseo-daemon.ts`, a loopback stand-in for a 0.20.3 daemon on a free port
-  (its password check at the upgrade and in the hello, `server_info` with the creation lifecycle,
-  paged agent lists, a launch's workspace and agent creation, recording each request as received
-  and holding the agent it creates, and misbehaviors: silent, hanging, malformed, refusing, a
-  creation refused or never answered, an agent ID that is no agent ID), never a real daemon or
+  (its password check at the upgrade and in the hello, `server_info` with the creation lifecycle
+  and workspace multiplicity, paged agent lists, paged workspace lists of the descriptors it holds
+  (`workspaceDescriptor`, recorded in `workspaceRequests`, malformed, refused or never answered by
+  `workspaceList`), a launch's workspace and agent creation, recording each request as received
+  and holding the workspace and agent it creates, and misbehaviors: silent, hanging, malformed,
+  refusing, a creation refused or never answered, an agent ID that is no agent ID), never a real daemon or
   port 6767. For a preparation it keeps 0.20.3's terminals as the research found them: the
   registered projects (`projects`), a checkout's workspace opened (registering a directory it
   was never told of), one terminal per creation running a scripted command (`TerminalCommand`:

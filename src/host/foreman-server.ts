@@ -36,7 +36,7 @@ export const FOREMAN_TOOLS = {
   runs_across_workers:
     "Every worker's agents: each one's ID and state, and the work and lane dispatch launched it for when reported. A worker the foreman cannot read is unknown with its reason, never an empty list.",
   stuck_agents:
-    "Every worker's agents waiting on a person (needs_input), each with the work it was launched for when reported and what it waits on: a tool it asks to use or a question, by name, title and detail. A worker the foreman cannot read is unknown with its reason.",
+    "Every worker's agents waiting on a person (needs_input), each with the work it was launched for when reported and what it waits on: a tool it asks to use or a question, by ID, name, title and detail. A worker the foreman cannot read is unknown with its reason.",
   dispatch_status:
     "The host the foreman is placed on, its dispatch settings (enabled, interval, provider, model), its tick, and per worker its dispatch slots per lane against its busy dispatched runs. The tick is the last one, when it started and finished, its outcome and its summary or why it was skipped or failed (state none before the first, unreadable with why), and its timer: whether it is enabled, its active state and its next run. A worker the foreman cannot read shows its slots and its reason, its busy runs unknown.",
 } as const;

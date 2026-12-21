@@ -304,7 +304,7 @@ the tailnet grant
   or `unknown` with its reason.
 - **Stuck agents** (`stuckAgents`): per target each agent in `needs_input`,
   with the work it was launched for when reported and what it waits on
-  (`waiting`, each request's kind, name, title and detail); an agent whose
+  (`waiting`, each request's ID, kind, name, title and detail); an agent whose
   requests were not reported waits on none known and is still listed. An
   unreadable target is `unknown` with its reason, never no stuck agents.
   Plain-text questions are not among them: Paseo reports such an agent

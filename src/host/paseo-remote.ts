@@ -1,18 +1,20 @@
 /**
  * The remote Paseo adapter (`docs/specs/execution-backend.md` §A remote target): one dispatch
- * target's runs, read by the foreman over the tailnet from that host's Paseo daemon with
- * `@getpaseo/client`, pinned to the Paseo the worker installs, a run started there as `paseo run`
- * starts one, and a repository's checkout prepared there by the target's own `host dispatch
- * prepare`, run in a Paseo terminal and read from its screen. The only code that names Paseo's
- * client package; its daemon's port is the operator-side adapter's (`PASEO_PORT`). It reads the
- * target's password by its reference at each call and holds it only in memory, for the one
- * connection it makes; no password, address, client output or terminal text but the document
- * reaches a result, and the client logs nothing. Paseo's statuses are translated by the local
- * adapter's one mapping (`paseoAgentState`), and a launch's labels named by it.
+ * target's runs, each with the workspace branch it works on, read by the foreman over the tailnet
+ * from that host's Paseo daemon with `@getpaseo/client`, pinned to the Paseo the worker installs,
+ * a run started there as `paseo run` starts one, and a repository's checkout prepared there by
+ * the target's own `host dispatch prepare`, run in a Paseo terminal and read from its screen. The
+ * only code that names Paseo's client package; its daemon's port is the operator-side adapter's
+ * (`PASEO_PORT`). It reads the target's password by its reference at each call and holds it only
+ * in memory, for the one connection it makes; no password, address, client output or terminal
+ * text but the document reaches a result, and the client logs nothing. Paseo's statuses are
+ * translated by the local adapter's one mapping (`paseoAgentState`), and a launch's labels named
+ * by it.
  */
 import type {
   PaseoAgent,
   PaseoTerminalHandle,
+  PaseoWorkspace,
   PaseoWorkspaceAgentCreateOptions,
   PaseoWorkspaceCreateOptions,
 } from "@getpaseo/client";
@@ -31,12 +33,15 @@ import {
 } from "../domain/instance";
 import { placedCheckout } from "../domain/repository-registration";
 import {
+  isRequestId,
   type Lane,
   type LaunchedWork,
   type PendingRequest,
   type Run,
   type RunRequest,
   type RunStart,
+  type RunWorkspace,
+  runWorkspace,
   WORK_KINDS,
   type WorkerRuns,
 } from "../domain/run";
@@ -94,13 +99,15 @@ const PREPARATION_ROWS = 24;
 /** A kill ends within this, past the preparation's budget if need be, whatever it answers. */
 const KILL_BUDGET_MS = 10_000;
 
-/** Agents asked for in pages of Paseo's largest, as `paseo ls` asks. */
+/** Agents and workspaces asked for in pages of Paseo's largest, as `paseo ls` asks. */
 const PAGE_LIMIT = 200;
 /** Every agent, background workspaces' too, newest first: `paseo ls --global --background`. */
 const EVERY_AGENT = {
   filter: { includeBackground: true },
   sort: [{ key: "created_at" as const, direction: "desc" as const }],
 };
+/** Every workspace, background ones too, as the client's own `findWorkspace` asks. */
+const EVERY_WORKSPACE = { filter: { includeBackground: true } };
 /** The client may not log: what it would say can carry the daemon's address. */
 const quiet = (): void => undefined;
 const SILENT = { debug: quiet, info: quiet, warn: quiet, error: quiet };
@@ -112,6 +119,8 @@ const REASONS = {
   connectionRefused: "Paseo refused the connection",
   invalid: "Paseo's agent list was invalid",
   unreadable: "Paseo's agent list could not be read",
+  workspacesInvalid: "Paseo's workspace list was invalid",
+  workspacesUnreadable: "Paseo's workspace list could not be read",
   notReferenced: "Paseo password: it is not referenced",
   empty: "Paseo password: its secret is empty",
 } as const;
@@ -167,10 +176,22 @@ function connectFailure(error: unknown): string {
   return REASONS.unreachable;
 }
 
+/** A list's reasons: its answer invalid, or not read. */
+interface ListReasons {
+  readonly invalid: string;
+  readonly unreadable: string;
+}
+
+const AGENT_LIST: ListReasons = { invalid: REASONS.invalid, unreadable: REASONS.unreadable };
+const WORKSPACE_LIST: ListReasons = {
+  invalid: REASONS.workspacesInvalid,
+  unreadable: REASONS.workspacesUnreadable,
+};
+
 /** Why listing failed: an answer the client could not validate is invalid; anything else unread. */
-function listFailure(error: unknown): string {
+function listFailure(error: unknown, reasons: ListReasons): string {
   const code = typeof error === "object" && error !== null ? Reflect.get(error, "code") : undefined;
-  return code === "invalid_response" ? REASONS.invalid : REASONS.unreadable;
+  return code === "invalid_response" ? reasons.invalid : reasons.unreadable;
 }
 
 const WORK_ITEM = /^[1-9][0-9]{0,8}$/;
@@ -236,8 +257,12 @@ function toolDetail(detail: Permission["detail"]): string | undefined {
   }
 }
 
-/** A pending permission as what a run waits on: a question, or else a tool it asks to use. */
-function pendingRequest(permission: Permission): PendingRequest {
+/**
+ * A pending permission as what a run waits on, by its ID: a question, or else a tool it asks to
+ * use; or why the list cannot be read.
+ */
+function pendingRequest(permission: Permission): PendingRequest | string {
+  if (!isRequestId(permission.id)) return REASONS.invalid;
   const kind = permission.kind === "question" ? "question" : "tool";
   const title = text(permission.title);
   const detail =
@@ -245,6 +270,7 @@ function pendingRequest(permission: Permission): PendingRequest {
       ? (questions(permission.input) ?? text(permission.description))
       : toolDetail(permission.detail);
   return {
+    id: permission.id,
     kind,
     name: permission.name,
     ...(title === undefined ? {} : { title }),
@@ -252,8 +278,25 @@ function pendingRequest(permission: Permission): PendingRequest {
   };
 }
 
-/** An agent as a run, or why the list cannot be read. */
-function runOf(agent: PaseoAgent): Run | string {
+/** Every pending permission as what a run waits on, in order; or why the list cannot be read. */
+function waitingOn(pending: readonly Permission[]): PendingRequest[] | string {
+  const waiting: PendingRequest[] = [];
+  for (const permission of pending) {
+    const request = pendingRequest(permission);
+    if (typeof request === "string") return request;
+    waiting.push(request);
+  }
+  return waiting;
+}
+
+/** A run as listed, before its workspace is known: the run, and its workspace's ID if any. */
+interface ListedRun {
+  readonly run: Run;
+  readonly workspaceId: string | undefined;
+}
+
+/** An agent as a run, with the ID of the workspace it works in; or why the list cannot be read. */
+function runOf(agent: PaseoAgent): ListedRun | string {
   if (!AGENT_ID.test(agent.id)) return REASONS.invalid;
   const pending = agent.pendingPermissions;
   const state = paseoAgentState(agent.status, pending.length);
@@ -262,15 +305,30 @@ function runOf(agent: PaseoAgent): Run | string {
   const dispatched = labels[LAUNCH_LABEL.dispatched] === "true";
   const work = dispatched ? labelledWork(labels) : undefined;
   const lane = dispatched ? labelledLane(labels) : undefined;
+  const waiting = state === "needs_input" ? waitingOn(pending) : undefined;
+  if (typeof waiting === "string") return waiting;
   return {
-    id: agent.id,
-    state,
-    dispatched,
-    ...(work === undefined ? {} : { work }),
-    ...(lane === undefined ? {} : { lane }),
-    ...(state === "needs_input" ? { waiting: pending.map(pendingRequest) } : {}),
+    run: {
+      id: agent.id,
+      state,
+      dispatched,
+      ...(work === undefined ? {} : { work }),
+      ...(lane === undefined ? {} : { lane }),
+      ...(waiting === undefined ? {} : { waiting }),
+    },
+    workspaceId: agent.workspaceId,
   };
 }
+
+/** A workspace by its ID, as a run's: its branch, base and project, none without a branch. */
+const workspaceOf = (workspace: PaseoWorkspace): readonly [string, RunWorkspace | undefined] => [
+  workspace.id,
+  runWorkspace({
+    branch: workspace.branch,
+    base: workspace.baseBranch,
+    project: workspace.projectRootPath,
+  }),
+];
 
 /** The target's password as `paseo-auth.sh` sends it, its final line endings dropped; or why not. */
 async function password(
@@ -288,38 +346,85 @@ async function password(
   return value.trim() === "" ? { failed: REASONS.empty } : { value };
 }
 
-/** One page of the daemon's agents as runs, with the cursor of the next; or why not. */
-async function page(
-  client: Client,
+/** A page as the daemon answers one: its entries, and the cursor of the next if any. */
+interface Page<T> {
+  readonly entries: readonly T[];
+  readonly pageInfo: { readonly nextCursor?: string | null };
+}
+
+type PageAsked = { readonly limit: number; readonly cursor?: string };
+
+/** How one of the daemon's lists is read: each page asked, its failures' words, each entry read. */
+interface ListRead<T, U> {
+  readonly ask: (page: PageAsked) => Promise<Page<T>>;
+  readonly reasons: ListReasons;
+  readonly read: (entry: T) => U | string;
+}
+
+/** The page after `cursor`, its entries read, with the cursor of the next; or why not. */
+async function onePage<T, U extends object>(
   within: Within,
-  timeout: number,
+  list: ListRead<T, U>,
   cursor: string | undefined,
-): Promise<{ readonly runs: readonly Run[]; readonly next: string | undefined } | string> {
+): Promise<{ readonly entries: readonly U[]; readonly next: string | undefined } | string> {
   const asked = { limit: PAGE_LIMIT, ...(cursor === undefined ? {} : { cursor }) };
   const answer = await within(
-    client.agents.list({ ...EVERY_AGENT, page: asked, timeout }).catch((error: unknown) => ({
-      failed: listFailure(error),
-    })),
+    list.ask(asked).catch((error: unknown) => ({ failed: listFailure(error, list.reasons) })),
   );
   if (answer === TIMED_OUT) return REASONS.timedOut;
   if ("failed" in answer) return answer.failed;
-  const runs = answer.entries.map(({ agent }) => runOf(agent));
-  const unreadable = runs.find((run) => typeof run === "string");
+  const entries = answer.entries.map(list.read);
+  const unreadable = entries.find((entry) => typeof entry === "string");
   if (unreadable !== undefined) return unreadable;
-  return { runs: runs as Run[], next: answer.pageInfo.nextCursor ?? undefined };
+  return { entries: entries as U[], next: answer.pageInfo.nextCursor ?? undefined };
 }
 
-/** Every page of the daemon's agents as runs, each after the last's cursor; or why not. */
-async function listed(client: Client, within: Within, timeout: number): Promise<WorkerRuns> {
-  const runs: Run[] = [];
+/**
+ * Every page of one of the daemon's lists, each asked after the last's cursor, every entry read;
+ * or why not: a failed page in its reasons' words, an entry's own, or timed out.
+ */
+async function everyPage<T, U extends object>(
+  within: Within,
+  list: ListRead<T, U>,
+): Promise<U[] | string> {
+  const entries: U[] = [];
   let cursor: string | undefined;
   do {
-    const answer = await page(client, within, timeout, cursor);
-    if (typeof answer === "string") return unread(answer);
-    runs.push(...answer.runs);
+    const answer = await onePage(within, list, cursor);
+    if (typeof answer === "string") return answer;
+    entries.push(...answer.entries);
     cursor = answer.next;
   } while (cursor !== undefined);
-  return { kind: "listed", runs };
+  return entries;
+}
+
+/**
+ * Every agent as a run, then every workspace, each list read in full, and each run given the
+ * workspace its agent works in when that one has a branch; or why not. A workspace list that
+ * fails leaves every run unread, never one without its workspace.
+ */
+async function listed(client: Client, within: Within, timeout: number): Promise<WorkerRuns> {
+  const runs = await everyPage(within, {
+    ask: (page) => client.agents.list({ ...EVERY_AGENT, page, timeout }),
+    reasons: AGENT_LIST,
+    read: ({ agent }) => runOf(agent),
+  });
+  if (typeof runs === "string") return unread(runs);
+  // The client gives this list no timeout of its own but its 60 s default: the budget ends it.
+  const workspaces = await everyPage(within, {
+    ask: (page) => client.workspaces.list({ ...EVERY_WORKSPACE, page }),
+    reasons: WORKSPACE_LIST,
+    read: workspaceOf,
+  });
+  if (typeof workspaces === "string") return unread(workspaces);
+  const byId = new Map(workspaces);
+  return {
+    kind: "listed",
+    runs: runs.map(({ run, workspaceId }) => {
+      const workspace = workspaceId === undefined ? undefined : byId.get(workspaceId);
+      return workspace === undefined ? run : { ...run, workspace };
+    }),
+  };
 }
 
 /**

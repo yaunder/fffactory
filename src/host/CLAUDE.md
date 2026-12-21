@@ -187,7 +187,9 @@ Rules:
   foreman reads is the one apply's grant names (`ControlPlane.tailnetPort`). Each read, within the budget it was made with, reads the
   target's password by its reference through the reader it is given, holds it only in memory for
   its one connection to `ws://<hostname>:6767/ws`, lists every agent's page, background ones
-  included, and closes; the client never reconnects and logs nothing. It translates statuses
+  included, then every workspace's page once, joining each agent to its workspace's branch, base
+  and project by `domain/run.ts`'s `runWorkspace` (a workspace list failing or invalid makes the
+  read unknown), and closes; the client never reconnects and logs nothing. It translates statuses
   only through `paseoAgentState` and reads a launch's labels by `paseo-backend.ts`'s names
   (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`), never its own copy. Each launch, within the same budget and
   over one such connection, makes `paseo run`'s own two requests, never one of its own design: a

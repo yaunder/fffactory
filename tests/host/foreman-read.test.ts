@@ -66,7 +66,7 @@ const CONFIGURATION: ForemanConfiguration = {
   targets: [ANSWERED, SLOW, FAILING, UNREADABLE, EMPTY],
 };
 
-const WAITS_ON = [{ kind: "tool", name: "Bash", detail: "bun test" }] as const;
+const WAITS_ON = [{ id: "permission-1", kind: "tool", name: "Bash", detail: "bun test" }] as const;
 const WORK = { kind: "epic", repository: "product", workItem: 101 } as const;
 const WAITING: Run = {
   id: "a1",

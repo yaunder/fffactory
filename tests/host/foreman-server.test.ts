@@ -79,7 +79,7 @@ const STUCK: TargetStuck[] = [
       {
         id: "a1",
         work: { kind: "epic", repository: "product", workItem: 101 },
-        waiting: [{ kind: "tool", name: "Bash", detail: "bun test" }],
+        waiting: [{ id: "permission-1", kind: "tool", name: "Bash", detail: "bun test" }],
       },
     ],
   },

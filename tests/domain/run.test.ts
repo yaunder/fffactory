@@ -1,7 +1,7 @@
 /**
  * Runs on the execution backend (`docs/specs/execution-backend.md` §The run contract): the
- * launch identity's equality the duplicate check uses, its lane, and a worker's runs read as its
- * agents.
+ * launch identity's equality the duplicate check uses, its lane, a worker's runs read as its
+ * agents, where a run works, and a pending request's ID.
  */
 import { describe, expect, test } from "bun:test";
 import {
@@ -10,8 +10,10 @@ import {
   type LaunchIdentity,
   laneOf,
   launchedFor,
+  isRequestId,
   PENDING_KINDS,
   type Run,
+  runWorkspace,
   sameWork,
   WORK_KINDS,
   workerAgents,
@@ -76,7 +78,7 @@ describe("a lane's runs (dispatch §Capacity)", () => {
 });
 
 describe("a worker's runs as its agents (control plane §Agent states)", () => {
-  test("each run is an agent: its ID, state and whether dispatch launched it, nothing else, no lane or wait", () => {
+  test("each run is an agent: its ID, state and whether dispatch launched it, nothing else, no lane, workspace or wait", () => {
     expect(
       workerAgents({
         kind: "listed",
@@ -87,7 +89,8 @@ describe("a worker's runs as its agents (control plane §Agent states)", () => {
             dispatched: true,
             work: PRODUCT_101,
             lane: "epic",
-            waiting: [{ kind: "tool", name: "Bash", detail: "make test" }],
+            workspace: { branch: "epic/101", base: "origin/main", project: "/workspace/repos/p" },
+            waiting: [{ id: "permission-1", kind: "tool", name: "Bash", detail: "make test" }],
           },
           { id: "b", state: "working", dispatched: false },
         ],
@@ -110,5 +113,52 @@ describe("a worker's runs as its agents (control plane §Agent states)", () => {
 describe("what a waiting run waits on (execution backend §A remote target)", () => {
   test("a pending request is a tool it asks to use or a question it asks, and nothing else", () => {
     expect(PENDING_KINDS).toEqual(["tool", "question"]);
+  });
+});
+
+describe("where a run works (execution backend §Reading)", () => {
+  test("a reported branch is its workspace, with the base and project reported", () => {
+    expect(
+      runWorkspace({ branch: "epic/270", base: "origin/main", project: "/workspace/repos/p" }),
+    ).toEqual({ branch: "epic/270", base: "origin/main", project: "/workspace/repos/p" });
+    expect(runWorkspace({ branch: "epic/270" })).toEqual({ branch: "epic/270" });
+    expect(runWorkspace({ branch: "epic/270", base: null, project: null })).toEqual({
+      branch: "epic/270",
+    });
+  });
+
+  test.each([
+    [{}],
+    [{ branch: null, base: "origin/main", project: "/workspace/repos/p" }],
+    [{ branch: "" }],
+    [{ branch: "has space" }],
+    [{ branch: "ünïcode" }],
+    [{ branch: `b${"x".repeat(200)}` }],
+  ])("no printable branch is no workspace, never a guess: %j", (reported) => {
+    expect(runWorkspace(reported)).toBeUndefined();
+  });
+
+  test("a base or project that is not printable is left out, the branch kept", () => {
+    expect(runWorkspace({ branch: "epic/1", base: "has space", project: "relative/p" })).toEqual({
+      branch: "epic/1",
+    });
+    expect(runWorkspace({ branch: "epic/1", base: "", project: "/p\nq" })).toEqual({
+      branch: "epic/1",
+    });
+    expect(runWorkspace({ branch: "epic/1", base: "main", project: "/p q" })).toEqual({
+      branch: "epic/1",
+      base: "main",
+      project: "/p q",
+    });
+  });
+});
+
+describe("a pending request's ID (execution backend §Reading)", () => {
+  test("is a printable token without blanks, at most 256 characters", () => {
+    expect(isRequestId("permission-12f606a2")).toBe(true);
+    expect(isRequestId("call_01:ab/cd")).toBe(true);
+    expect(isRequestId("x".repeat(256))).toBe(true);
+    for (const id of ["", "has space", "tab\t", "x".repeat(257), "ünïcode", "line\nbreak"])
+      expect(isRequestId(id)).toBe(false);
   });
 });
