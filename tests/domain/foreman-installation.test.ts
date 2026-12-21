@@ -32,6 +32,7 @@ import { WORKER_SERVICES } from "../../src/domain/host-protocol";
 import type {
   FactoryId,
   FactoryInstance,
+  ForemanIdentity,
   HostKey,
   Release,
   SecretReference,
@@ -315,6 +316,68 @@ describe("the foreman's configuration from the host projection (host protocol §
     const { foreman: _, ...unplaced } = PLACED;
     for (const projection of projectHosts(unplaced, FACTORY_ID, RELEASE))
       expect(foremanConfigurationOf(projection)).toEqual({ kind: "absent" });
+  });
+
+  const CERTIFICATE =
+    "arn:aws:acm:eu-west-2:123456789012:certificate/0e5f1c2a-3b4d-4e6f-8a9b-1c2d3e4f5a6b";
+  const CLIENT_SECRET =
+    "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf" as SecretReference;
+  const PUBLIC = {
+    domain_name: "foreman.clientco.com",
+    certificate_arn: CERTIFICATE,
+    allowed_cidrs: ["203.0.113.0/24"],
+    identity: {
+      kind: "google_workspace",
+      hosted_domain: "clientco.com",
+      client_id: "1234-abc.apps.googleusercontent.com",
+      client_secret_secret: CLIENT_SECRET,
+    },
+  } as const;
+  const publicly = (identity: ForemanIdentity): FactoryInstance => {
+    const foreman = PLACED.foreman;
+    if (foreman === undefined) throw new Error("expected the foreman");
+    return { ...PLACED, foreman: { ...foreman, public: { ...PUBLIC, identity } } };
+  };
+
+  test("carries a public foreman's settings as the projection tells them: ARNs, never the certificate", () => {
+    const [other, projection] = projectHosts(publicly(PUBLIC.identity), FACTORY_ID, RELEASE);
+    if (other === undefined || projection === undefined) throw new Error("expected projections");
+    expect(foremanConfigurationOf(other)).toEqual({ kind: "absent" });
+    const configured = foremanConfigurationOf(projection);
+    if (configured.kind !== "configured") throw new Error("expected a configuration");
+    expect(configured.configuration.public).toEqual({
+      domain_name: "foreman.clientco.com",
+      allowed_cidrs: ["203.0.113.0/24"],
+      identity: {
+        kind: "google_workspace",
+        hosted_domain: "clientco.com",
+        client_id: "1234-abc.apps.googleusercontent.com",
+        client_secret_secret: CLIENT_SECRET,
+      },
+    });
+    const text = foremanConfigurationText(configured.configuration);
+    expect(text).not.toContain(CERTIFICATE);
+    expect(text).not.toContain("certificate");
+    expect(parseForemanConfiguration(text)).toEqual({
+      ok: true,
+      document: configured.configuration,
+    });
+    // Without one, the configuration is what it was.
+    const [, unpublic] = projectHosts(PLACED, FACTORY_ID, RELEASE);
+    const before = unpublic && foremanConfigurationOf(unpublic);
+    if (before?.kind !== "configured") throw new Error("expected a configuration");
+    const { public: _, ...rest } = configured.configuration;
+    expect(rest).toEqual(before.configuration);
+  });
+
+  test("cannot be made from a public identity without its client secret: the foreman could sign no one in", () => {
+    const { client_secret_secret: _, ...identity } = PUBLIC.identity;
+    const [, projection] = projectHosts(publicly(identity), FACTORY_ID, RELEASE);
+    if (projection === undefined) throw new Error("expected the foreman's host's projection");
+    expect(foremanConfigurationOf(projection)).toEqual({
+      kind: "unconfigurable",
+      reason: "the foreman's public identity has no client secret",
+    });
   });
 
   test("cannot be made from targets without lanes: the foreman would not know their slots", () => {

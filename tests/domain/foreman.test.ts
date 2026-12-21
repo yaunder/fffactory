@@ -5,6 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
+  type ConfiguredPublic,
   type ConfiguredTarget,
   dispatchStatus,
   FOREMAN_CONFIGURATION,
@@ -315,6 +316,95 @@ describe("the foreman's configuration (foreman §Reading the factory)", () => {
   ])("%s is invalid, its problem quoting no value", (_, change, problem) => {
     expect(invalid(change)).toEqual({ ok: false, kind: "invalid", problem });
     expect(problem).not.toContain("secret");
+  });
+
+  const PUBLIC: ConfiguredPublic = {
+    domain_name: "foreman.clientco.com",
+    allowed_cidrs: ["203.0.113.0/24"],
+    identity: {
+      kind: "google_workspace",
+      hosted_domain: "clientco.com",
+      client_id: "1234-abc.apps.googleusercontent.com",
+      client_secret_secret:
+        "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf" as SecretReference,
+    },
+  };
+  const PUBLIC_CONFIGURATION: ForemanConfiguration = { ...CONFIGURATION, public: PUBLIC };
+
+  test("a public foreman's settings follow its placement, as the projection tells them, and are read back exactly", () => {
+    const text = foremanConfigurationText(PUBLIC_CONFIGURATION);
+    const document = JSON.parse(text);
+    expect(Object.keys(document)).toEqual([
+      "protocol_version",
+      "factory_id",
+      "host_key",
+      "public",
+      "dispatch",
+      "repositories",
+      "targets",
+    ]);
+    expect(document.public).toEqual(PUBLIC);
+    expect(Object.keys(document.public)).toEqual(["domain_name", "allowed_cidrs", "identity"]);
+    expect(parseForemanConfiguration(text)).toEqual({ ok: true, document: PUBLIC_CONFIGURATION });
+    const { allowed_cidrs: _, ...everySource } = PUBLIC;
+    const open = { ...CONFIGURATION, public: everySource };
+    expect(parseForemanConfiguration(foremanConfigurationText(open))).toEqual({
+      ok: true,
+      document: open,
+    });
+    // Without one, the text is what it was: no `public` at all.
+    expect("public" in JSON.parse(foremanConfigurationText(CONFIGURATION))).toBe(false);
+    expect(invalid((d) => (d.public = "foreman.secret.example"))).toEqual({
+      ok: false,
+      kind: "invalid",
+      problem: "public is missing or malformed",
+    });
+  });
+
+  const invalidPublic = (change: (document: Record<string, unknown>) => void) => {
+    const changed = JSON.parse(foremanConfigurationText(PUBLIC_CONFIGURATION));
+    change(changed.public);
+    return parseForemanConfiguration(JSON.stringify(changed));
+  };
+  const identity = (d: Record<string, unknown>) => d.identity as Record<string, unknown>;
+
+  test.each([
+    [
+      "with its certificate, which the host has no use for",
+      (d: Record<string, unknown>) => {
+        d.certificate_arn =
+          "arn:aws:acm:eu-west-2:123456789012:certificate/0e5f1c2a-3b4d-4e6f-8a9b-1c2d3e4f5a6b";
+      },
+      "public is missing or malformed",
+    ],
+    [
+      "a malformed domain name",
+      (d: Record<string, unknown>) => (d.domain_name = "secret..example"),
+      "public is missing or malformed",
+    ],
+    [
+      "no source admitted",
+      (d: Record<string, unknown>) => (d.allowed_cidrs = []),
+      "public is missing or malformed",
+    ],
+    [
+      "an identity of another kind",
+      (d: Record<string, unknown>) => (identity(d).kind = "secret_provider"),
+      "public is missing or malformed",
+    ],
+    [
+      "a client secret's value in its reference's place",
+      (d: Record<string, unknown>) => (identity(d).client_secret_secret = "raw-secret-value"),
+      "public is missing or malformed",
+    ],
+    [
+      "no client secret's reference: the foreman could sign no one in",
+      (d: Record<string, unknown>) => delete identity(d).client_secret_secret,
+      "public.identity.client_secret_secret is missing or malformed",
+    ],
+  ])("a public foreman's settings %s are invalid, quoting no value", (_, change, problem) => {
+    expect(invalidPublic(change)).toEqual({ ok: false, kind: "invalid", problem });
+    expect(problem).not.toContain("secret-value");
   });
 
   test("another protocol version is refused", () => {

@@ -269,10 +269,14 @@ writes none of these fields.
   and, once it does, does not overlap `network.public_subnet_cidr`, each
   compared once both sides are well formed.
 
-This release reads and validates these fields, and `secret set` stores the
-client secret; no host projection, foreman configuration or Terraform input
-carries them yet, so a factory declaring them plans, applies and runs exactly
-as it would without them. The names its AWS resources will take are reserved
+This release reads and validates these fields, `secret set` stores the
+client secret, and the foreman's host is told them, all but the certificate,
+in its projection and its configuration
+([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)):
+declaring them changes that host's configuration alone, which apply installs.
+No Terraform input carries them and nothing serves them yet, so the factory
+otherwise plans, applies and runs as it would without them. The names its AWS
+resources will take are reserved
 ([provisioning §Names](provisioning.md#names)). The JSON Schema holds the
 fields' formats, the pair set together and a public foreman's need of both; the
 certificate's Region and account, the zone and the block are validation's

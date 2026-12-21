@@ -541,6 +541,16 @@ and the `collector` step, to install the collector
 `foreman` is present exactly on the projection of the host `foreman.host`
 places the foreman on, and on no other host's, nor on any while factory.json
 places no foreman ([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)).
+Its `public`, first and only while factory.json declares `foreman.public`, is
+that object but `certificate_arn`, which the host has no use for:
+`domain_name`, `allowed_cidrs` when declared, and `identity` (`kind`,
+`hosted_domain`, `client_id`, and `client_secret_secret`, an ARN, when set),
+in factory.json's field order (`canonicalPublicSettings`); the worker reads it
+by factory.json's own rules (`readPublicSettings`) and refuses it missing or
+malformed, a certificate among it (`foreman.public is missing or malformed`),
+or out of order. Without it the projection is byte for byte what it was before
+public foremen, so a factory without `foreman.public` changes in no
+projection's digest, and declaring it changes the foreman's host's alone.
 Its `dispatch` is factory.json's `foreman.dispatch` as declared, its fields
 in factory.json's order (`canonicalDispatchSettings`), `{}` when it declares
 none, never defaulted; the worker reads it by factory.json's own rule
@@ -559,8 +569,8 @@ host's ARN, never the password), `lanes` (`epic`, `issue`) and
 each target's fields in this order, a field the host does not declare left
 out, never defaulted. The worker reads each target's key, ARN, lanes and
 placed keys in the formats factory.json's validation gives them, and refuses a
-`hostname` that is not the projection's factory ID and the target's key. Both
-are additions, so the protocol version is kept. On the worker, the `foreman` step reads it, to
+`hostname` that is not the projection's factory ID and the target's key. All
+three are additions, so the protocol version is kept. On the worker, the `foreman` step reads it, to
 install the foreman ([§The foreman step](#the-foreman-step)).
 The projection holds no secret material, and never appears in an argument, a
 plan or a log.
@@ -586,7 +596,8 @@ control-plane plan digests only that part
 inspect` reports its digest apart from the file's, so adding, changing or
 removing a credential reference, turning the log archive on or off, adding,
 removing or changing a host the foreman reads, changing the foreman's
-dispatch settings, or placing a repository elsewhere, plans no Paseo change.
+dispatch settings or its public settings, or placing a repository elsewhere,
+plans no Paseo change.
 `status` still compares the whole file's digest: a changed reference, the
 archive turned on or off, or a host added or removed, the foreman's dispatch
 settings changed or a placement changed (which changes the foreman's host's
@@ -890,15 +901,20 @@ With `foreman` in the projection, in order:
 1. `/etc/fffactory/foreman.json` (`FOREMAN_CONFIGURATION`): the foreman's
    configuration ([foreman §Its configuration](foreman.md#its-configuration)),
    from the projection alone (`foremanConfigurationOf`): its `factory_id` and
-   `host_key`, `foreman.dispatch` as the projection carries it,
+   `host_key`, `foreman.public` when the projection carries it,
+   `foreman.dispatch` as the projection carries it,
    `foreman.repositories` and `foreman.targets`, written by
    `foremanConfigurationText`, one final newline. It is made only as the
    foreman reads it back (`parseForemanConfiguration`): a target without
-   `lanes`, the foreman's own host not among its targets, a host named twice, a
+   `lanes`, a public identity without its client secret's reference, the
+   foreman's own host not among its targets, a host named twice, a
    repository carried twice, or a target placing one twice or one not carried
    fails the step before anything changes (`the foreman's
-   target KEY has no lanes`, `the foreman's configuration would be invalid:
-   PROBLEM`). It holds ARNs, never a secret value.
+   target KEY has no lanes`, `the foreman's public identity has no client
+   secret`, `the foreman's configuration would be invalid: PROBLEM`). It holds
+   ARNs, never a secret value, and never a public foreman's certificate. A
+   public foreman's settings change nothing else the step does yet: the same
+   service, restarted, and its health on the tailnet address alone.
 2. `/etc/systemd/system/fffactory-foreman.service`, the text below.
 3. With `foreman.dispatch.interval` in the configuration, the tick's units
    (`foremanTickUnitsOf`), the texts below:
@@ -1070,14 +1086,18 @@ makes the configuration from the foreman's host's
 projection, its placed repositories and each target's keys with it, read back
 by the foreman's own parser, none on another host and none from targets the
 foreman could not read, nor from a target naming a repository not carried or
-one carried twice; `tests/host/foreman-step.test.ts`
+one carried twice, nor from a public identity without its client secret's
+reference, and carries a public foreman's settings as told, its certificate
+never; `tests/host/foreman-step.test.ts`
 runs the step over a worker in a temporary directory with a scripted
 `systemctl`, `tailscale` and `curl` (installing, the tick's units written and
 the timer never named to systemd, a changed interval rewriting the timer, no
 interval removing them with the timer disabled first, a rerun restarting, the
 health wait within the budget, removing every unit with the timer disabled
 first, tick units left alone removed, a host that never had it, every failure,
-the log free of configuration values), and runs the health check's own `curl`
+the log free of configuration values, a public foreman's settings in its
+configuration and none in its log, one without its client secret installing
+nothing), and runs the health check's own `curl`
 command against a loopback stand-in that answers `ok` only after failing, and
 against nothing listening; `tests/host/apply.test.ts` runs it last inside
 `host apply` and its record, an unhealthy service failing the install before
@@ -1996,8 +2016,14 @@ them; `tests/domain/host-projection.test.ts` holds the rest of `foreman`'s rule
 target, every placed repository once in `repositories[]`'s order, a host added
 or a placement changed changing the foreman's host's projection alone and never
 its control-plane part, each malformed target, repository or placement refused
-without quoting a value), and `tests/application/plan-control-plane.test.ts` a
-host added or removed, or a placement changed, planning no Paseo change.
+without quoting a value; a public foreman's settings there alone, its certificate
+never, and every host's digest of a factory without one pinned), and
+`tests/application/plan-control-plane.test.ts` a host added or removed, or a
+placement changed, planning no Paseo change.
+So is `tests/host/fixtures/projection-public-foreman.json`, the same foreman's
+host's projection with its public settings and no certificate, the same way,
+its control-plane part that of `projection-foreman.json`, and configured as it
+is told; every other host's projection is the one without them.
 `tests/host/fixtures/dispatch-registered.json`, a reconcile's inspection with
 its repository registration, goes the first way: the worker's `dispatch
 reconcile` produces it byte for byte from a scripted timer and Paseo, and the

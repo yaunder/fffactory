@@ -18,7 +18,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   inspect` reports its control-plane part's digest apart. `projection-foreman.json`, the
   foreman's host's projection with its dispatch settings (declared out of factory.json's order,
   projected in it), the repositories placed (one placed nowhere left out) and its targets, each
-  with the keys it places, goes the same way.
+  with the keys it places, goes the same way, and so does `projection-public-foreman.json`, the
+  same projection with a public foreman's settings, its certificate never told.
   `foreman-inspection.json` and `foreman-unconfigured.json`, `host foreman inspect`'s answers
   (one target readable and one unknown, a dispatched tick and its timer enabled; the
   configuration missing, no tick yet and the timer as the foreman step leaves it), are produced

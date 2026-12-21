@@ -66,9 +66,11 @@ takes it: setting it never leaves the document invalid. A public foreman is
 complete only once it is set
 ([instance configuration §Completeness](instance-configuration.md#completeness)).
 `secret set` stores it as it stores every other secret, and setting it again
-rotates it. Nothing reads it in this release: no host projection or
-Terraform input carries it, so the hosts' IAM policy does not allow reading
-it yet.
+rotates it. Nothing reads it in this release: the foreman's host projection
+and configuration carry its reference, never its value
+([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)),
+but no Terraform input carries it, so the hosts' IAM policy does not allow
+reading it yet.
 
 ### The Tailscale admin client
 

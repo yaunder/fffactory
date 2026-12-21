@@ -2,9 +2,9 @@
  * The host protocol's contract: one set of fixtures, produced by the worker side and read by the
  * CLI side (but `work-before-archive.json`, `dispatch-before-registration.json` and
  * `foreman-before-tick.json`, documents without a field the worker side now writes, read only; the
- * TODO at `HOST_PROTOCOL_VERSION`), and three, `dispatch-not-requested.json`,
- * `projection-log-archive.json` and `projection-foreman.json`, produced by the CLI side and read by
- * the worker side. A change that breaks either side against the fixtures breaks the protocol.
+ * TODO at `HOST_PROTOCOL_VERSION`), and four, `dispatch-not-requested.json`,
+ * `projection-log-archive.json`, `projection-foreman.json` and `projection-public-foreman.json`,
+ * produced by the CLI side and read by the worker side. A change that breaks either side against the fixtures breaks the protocol.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -36,6 +36,7 @@ import {
   parseForemanInspection,
 } from "../../src/domain/foreman";
 import { FOREMAN_TICK_STATE, LAST_TICK, lastTickJson } from "../../src/domain/foreman-tick";
+import { foremanConfigurationOf } from "../../src/domain/foreman-installation";
 import type { WorkerRuns } from "../../src/domain/run";
 import { workerForemanInspector } from "../../src/host/foreman-inspect";
 import { systemClock } from "../../src/host/clock";
@@ -786,6 +787,62 @@ describe("the foreman's host's projection with its targets, both sides (host pro
       sha256: sha256Text(text),
       control_plane_sha256: sha256Text(hostProjectionJson(controlPlaneProjection(parsed.document))),
     });
+  });
+
+  // The same factory, its foreman public: its certificate is never told.
+  const CERTIFICATE =
+    "arn:aws:acm:eu-west-2:123456789012:certificate/0e5f1c2a-3b4d-4e6f-8a9b-1c2d3e4f5a6b";
+  const CLIENT_SECRET =
+    "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf" as SecretReference;
+  const foreman = placed.foreman;
+  if (foreman === undefined) throw new Error("expected the foreman");
+  const declared: FactoryInstance = {
+    ...placed,
+    foreman: {
+      ...foreman,
+      public: {
+        domain_name: "foreman.clientco.com",
+        certificate_arn: CERTIFICATE,
+        allowed_cidrs: ["203.0.113.0/24"],
+        identity: {
+          kind: "google_workspace",
+          hosted_domain: "clientco.com",
+          client_id: "1234-abc.apps.googleusercontent.com",
+          client_secret_secret: CLIENT_SECRET,
+        },
+      },
+    },
+  };
+
+  test("the CLI produces projection-public-foreman.json byte for byte, without the certificate", async () => {
+    const [projection, other] = projectHosts(
+      declared,
+      "fff-aaaa1111" as FactoryId,
+      "0.3.0" as Release,
+    );
+    const text = await fixture("projection-public-foreman.json");
+    expect(projection && hostProjectionJson(projection)).toBe(text);
+    expect(text).not.toContain(CERTIFICATE);
+    // Every other host's projection is what it was without it.
+    const [, before] = projectHosts(placed, "fff-aaaa1111" as FactoryId, "0.3.0" as Release);
+    expect(other && hostProjectionJson(other)).toBe(before && hostProjectionJson(before));
+  });
+
+  test("the worker reads projection-public-foreman.json back without loss, and installs its settings", async () => {
+    const text = await fixture("projection-public-foreman.json");
+    const parsed = parseHostProjection(text);
+    if (!parsed.ok) throw new Error(`rejected: ${parsed.kind}`);
+    expect(hostProjectionJson(parsed.document)).toBe(text);
+    expect(parsed.document.foreman?.public?.identity.client_secret_secret).toBe(CLIENT_SECRET);
+    const configured = foremanConfigurationOf(parsed.document);
+    if (configured.kind !== "configured") throw new Error("expected a configuration");
+    expect<unknown>(configured.configuration.public).toEqual(parsed.document.foreman?.public);
+    // Its control-plane part is the one without it: declaring it plans no Paseo change.
+    const without = parseHostProjection(await fixture("projection-foreman.json"));
+    if (!without.ok) throw new Error(`rejected: ${without.kind}`);
+    expect(hostProjectionJson(controlPlaneProjection(parsed.document))).toBe(
+      hostProjectionJson(controlPlaneProjection(without.document)),
+    );
   });
 });
 

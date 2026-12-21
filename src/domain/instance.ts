@@ -391,19 +391,68 @@ const identityRule = object(
   ["kind", "hosted_domain", "client_id"],
 );
 
+const domainNameRule = pattern(DOMAIN_NAME, "must be a domain name like foreman.example.com");
+const allowedCidrsRule = nonEmptyArrayOf(
+  pattern(IPV4_CIDR, IPV4_CIDR_MESSAGE),
+  "must list at least one IPv4 CIDR block",
+);
+
 /** `foreman.public`'s rule. Absent `allowed_cidrs` admits every source; an empty one would admit none. */
 const publicForemanRule = object(
   {
-    domain_name: pattern(DOMAIN_NAME, "must be a domain name like foreman.example.com"),
+    domain_name: domainNameRule,
     certificate_arn: pattern(ACM_CERTIFICATE_ARN, "must be an ACM certificate ARN"),
-    allowed_cidrs: nonEmptyArrayOf(
-      pattern(IPV4_CIDR, IPV4_CIDR_MESSAGE),
-      "must list at least one IPv4 CIDR block",
-    ),
+    allowed_cidrs: allowedCidrsRule,
     identity: identityRule,
   },
   ["domain_name", "certificate_arn", "identity"],
 );
+
+/** What its host is told of it (`PublicSettings`), by the same rules: a certificate is no field. */
+const publicSettingsRule = object(
+  { domain_name: domainNameRule, allowed_cidrs: allowedCidrsRule, identity: identityRule },
+  ["domain_name", "identity"],
+);
+
+/**
+ * What a public foreman's host is told of it (`docs/specs/foreman.md` §What the foreman is told):
+ * all factory.json declares but `certificate_arn`, which the load balancer alone serves.
+ */
+export type PublicSettings = Omit<PublicForeman, "certificate_arn">;
+
+/**
+ * A public foreman's settings in factory.json's field order, the certificate and anything else
+ * left out, and nothing absent defaulted: what the host projection and the foreman's configuration
+ * carry, so their text is canonical.
+ */
+export function canonicalPublicSettings({
+  domain_name,
+  allowed_cidrs,
+  identity: { kind, hosted_domain, client_id, client_secret_secret },
+}: PublicSettings): PublicSettings {
+  return {
+    domain_name,
+    ...(allowed_cidrs === undefined ? {} : { allowed_cidrs: [...allowed_cidrs] }),
+    identity: {
+      kind,
+      hosted_domain,
+      client_id,
+      ...(client_secret_secret === undefined ? {} : { client_secret_secret }),
+    },
+  };
+}
+
+/**
+ * `value` read as a public foreman's settings by factory.json's own rules, canonical
+ * (`canonicalPublicSettings`); undefined unless it passes, a certificate among them included, for
+ * the documents that carry them on (the host projection, the foreman's configuration).
+ */
+export function readPublicSettings(value: unknown): PublicSettings | undefined {
+  const issues: Issue[] = [];
+  publicSettingsRule(value, ROOT, issues);
+  if (issues.length > 0) return undefined;
+  return canonicalPublicSettings(value as PublicSettings);
+}
 
 const foremanRule = object(
   {

@@ -107,6 +107,36 @@ const [FOREMAN_HOST, OTHER_HOST] = projectHosts(
   "0.3.0" as Release,
 ) as [HostProjection, HostProjection];
 const PLACED_INPUT: ForemanInput = FOREMAN_HOST;
+const CLIENT_SECRET = password("foreman-google-client");
+/** The same foreman, public. */
+const PUBLIC_INPUT: ForemanInput = (() => {
+  const foreman = PLACED.foreman;
+  if (foreman === undefined) throw new Error("expected the foreman");
+  const [projection] = projectHosts(
+    {
+      ...PLACED,
+      foreman: {
+        ...foreman,
+        public: {
+          domain_name: "foreman.clientco.com",
+          certificate_arn:
+            "arn:aws:acm:eu-west-2:123456789012:certificate/0e5f1c2a-3b4d-4e6f-8a9b-1c2d3e4f5a6b",
+          allowed_cidrs: ["203.0.113.0/24"],
+          identity: {
+            kind: "google_workspace",
+            hosted_domain: "clientco.com",
+            client_id: "1234-abc.apps.googleusercontent.com",
+            client_secret_secret: CLIENT_SECRET,
+          },
+        },
+      },
+    },
+    "fff-aaaa1111" as FactoryId,
+    "0.3.0" as Release,
+  );
+  if (projection === undefined) throw new Error("expected the foreman's host's projection");
+  return projection;
+})();
 const NOT_PLACED: ForemanInput = OTHER_HOST;
 
 let root: string;
@@ -312,6 +342,29 @@ describe("the foreman step on the foreman's host (host protocol §The foreman st
       expect(text).not.toContain(value);
   });
 
+  test("tells a public foreman its settings in its configuration, ARNs only, and logs none of them", async () => {
+    const { run, commands } = host();
+    expect(await step(run, PUBLIC_INPUT)).toBeUndefined();
+    const configuration = await readFile(at(FOREMAN_CONFIGURATION), "utf8");
+    const read = parseForemanConfiguration(configuration);
+    expect(read.ok && read.document.public).toEqual({
+      domain_name: "foreman.clientco.com",
+      allowed_cidrs: ["203.0.113.0/24"],
+      identity: {
+        kind: "google_workspace",
+        hosted_domain: "clientco.com",
+        client_id: "1234-abc.apps.googleusercontent.com",
+        client_secret_secret: CLIENT_SECRET,
+      },
+    });
+    expect(configuration).not.toContain("certificate");
+    // No listener yet: the step installs and checks the service as it does any foreman's.
+    expect(commands()).toEqual(INSTALLED);
+    const text = await logged();
+    for (const value of ["clientco.com", "203.0.113.0", "googleusercontent", CLIENT_SECRET])
+      expect(text).not.toContain(value);
+  });
+
   test("a rerun writes the same files and restarts the service again, so a new release serves", async () => {
     expect(await step(host().run)).toBeUndefined();
     const { run, commands } = host();
@@ -392,6 +445,22 @@ describe("the foreman step failing", () => {
     };
     const { run, commands } = host();
     expect(await step(run, unlaned)).toBe("the foreman's target builder-1 has no lanes");
+    expect(commands()).toEqual([]);
+    expect(await readFile(at(FOREMAN_CONFIGURATION), "utf8")).toBe(before);
+  });
+
+  test("a public identity without its client secret installs nothing and removes nothing", async () => {
+    expect(await step(host().run)).toBeUndefined();
+    const before = await readFile(at(FOREMAN_CONFIGURATION), "utf8");
+    const foreman = PUBLIC_INPUT.foreman;
+    if (foreman?.public === undefined) throw new Error("expected a public foreman");
+    const { client_secret_secret: _, ...identity } = foreman.public.identity;
+    const unsigned: ForemanInput = {
+      ...PUBLIC_INPUT,
+      foreman: { ...foreman, public: { ...foreman.public, identity } },
+    };
+    const { run, commands } = host();
+    expect(await step(run, unsigned)).toBe("the foreman's public identity has no client secret");
     expect(commands()).toEqual([]);
     expect(await readFile(at(FOREMAN_CONFIGURATION), "utf8")).toBe(before);
   });

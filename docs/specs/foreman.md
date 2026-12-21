@@ -170,13 +170,44 @@ them:
 
 Every other host's projection has no `foreman`, and none has it while
 factory.json places no foreman. Everything comes from `repositories[]`,
-`hosts[]` and `foreman.host`: no factory.json field is added for it. Neither
-`repositories` nor `targets` carries a secret.
+`hosts[]`, `foreman.host`, `foreman.dispatch` and `foreman.public`: no
+factory.json field is added for it. Neither `repositories` nor `targets`
+carries a secret.
+
+While factory.json declares a
+[public foreman](instance-configuration.md#public-foreman), its `foreman`
+also carries `public`, first, before `dispatch`, as factory.json orders them:
+
+```json
+"public": {
+  "domain_name": "foreman.clientco.com",
+  "allowed_cidrs": ["203.0.113.0/24"],
+  "identity": {
+    "kind": "google_workspace",
+    "hosted_domain": "clientco.com",
+    "client_id": "1234-abc.apps.googleusercontent.com",
+    "client_secret_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf"
+  }
+}
+```
+
+- `public` is factory.json's `foreman.public` but `certificate_arn`: the
+  load balancer serves the certificate, and the host has no use for it.
+  `domain_name`, `allowed_cidrs` when declared, and `identity` (`kind`,
+  `hosted_domain`, `client_id`, and `client_secret_secret` when set), each in
+  factory.json's field order, whatever order it was declared in
+  (`canonicalPublicSettings`), nothing absent defaulted.
+- `client_secret_secret` is the ARN factory.json holds, never the client's
+  secret: the projection carries no secret value. Completeness requires it
+  before anything is planned.
+- Without `foreman.public`, `foreman` has no `public` and every projection is
+  byte for byte what it was before public foremen, its digest unchanged.
+  Declaring it changes the foreman's host's projection alone.
 
 `foreman` is not part of the projection's control-plane part
 (`controlPlaneProjection`), so adding or removing a host, changing the
-foreman's dispatch settings, or placing a repository elsewhere, plans no
-Paseo change.
+foreman's dispatch settings, declaring it public, or placing a repository
+elsewhere, plans no Paseo change.
 It changes only the foreman's host's projection, every other host's staying
 byte for byte the same: the plan's workers stage installs it as that host's
 configuration, and `status` reports the host's configuration not current until
@@ -189,8 +220,13 @@ foreman reads that configuration
 
 `foremanTargetsOf(instance, factoryId)` in `src/domain/host-projection.ts` is
 the one statement of the target rule, and `projectHost` places its result,
-with the foreman's dispatch settings and the placed repositories
-(`projectedForeman`), on the foreman's host alone.
+with the foreman's public settings while declared, its dispatch settings and
+the placed repositories (`projectedForeman`), on the foreman's host alone.
+`tests/domain/host-projection.test.ts` pins the SHA-256 of every host's
+projection of a factory without `foreman.public`, from before public
+foremen, and `tests/host/fixtures/projection-public-foreman.json` is a public
+foreman's host's projection, both sides
+([host protocol §The host projection](host-protocol.md#the-host-projection)).
 
 ## Reading the factory
 
@@ -239,6 +275,18 @@ holding no secret value.
 
 - `host_key` is the foreman's placement, `foreman.host`, and must name one of
   its targets.
+- `public`, only for a public foreman and right after `host_key`, is the host
+  projection's `foreman.public`
+  ([§What the foreman is told](#what-the-foreman-is-told)): its domain name,
+  the sources admitted when declared and its identity, read by factory.json's
+  own rules (`readPublicSettings`), in its field order, its client secret an
+  ARN, never the secret, and never the certificate. Anything else, a
+  certificate among it, is `public is missing or malformed`; and the identity
+  must carry its client secret's reference, without which the foreman could
+  sign no one in (`public.identity.client_secret_secret is missing or
+  malformed`). It is an added field, so the protocol version is kept, and
+  without it the file is what it was. Nothing serves it yet: the foreman
+  reads it and listens on the tailnet alone.
 - `dispatch` is `foreman.dispatch` as factory.json declares it, read by
   factory.json's own rule, its fields kept as declared and none defaulted
   (`{}` when factory.json declares none), and written in factory.json's field
@@ -640,8 +688,9 @@ the first to exercise whois as `factory`
 | A schema-1 factory.json's foreman (`migrateToV2`) | domain (pure) | `src/domain/instance-migration.ts` |
 | The foreman removed with its host (`foremanGoesWith`, `withoutHost`) | domain (pure) | `src/domain/host-removal.ts` |
 | The removal plan's foreman line | cli | `src/cli/presentation/plan.ts` (`describeRemovalPlan`) |
-| The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host | domain (pure) | `src/domain/host-projection.ts` |
-| The foreman's configuration and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
+| The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host, a public foreman's settings among it | domain (pure) | `src/domain/host-projection.ts` |
+| A public foreman's settings as its host is told them, by factory.json's rules (`PublicSettings`, `canonicalPublicSettings`, `readPublicSettings`) | domain (pure) | `src/domain/instance.ts` |
+| The foreman's configuration (`ForemanConfiguration`, a public one's settings `ConfiguredPublic`) and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
 | Reading the configuration and every target within its budget (`readForemanConfiguration`, `readTargets`, `foremanReads`) | host | `src/host/foreman-read.ts` |
 | The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`), run by `host foreman tick` (`runForemanTick`: its gates skipping, the lock without waiting, its record) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher), [§The tick](#the-tick)) |
 | The last tick's record, its path, text and reader (`LAST_TICK`, `lastTickJson`, `parseLastTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
@@ -692,10 +741,16 @@ its dispatch settings as declared, in factory.json's order, `{}` when none;
 its canonical text read back exactly; a host added, or the dispatch settings
 changed, or a repository placed elsewhere, changing the foreman's host's
 projection alone and never its control-plane part; malformed targets, dispatch
-settings, repositories and placements refused without quoting a value),
-`tests/host/protocol-contract.test.ts` and
-`tests/host/fixtures/projection-foreman.json` (the CLI and the worker agree on
-it, `interval` among the dispatch settings), `tests/application/plan-control-plane.test.ts` (a host added or removed,
+settings, repositories and placements refused without quoting a value; a
+public foreman's settings on its host's projection alone, never the
+certificate, in factory.json's order, nothing undeclared defaulted, never the
+control plane's, malformed ones refused without quoting a value; every host's
+projection digest of a factory without one pinned, and declaring one changing
+the foreman's host's alone), `tests/host/protocol-contract.test.ts`,
+`tests/host/fixtures/projection-foreman.json` and
+`projection-public-foreman.json` (the CLI and the worker agree on it,
+`interval` among the dispatch settings; a public foreman's settings, its
+certificate left out, configured as told), `tests/application/plan-control-plane.test.ts` (a host added or removed,
 the foreman's dispatch settings changed, or a placement changed, planning no
 Paseo change), `tests/application/status.test.ts` (status digesting
 the foreman's host's projection with its targets) and
@@ -705,7 +760,9 @@ foreman's host's projection in its targets alone), `tests/domain/foreman.test.ts
 settings' order, `interval` carried right after `enabled`, dispatch settings never defaulted, each placed repository
 and each target's keys carried in order, each missing or malformed field, a
 repository twice, and a target naming one twice or one not carried invalid
-without quoting a value; each read's shape,
+without quoting a value; a public foreman's settings right after the placement,
+read back exactly, one with a certificate, malformed or without its client
+secret's reference invalid; each read's shape,
 every target listed or unknown with its reason; lane occupancy by the busy
 rule against the configured slots; dispatch status's `interval` and its tick as
 read, none, unreadable or failed, never an empty summary) and `tests/host/foreman-read.test.ts` (the
@@ -738,8 +795,10 @@ nothing), `tests/host/endpoint.test.ts` (`serveForeman` wired) and
 `tests/cli/host.test.ts` (`host foreman serve`'s line, exit statuses and
 refusals), `tests/domain/foreman-installation.test.ts` and
 `tests/host/foreman-step.test.ts` (its service and configuration, the placed
-repositories and each target's keys carried through, installed on
-the foreman's host alone, restarted and healthy, or removed:
+repositories, each target's keys and a public foreman's settings carried
+through, none logged, a public identity without its client secret installing
+nothing, installed on the foreman's host alone, restarted and healthy, or
+removed:
 [host protocol §The foreman step](host-protocol.md#the-foreman-step)).
 
 Introduced by [#181](https://github.com/yaunder/fffactory/issues/181), the
@@ -761,4 +820,6 @@ repository is placed by [#205](https://github.com/yaunder/fffactory/issues/205)
 `dispatch_status`, `host foreman inspect` and status by
 [#218](https://github.com/yaunder/fffactory/issues/218); the tick the one
 dispatch path by [#221](https://github.com/yaunder/fffactory/issues/221)
-([phase 6](../roadmap/factory-foreman/phases/phase-6.md)).
+([phase 6](../roadmap/factory-foreman/phases/phase-6.md)); a public foreman's
+settings told to its host by [#240](https://github.com/yaunder/fffactory/issues/240)
+([plan](../roadmap/foreman-google-auth/plan.md)).
