@@ -183,7 +183,7 @@ else if (a[0] === "issue" && a[1] === "view" && issues.some((issue) => String(is
 else if (a[0] === "pr" && a[1] === "list" && existsSync(files.prs))
   value = JSON.parse(readFileSync(files.prs, "utf8"));
 else if (a[0] === "pr" && a[1] === "list")
-  value = mode === "pr" ? [{ number: 8, title: "Fix #102", body: "", headRefName: "task/test" }] : [];
+  value = mode === "pr" ? [{ number: 8, title: "Fix #102", body: "", headRefName: "task/test", url: "https://github.com/acme/product/pull/8", author: { id: "U1", is_bot: false, login: "someone", name: "Some One" }, isDraft: true }] : [];
 else { console.error("unexpected gh command: " + a); process.exit(1); }
 console.log(JSON.stringify(value));
 `;
@@ -859,7 +859,12 @@ describe("across targets (dispatch §Choosing a target, foreman)", () => {
       await agentsOn(OTHER, ["agent-there", "finished", true]);
       const summary = await invoke();
       expect(summary.skipped).toEqual([
-        { repository: "product", epic: 101, reason: "existing dispatched agent" },
+        {
+          repository: "product",
+          epic: 101,
+          reason: "existing dispatched agent",
+          blocker: { kind: "run", target: OTHER, agent_id: "agent-there" },
+        },
       ]);
       expect(summary.started).toEqual([]);
       expect(asked().map(({ method }) => method)).toEqual(["runs", "runs"]);
@@ -1290,7 +1295,7 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
           "--limit",
           "1000",
           "--json",
-          "number,title,body,headRefName",
+          "number,title,body,headRefName,url,author,isDraft",
         ],
         ["api", "user", "--jq", ".login"],
         ["issue", "view", "7", "--repo", "acme/product", "--json", "comments"],
@@ -1404,11 +1409,74 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
       await issues({ number: 7 });
       await writeFile(
         files.prs,
-        JSON.stringify([{ number: 9, title: "Fix", body: "Closes #7", headRefName: "issue/7" }]),
+        JSON.stringify([
+          {
+            number: 9,
+            title: "Fix",
+            body: "Closes #7",
+            headRefName: "issue/7",
+            url: "https://github.com/acme/product/pull/9",
+            author: { login: "someone" },
+            isDraft: false,
+          },
+        ]),
       );
       const summary = await invoke("no-epics");
       expect(summary.skipped).toEqual([
-        { repository: "product", issue: 7, reason: "task #7 has open PR #9" },
+        {
+          repository: "product",
+          issue: 7,
+          reason: "task #7 has open PR #9",
+          blocker: {
+            kind: "pull_request",
+            number: 9,
+            branch: "issue/7",
+            url: "https://github.com/acme/product/pull/9",
+            author: "someone",
+            draft: false,
+          },
+        },
+      ]);
+      expect(await launched()).toBe(false);
+    },
+    SLOW,
+  );
+
+  test.each([
+    ["isDraft absent", {}],
+    ['isDraft the string "true"', { isDraft: "true" }],
+  ])(
+    "a pull request from a deleted account, its URL left out and %s, blocks with what gh gave",
+    async (_name, draft) => {
+      await issues({ number: 7 });
+      await writeFile(
+        files.prs,
+        JSON.stringify([
+          {
+            number: 9,
+            title: "Fix",
+            body: "Closes #7",
+            headRefName: "issue/7",
+            author: null,
+            ...draft,
+          },
+        ]),
+      );
+      const summary = await invoke("no-epics");
+      expect(summary.skipped).toEqual([
+        {
+          repository: "product",
+          issue: 7,
+          reason: "task #7 has open PR #9",
+          blocker: {
+            kind: "pull_request",
+            number: 9,
+            branch: "issue/7",
+            url: "",
+            author: "",
+            draft: false,
+          },
+        },
       ]);
       expect(await launched()).toBe(false);
     },
@@ -1422,7 +1490,12 @@ describe("standalone issues (dispatch §The dispatcher)", () => {
       await agents(["agent-old", "finished", true, 7, "product", "issue"]);
       const held = await invoke("no-epics");
       expect(held.skipped).toEqual([
-        { repository: "product", issue: 7, reason: "existing dispatched agent" },
+        {
+          repository: "product",
+          issue: 7,
+          reason: "existing dispatched agent",
+          blocker: { kind: "run", target: OWN, agent_id: "agent-old" },
+        },
       ]);
       expect(await launched()).toBe(false);
       await agents(["agent-epic-7", "finished", true, 7]);
@@ -1763,6 +1836,39 @@ describe("readiness (dispatch §The dispatcher)", () => {
   );
 
   test(
+    "an epic whose task an open pull request names is skipped with that pull request as its blocker",
+    async () => {
+      const summary = await invoke("pr");
+      expect(summary.skipped).toEqual([
+        {
+          repository: "product",
+          epic: 101,
+          reason: "task #102 has open PR #8",
+          blocker: {
+            kind: "pull_request",
+            number: 8,
+            branch: "task/test",
+            url: "https://github.com/acme/product/pull/8",
+            author: "someone",
+            draft: true,
+          },
+        },
+      ]);
+    },
+    SLOW,
+  );
+
+  test.each(["dependency", "commented-dependency"])(
+    "an open dependency (%s) names no blocker",
+    async (mode) => {
+      const summary = await invoke(mode);
+      expect(summary.skipped).toHaveLength(1);
+      expect(summary.skipped[0]).not.toHaveProperty("blocker");
+    },
+    SLOW,
+  );
+
+  test(
     "an existing remote epic branch is not ready, read from the remote with no checkout",
     async () => {
       git(["update-ref", "refs/heads/epic/101", "HEAD"], files.checkout);
@@ -1773,7 +1879,14 @@ describe("readiness (dispatch §The dispatcher)", () => {
         targets: [{ key: OWN }, { key: OTHER, repositories: ["product"] }],
       });
       const summary = await invoke();
-      expect(summary.skipped[0]?.reason).toBe("remote branch epic/101 already exists");
+      expect(summary.skipped).toEqual([
+        {
+          repository: "product",
+          epic: 101,
+          reason: "remote branch epic/101 already exists",
+          blocker: { kind: "branch", branch: "epic/101" },
+        },
+      ]);
       expect(asked().map(({ method }) => method)).toEqual(["runs", "runs"]);
     },
     SLOW,
@@ -1811,7 +1924,7 @@ describe("readiness (dispatch §The dispatcher)", () => {
           "--limit",
           "1000",
           "--json",
-          "number,title,body,headRefName",
+          "number,title,body,headRefName,url,author,isDraft",
         ],
         ["api", "user", "--jq", ".login"],
         ["issue", "view", "101", "--repo", "acme/product", "--json", "comments"],
@@ -2225,6 +2338,21 @@ describe("the foreman's tick (foreman §The tick, host protocol §foreman tick)"
         outcome: "dispatched",
         summary: run.tick.summary,
       });
+    },
+    SLOW,
+  );
+
+  test(
+    "records each skip's blocker as the summary carries it",
+    async () => {
+      const run = await foremanTick({ mode: "pr" });
+      if (run.tick.outcome !== "dispatched") throw new Error("expected a dispatched tick");
+      expect(run.tick.summary.skipped[0]).toHaveProperty("blocker.kind", "pull_request");
+      const record = await recorded();
+      expect(record).toEqual({ ...run.tick, started: NOW, finished: NOW });
+      expect(JSON.parse(await readFile(join(root, LAST_TICK), "utf8")).summary.skipped).toEqual(
+        run.tick.summary.skipped,
+      );
     },
     SLOW,
   );

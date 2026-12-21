@@ -119,11 +119,19 @@ export interface TaskIssue {
   readonly comments: readonly string[];
 }
 
-/** An open pull request: its number, title and body. */
+/**
+ * An open pull request: its number, title and body, which name the tasks it holds, and its head
+ * branch, URL, author's login (none for a deleted account) and whether it is a draft, which a skip
+ * it holds names.
+ */
 export interface PullRequest {
   readonly number: number;
   readonly title: string;
   readonly body: string;
+  readonly branch: string;
+  readonly url: string;
+  readonly author: string;
+  readonly draft: boolean;
 }
 
 /** A state GitHub reports, regardless of case. */
@@ -180,6 +188,48 @@ export function pullRequestFor(task: number, prs: readonly PullRequest[]): PullR
 
 /** The branch FFFlow's `work-epic` works an epic on; its existence on the remote holds the epic. */
 export const epicBranch = (epic: number) => `epic/${epic}`;
+
+/**
+ * What holds skipped work, when its skip names one (`docs/specs/dispatch.md` §The dispatcher): the
+ * open pull request naming its task, the run dispatch launched for it, or its epic's remote branch.
+ */
+export type Blocker =
+  | {
+      readonly kind: "pull_request";
+      readonly number: number;
+      readonly branch: string;
+      readonly url: string;
+      readonly author: string;
+      readonly draft: boolean;
+    }
+  | { readonly kind: "run"; readonly target: HostKey; readonly agent_id: string }
+  | { readonly kind: "branch"; readonly branch: string };
+
+/** Why work was skipped, its words, and what holds it when the skip names one. */
+export interface Skip {
+  readonly reason: string;
+  readonly blocker?: Blocker;
+}
+
+/**
+ * The skip of an open pull request naming `task` (`pullRequestFor`), that pull request its
+ * blocker; undefined when none names it.
+ */
+export function openPullRequestSkip(task: number, prs: readonly PullRequest[]): Skip | undefined {
+  const pr = pullRequestFor(task, prs);
+  if (pr === undefined) return undefined;
+  const { number, branch, url, author, draft } = pr;
+  return {
+    reason: SKIPS.openPullRequest(task, number),
+    blocker: { kind: "pull_request", number, branch, url, author, draft },
+  };
+}
+
+/** The skip of an epic whose remote `epic/N` branch exists, that branch its blocker. */
+export const branchExistsSkip = (epic: number): Skip => ({
+  reason: SKIPS.branchExists(epic),
+  blocker: { kind: "branch", branch: epicBranch(epic) },
+});
 
 const pad = (value: number) => String(value).padStart(2, "0");
 
@@ -371,8 +421,21 @@ export function takeSlot(targets: TickTargets, key: HostKey, lane: Lane): TickTa
  */
 export type TargetChoice =
   | { readonly kind: "candidates"; readonly targets: readonly HostKey[] }
-  | { readonly kind: "skipped"; readonly reason: string }
+  | ({ readonly kind: "skipped" } & Skip)
   | { readonly kind: "unplaced" };
+
+/**
+ * The run dispatch launched for `work` that holds it, as a blocker: the first on the first listed
+ * target with one, in `hosts[]` order, or undefined when none does.
+ */
+function heldBy(targets: TickTargets, work: LaunchedWork): Blocker | undefined {
+  for (const target of targets) {
+    if (target.kind !== "listed") continue;
+    const [run] = launchedFor(target.runs, work);
+    if (run !== undefined) return { kind: "run", target: target.key, agent_id: run.id };
+  }
+  return undefined;
+}
 
 /**
  * The targets `work` may launch on (`docs/specs/dispatch.md` §Choosing a target). A target
@@ -380,8 +443,9 @@ export type TargetChoice =
  * it rules out nothing, so a run there (its placement changed since launch) is held only by the
  * pickup marker and, for an epic, the remote `epic/N` branch. Then, with no listed target
  * placing it with a free slot in its lane, its lane's full words; then a run launched for it on
- * any listed target, placing it or not, finished or not, holds it. Otherwise the candidates, by
- * most free slots in the lane, ties in `hosts[]` order.
+ * any listed target, placing it or not, finished or not, holds it, the first such run its
+ * blocker (`heldBy`). Otherwise the candidates, by most free slots in the lane, ties in `hosts[]`
+ * order.
  */
 export function targetChoice(targets: TickTargets, work: LaunchedWork): TargetChoice {
   const placing = targets.filter(({ repositories }) => repositories.includes(work.repository));
@@ -394,10 +458,8 @@ export function targetChoice(targets: TickTargets, work: LaunchedWork): TargetCh
     .filter(({ running_after, cap }) => !capacityReached(lane, running_after[lane], cap))
     .map(({ key, running_after, cap }) => ({ key, free: cap[lane] - running_after[lane] }));
   if (free.length === 0) return { kind: "skipped", reason: SKIPS.laneFull[lane] };
-  const held = targets.some(
-    (target) => target.kind === "listed" && launchedFor(target.runs, work).length > 0,
-  );
-  if (held) return { kind: "skipped", reason: SKIPS.dispatched };
+  const held = heldBy(targets, work);
+  if (held !== undefined) return { kind: "skipped", reason: SKIPS.dispatched, blocker: held };
   return {
     kind: "candidates",
     targets: free.sort((a, b) => b.free - a.free).map(({ key }) => key),
@@ -477,9 +539,13 @@ export const summaryWork = (work: LaunchedWork): SummaryWork =>
     ? { repository: work.repository, epic: work.workItem }
     : { repository: work.repository, issue: work.workItem };
 
+/**
+ * Skipped work as the summary lists it: a repository's, its reason alone, or a work item's, its
+ * reason and, when its skip names one, its blocker.
+ */
 export type Skipped =
   | { readonly repository: string; readonly reason: string }
-  | (SummaryWork & { readonly reason: string });
+  | (SummaryWork & Skip);
 
 export type Started = SummaryWork & {
   readonly agent_id: string;

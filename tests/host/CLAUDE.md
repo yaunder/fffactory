@@ -127,7 +127,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   (`no-epics` lists no epic, `two-epics` and `three-epics` more beside epic 101; epics are
   `acme/product`'s alone), listing and viewing the test's standalone issues (`issues`, by
   repository, label and state as GitHub filters) and its open pull requests (`prs`) when given,
-  keeping each issue's comments (a posted one, its body read from standard input, added as
+  else `pr` mode's one, each with the fields a skip's blocker names (head branch, URL, author,
+  draft), keeping each issue's comments (a posted one, its body read from standard input, added as
   dispatch's login's, `factory-bot`, or refused while `commentFails` is there), and fake dispatch
   targets (`targets`, over `support/fake-dispatch-target.ts`'s `fakeTargets`): each target's runs
   read afresh from the test's world (`agents-KEY.json`, each dispatched run with the work it was

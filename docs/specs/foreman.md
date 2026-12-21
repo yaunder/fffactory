@@ -434,7 +434,11 @@ unprivileged inspection can read it. Each tick replaces it.
 - `lastTickJson` writes it, one final newline; `parseLastTick` reads it back
   exactly, refusing another protocol version and naming a malformed field
   without quoting a value. It reads the summary's shape (its host, per-target
-  counts and lists), not each entry.
+  counts and lists), not each entry, so a skipped entry's `blocker`
+  ([dispatch §What blocks skipped work](dispatch.md#what-blocks-skipped-work),
+  [#231](https://github.com/yaunder/fffactory/issues/231)) is an addition
+  that keeps the protocol version, and a record without blockers, as a
+  release before it wrote, still reads.
 
 A record it cannot write (`last-tick.json could not be written (CODE)`) never
 undoes the tick: the tick's outcome is still printed, then the reason.
@@ -457,8 +461,9 @@ The last tick (`last`, `lastTickOf`) is one of:
 
 An unreadable record is never reported as an empty summary or as no tick.
 A `reason`, and a summary's skipped entries, can carry a command's error, so
-only `dispatch_status` carries them; [inspect](host-protocol.md#foreman-inspect)
-and status carry the tick's fffactory words and states alone.
+only `dispatch_status` carries them, each skip's blocker with it;
+[inspect](host-protocol.md#foreman-inspect) and status carry the tick's
+fffactory words and states alone.
 
 The timer (`timer`, `tickTimer`) is what systemd says of
 `fffactory-foreman-tick.timer`, read-only, each question within 5 s with the
@@ -502,7 +507,8 @@ host, a one-worker factory's too, and `host foreman tick` is the one path
 that dispatches.
 
 Tested in `tests/host/dispatcher.test.ts` (the foreman's tick: dispatching
-with foreman.json's launch settings and recording it; the record whole, 0644
+with foreman.json's launch settings and recording it; a skip's blocker
+recorded as the summary carries it; the record whole, 0644
 and replaced; each lock held skipping it before anything runs, recorded; each
 gate skipping it, launching nothing, recorded; each gate's document unreadable
 or invalid failing it, a protocol-version-1 projection among them, launching
@@ -514,7 +520,8 @@ unreadable or invalid; the tick read: none before the first, a dispatched and a
 failed record, a record unreadable or invalid with why, the timer's exact
 `systemctl` questions, and systemctl exiting non-zero, timing out or throwing
 leaving the timer unknown), `tests/domain/foreman-tick.test.ts` (the record's path, text, field order and
-reader; the record as a reader finds it; the timer from systemctl's answers,
+reader, skips with their blockers read back exactly and a record without them
+still read; the record as a reader finds it; the timer from systemctl's answers,
 each unit file state, an unknown active state and every answer that gives no
 next run), `tests/host/endpoint.test.ts` (the tick wired, skipped without a
 configuration) and `tests/cli/host.test.ts` (its output and exit codes).

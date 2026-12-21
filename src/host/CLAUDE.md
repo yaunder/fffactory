@@ -77,9 +77,12 @@ Rules:
   never a slot and never failing the tick; it runs each repository's adoption check on its own
   host and reads GitHub and the remote there (the `epic/N` branch by `git ls-remote` of the
   remote's URL), so a host placing nothing ticks too, and passes over a repository no target
-  places. Epics and standalone issues share one path (`workTick`, `epicTick` and `issueTick`
-  beside it): the same readiness reads, never-twice rule, target choice and pickup comment, each
-  kind with its own readiness (`READINESS`); a repository's issues are one `gh issue list`
+  places. Its open pull request list asks gh for the fields a skip's blocker names
+  (`PULL_REQUEST_FIELDS`), and each readiness answers a `Skip`, its reason with the blocker
+  the domain gives it, which the summary's entry carries. Epics and standalone issues share
+  one path (`workTick`, `epicTick` and `issueTick` beside it): the same readiness reads,
+  never-twice rule, target choice and pickup comment, each kind with its own readiness
+  (`READINESS`); a repository's issues are one `gh issue list`
   beside its epics', kept by `standaloneIssue`. A ready item's target is `targetChoice`'s; its
   candidates are asked in turn to `prepare` the configuration's repository record (a refusal or
   unknown tries the next, every one failing `SKIPS.unprepared`), and the run started with
