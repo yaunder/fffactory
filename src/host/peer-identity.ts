@@ -4,9 +4,12 @@
  * peer, by its address, is resolved through the host's tailscaled (`PeerIdentities`, the
  * `tailscaled.ts` adapter on a host, a fake in tests); a user's device is accepted, a tagged node
  * (every worker, so every agent on one) and a peer that cannot be resolved are refused. Which
- * users reach the port at all is the operator's tailnet grant. Reasons are fffactory's words,
+ * users reach the port at all is the operator's tailnet grant. An accepted request carries who
+ * the caller is (`CallerIdentity`: `tailnet` and the device's user's login), which the server hands
+ * on to its tools, for the action log (`domain/foreman-action.ts`). Reasons are fffactory's words,
  * never an error's.
  */
+import type { CallerIdentity } from "../domain/foreman-action";
 
 /** A peer as the tailnet knows it: a user's device, a tagged node, or not known. */
 export type PeerIdentity =
@@ -20,9 +23,9 @@ export interface PeerIdentities {
   whois(address: string): Promise<PeerIdentity>;
 }
 
-/** Whether a request may read the foreman: the accepted user, or why it is refused. */
+/** Whether a request may reach the foreman: who it was accepted as, or why it is refused. */
 export type Authorization =
-  | { readonly ok: true; readonly login: string }
+  | { readonly ok: true; readonly identity: CallerIdentity }
   | { readonly ok: false; readonly reason: string };
 
 /** Decides one request by its peer's address, as the socket reports it. */
@@ -46,7 +49,7 @@ export function tailnetAuthorization(identities: PeerIdentities): Authorize {
     }
     switch (identity.kind) {
       case "user":
-        return { ok: true, login: identity.login };
+        return { ok: true, identity: { kind: "tailnet", login: identity.login } };
       case "tagged":
         return refused("a tagged node is refused; the foreman answers a user's device only");
       case "unresolved":

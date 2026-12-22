@@ -289,9 +289,22 @@ Rules:
   never by the tick.
 - `peer-identity.ts` is the foreman's authorization seam (`docs/specs/foreman.md`
   §Authorization): `tailnetAuthorization` over the `PeerIdentities` port, asked for every
-  request, accepts a user's device and refuses a tagged node, an unresolved peer and a failing
+  request, accepts a user's device, handing on who it accepted as (`CallerIdentity`, `tailnet`
+  and the device's user's login), and refuses a tagged node, an unresolved peer and a failing
   source, in fffactory's words, never an error's. The server refuses a browser page (an `Origin`
-  header) before asking it. Replace it whole, never branch inside it (its TODO).
+  header) before asking it, and keeps the accepted identity with the session (`ForemanSession`),
+  every tool's `context.session`. Replace it whole, never branch inside it (its TODO); a
+  replacement hands on its own identity kind.
+- `foreman-actions.ts` appends the foreman's action log (`docs/specs/foreman.md` §The action
+  log): `domain/foreman-action.ts`'s line for each acting tool's call, refused ones included, to
+  `FOREMAN_ACTIONS` under the worker's root, in `factory`'s state directory (`FACTORY_STATE`,
+  `runtime-account.ts`, the dispatch lock's too), the directory created 0700 and the file 0600,
+  one append each, flushed. A line it cannot write answers `the action log could not be written
+  (CODE)`, and one written short `(short write)`, never thrown, for the tool's answer; it never
+  undoes the call; a time that is not a valid `Date`, or a text digest the reader would refuse,
+  builds no line and answers the same way.
+  A prompt or message reaches it only as `actionTextDigest`'s length and SHA-256, never as
+  text. `openLog`, opening the file for one append, is a test seam alone.
 - `tailscaled.ts` is the host's tailscaled as the foreman asks it: `tailscale whois --json` for a
   peer (IPv4 addresses only, anything else unresolved without running anything) and `tailscale
   ip -4` for the host's address, `/usr/bin/tailscale` through the injected runner with a fixed

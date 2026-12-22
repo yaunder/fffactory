@@ -416,7 +416,10 @@ describe("where it listens (foreman §The MCP surface)", () => {
     const { port } = await serving();
     const again = await startForemanServer({
       reads: fakeReads().reads,
-      authorize: async () => ({ ok: true, login: "operator@example.com" }),
+      authorize: async () => ({
+        ok: true,
+        identity: { kind: "tailnet", login: "operator@example.com" },
+      }),
       host: "127.0.0.1",
       port,
       release: RELEASE,

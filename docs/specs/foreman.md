@@ -752,6 +752,16 @@ parentheses unless the identity source failed, never tailscaled's
 output or an error's message. Which users reach port 6768 at all is the
 operator's tailnet grant; fffactory never manages tailnet policy.
 
+An accepted request carries who the seam accepted it as, its identity
+(`CallerIdentity`): `{ "kind": "tailnet", "login": LOGIN }`, the login
+tailscaled names for the device's user. The server keeps it with the MCP
+session (`ForemanSession`) and hands it to every tool's call, so a tool that
+acts records it in each line of the action log
+([§The action log](#the-action-log)). A seam replacing this one hands on its
+own kind through the same identity: `google_workspace` and the Google email
+once the public foreman ([#237](https://github.com/yaunder/fffactory/issues/237))
+accepts one, with no change to the log.
+
 The seam is interim and replaceable whole:
 `TODO(re-evaluate when the foreman's MCP gains a tool that acts, or a client
 off the operator's tailnet needs it): replace tailnet identity with a proper
@@ -767,6 +777,76 @@ needs the server. Nothing apply runs asks whois: `/health` asks no identity,
 and `host foreman inspect` never asks tailscaled. An operator's MCP client is
 the first to exercise whois as `factory`
 ([machine onboarding step 13](../../MACHINE_ONBOARDING.md#13-connect-an-mcp-client-to-the-foreman)).
+
+## The action log
+
+Each call of a tool that acts is appended, refused calls included, as one JSON
+line to `/home/factory/.local/state/fffactory/foreman-actions.jsonl`
+(`FOREMAN_ACTIONS`, `src/host/foreman-actions.ts`), in `factory`'s state
+directory beside the dispatch lock
+([dispatch §The dispatcher](dispatch.md#the-dispatcher), step 3). The
+foreman's service writes it as `factory`: the directory created 0700 if
+missing, as the tick creates it for its lock, and the file 0600, so no other
+account reads it. Nothing installs it, and nothing rotates, ships or serves it
+(`TODO(re-evaluate when the public foreman (#237) lands): rotate the action log
+and serve it to an operator`). The tools that act
+([#236](https://github.com/yaunder/fffactory/issues/236)) are its only
+writers; until they ship, nothing appends to it.
+
+```json
+{"protocol_version":1,"at":"2026-12-22T10:00:00.000Z","identity":{"kind":"tailnet","login":"operator@example.com"},"tool":"send_prompt","target":"builder-1","agent":"0f7d2b1c-9a4e-4c1b-8d3e-2a6f5b7c8d9e","outcome":"done","text":{"length":10,"sha256":"4f3829906cd1d82240168c925d609979e3d0e517e4c15aa8fa309313e02bf534"}}
+```
+
+Its fields, in this order:
+
+- `protocol_version`: the log's own version, 1 (`ACTION_LOG_VERSION`), apart
+  from the host protocol's, so a host protocol change leaves the lines already
+  written readable. Adding a field keeps it.
+- `at`: when the call ended, by the foreman's clock (a `Date`), as
+  `Date.prototype.toISOString` writes it; a time that is not a valid `Date`
+  builds no line, said as one that cannot be written.
+- `identity`: who the seam accepted ([§Authorization](#authorization)), its
+  `kind`, `tailnet` today or `google_workspace` once #237 lands, and its
+  `login`, one token without blanks of at most 320 characters; `null`
+  otherwise, never written as given.
+- `tool`: `send_prompt`, `stop_agent` or `answer_permission`.
+- `target` and `agent`: as the caller named them once well-formed, a host key
+  and an agent ID of printable ASCII without blanks, at most 256 characters;
+  `null` otherwise, never free text in their place.
+- `outcome`: `done`, or `refused` (before anything was asked of the target),
+  `failed` or `unknown` ([execution backend §A remote target](execution-backend.md#a-remote-target)),
+  each of those three followed by its `reason`: a sentence of printable
+  ASCII, at most 400 characters, or, for anything else, the fixed `the reason
+  could not be recorded` (`UNRECORDED_REASON`), never written as given.
+- What the tool was given: for `send_prompt`, its `text`; for
+  `answer_permission`, its `request` (`null` unless well-formed, as `agent`),
+  its `decision`, `allow` or `deny`, and its `message` when one was given; for
+  `stop_agent`, nothing more.
+
+A text is never written: `text` and `message` are its `length`, in UTF-8
+bytes, and the `sha256` of those bytes, lowercase hexadecimal, so an operator
+can check a text against a line (`printf %s TEXT | sha256sum`) while the log
+holds none; the text itself stays in the agent's timeline on its target. A
+digest that is not a byte count and a lowercase SHA-256 builds no line, said as
+one that cannot be written, as a time that is not one. A line
+is built field by field (`foremanActionLine`), so nothing else a call carries
+reaches it, and each field is held to the reader's rule as it is written, so
+every line written reads back. The reader's rule holds `reason` only to
+printable ASCII of at most 400 characters: keeping it to fffactory's own
+words, never quoting caller-supplied text or Paseo's messages apart from IDs
+that passed their format check, is the caller's duty.
+
+A refused call, an agent not listed on its target or one waiting on a
+permission among them, is logged as one that acted. A request the seam refuses
+reaches no tool and is not logged. Each line is one append, flushed to disk. A
+line that cannot be written (`the action log could not be written (CODE)`,
+with the system's code, or `short write` when fewer bytes than the line's
+were written) is said in the tool's answer and never undoes the action. A
+short or interrupted write leaves a partial line the next append joins onto,
+and until that is settled a reader may skip it
+(`TODO(re-evaluate when the action log is read (#237))`).
+`parseForemanAction` reads a line back exactly, refusing another version and
+naming a malformed field without quoting a value.
 
 ## Layer mapping
 
@@ -791,7 +871,9 @@ the first to exercise whois as `factory`
 | `host foreman tick` | cli | `src/cli/commands/host.ts` |
 | Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
 | The MCP server, its tools, health and refusals (`startForemanServer`), and `host foreman serve`'s composition (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
-| The authorization seam (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts` |
+| The authorization seam (`PeerIdentities`, `tailnetAuthorization`), the caller's identity it hands on, kept with the session (`ForemanSession`) | host | `src/host/peer-identity.ts`, `src/host/foreman-server.ts` |
+| The action log's line: the caller's identity, a text's digest, the line's text and its reader (`CallerIdentity`, `LoggedIdentity`, `ForemanAction`, `textDigest`, `foremanActionLine`, `parseForemanAction`, `ACTION_LOG_VERSION`, `UNRECORDED_REASON`) | domain (pure) | `src/domain/foreman-action.ts` |
+| Appending the action log as `factory` (`FOREMAN_ACTIONS`, `appendForemanAction`, `actionTextDigest`) | host | `src/host/foreman-actions.ts` |
 | tailscaled: a peer's identity and the host's tailnet address | host (driven adapter) | `src/host/tailscaled.ts` |
 | A target's adapter chosen in one place (`dispatchTarget`), and on a host with its password's reader and each call's budget (`hostTargets`) | host | `src/host/dispatch-target.ts` |
 | The password read as `factory` with the instance role alone (`INSTANCE_ROLE_AWS_ENV`) | host | `src/host/secret-value.ts` |
@@ -891,7 +973,21 @@ seams' port, tailscaled call, the password's read as `factory` with the
 instance role alone and gh's in the tick's environment; and the server compiled as `scripts/build.ts` compiles,
 `tests/support/foreman-server-main.ts`, answering there),
 `tests/host/peer-identity.test.ts` (the authorization rule over a fake identity
-source, never an error's words), `tests/host/tailscaled.test.ts` (whois and
+source, never an error's words, a user's device accepted as its `tailnet`
+login), `tests/domain/foreman-action.test.ts` (each tool's line, its fields in
+order, a refused call's reason, each text its UTF-8 length and SHA-256 and
+never the text, no other field a call carries reaching the line, a malformed
+target, agent, request or login `null`, a reason that is not a sentence the
+fixed words, a time that is not a valid `Date` or a text digest that is not a
+byte count and a lowercase SHA-256 building no line, a
+`google_workspace` identity, and each line read back exactly,
+every line written from hostile fields read back and written again the same,
+another version and a malformed field refused),
+`tests/host/foreman-actions.test.ts` (its path, a line appended per call under
+the worker's root and read back, a log already there kept, the file created
+0600 and its directory 0700, a text's real SHA-256, and a line it cannot write
+said with the system's code, or a short write, or a time that is not one
+writing nothing, never thrown), `tests/host/tailscaled.test.ts` (whois and
 `ip -4` over a scripted runner: each command, environment and timeout, a tagged
 node, a user, each unresolved reason, an address that is not IPv4 asking
 nothing), `tests/host/endpoint.test.ts` (`serveForeman` wired) and
@@ -922,4 +1018,5 @@ repository is placed by [#205](https://github.com/yaunder/fffactory/issues/205)
 [#218](https://github.com/yaunder/fffactory/issues/218); the tick the one
 dispatch path by [#221](https://github.com/yaunder/fffactory/issues/221)
 ([phase 6](../roadmap/factory-foreman/phases/phase-6.md)); blocked work by
-[#233](https://github.com/yaunder/fffactory/issues/233).
+[#233](https://github.com/yaunder/fffactory/issues/233); the action log by
+[#235](https://github.com/yaunder/fffactory/issues/235).

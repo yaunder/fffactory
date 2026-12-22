@@ -84,7 +84,7 @@ import { readForemanConfiguration, readTargets } from "./foreman-read";
 import type { HeldLock } from "./install-lock";
 import { RETIRED_DISPATCH_LOCK } from "./paseo-backend";
 import { writeReadableFile } from "./readable-files";
-import { FACTORY_HOME } from "./runtime-account";
+import { FACTORY_HOME, FACTORY_STATE } from "./runtime-account";
 
 /**
  * Each command's timeout, and a target's for a launch. The Python dispatcher waited on its
@@ -104,7 +104,7 @@ const ADOPTION_TIMEOUT_MS = 15 * 60_000;
  * The lock a tick holds from before it reads the targets to its end, so overlapping ticks never
  * both run: in the `factory` account's own state directory, whatever the backend.
  */
-export const DISPATCH_LOCK = `${FACTORY_HOME}/.local/state/fffactory/dispatch.lock`;
+export const DISPATCH_LOCK = `${FACTORY_STATE}/dispatch.lock`;
 /** Root's environment for `runuser`, and `factory`'s clean one for the adoption checks. */
 const ROOT_ENV = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" };
 const FACTORY_ENV = [`HOME=${FACTORY_HOME}`, `PATH=${RUNTIME_PATH}`, "LANG=C.UTF-8"] as const;

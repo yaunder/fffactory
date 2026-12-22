@@ -34,8 +34,11 @@ describe("tailnet identity (foreman §Authorization)", () => {
   });
   const authorize = tailnetAuthorization(source);
 
-  test("accepts a user's device", async () => {
-    expect(await authorize("100.64.0.1")).toEqual({ ok: true, login: "operator@example.com" });
+  test("accepts a user's device, handing on its tailnet login as the caller's identity", async () => {
+    expect(await authorize("100.64.0.1")).toEqual({
+      ok: true,
+      identity: { kind: "tailnet", login: "operator@example.com" },
+    });
   });
 
   test("refuses a tagged node, as every worker and its agents are", async () => {

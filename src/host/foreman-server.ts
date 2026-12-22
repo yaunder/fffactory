@@ -6,16 +6,18 @@
  * reading every target afresh, the run reads and blocked work every repository's open pull requests
  * too, and a health endpoint of its own (fastmcp's would also serve `/ready`, the open sessions'
  * count, to any peer). Every MCP request is authorized through the authorization seam
- * (`peer-identity.ts`) by its peer's address; a request from a browser page is refused before it.
- * fastmcp is imported only once a server starts, so no other command loads it, and logs nothing:
- * what it would say can carry a peer's request. Its transport, mcp-proxy, is not given that logger
- * and writes its own lines (a session's log ID, the first 8 hex characters of the SHA-256 of its
- * session ID, a reconnecting client's `Last-Event-ID`, and its own errors, which can quote part of
- * a malformed request body) to standard output and error, the service's journal; no password passes
- * through the server.
+ * (`peer-identity.ts`) by its peer's address, the session keeping who it accepted
+ * (`ForemanSession`); a request from a browser page is refused before it. fastmcp is imported only
+ * once a server starts, so no other command loads it, and logs nothing: what it would say can
+ * carry a peer's request. Its transport, mcp-proxy, is not given that logger and writes its own
+ * lines (a session's log ID, the first 8 hex characters of the SHA-256 of its session ID, a
+ * reconnecting client's `Last-Event-ID`, and its own errors, which can quote part of a malformed
+ * request body) to standard output and error, the service's journal; no password passes through
+ * the server.
  */
 import type { FastMCP } from "fastmcp";
 import { type ConfiguredTarget, FOREMAN_PORT, type ForemanConfiguration } from "../domain/foreman";
+import type { CallerIdentity } from "../domain/foreman-action";
 import type { Release } from "../domain/instance";
 import type { ProcessRunner } from "../infrastructure/local-tool-probe";
 import type { ApplySystem } from "./apply";
@@ -94,7 +96,11 @@ function forbidden(reason: string): Response {
 const quiet = (): void => undefined;
 const SILENT = { debug: quiet, error: quiet, info: quiet, log: quiet, warn: quiet };
 
-type Login = { readonly login: string };
+/**
+ * A session as fastmcp keeps it: who the seam accepted, handed on to every tool's call
+ * (`context.session`), so a tool that acts logs it (`foreman-actions.ts`).
+ */
+export type ForemanSession = { readonly identity: CallerIdentity };
 
 /** The answer each tool gives: its read's, as indented JSON. */
 function answers(reads: ForemanReads): Record<ToolName, () => Promise<unknown>> {
@@ -106,7 +112,7 @@ function answers(reads: ForemanReads): Record<ToolName, () => Promise<unknown>> 
   };
 }
 
-function registerTools(server: FastMCP<Login>, reads: ForemanReads): void {
+function registerTools(server: FastMCP<ForemanSession>, reads: ForemanReads): void {
   for (const [name, read] of Object.entries(answers(reads))) {
     server.addTool({
       name,
@@ -120,7 +126,7 @@ function registerTools(server: FastMCP<Login>, reads: ForemanReads): void {
 /** Starts the server on `options.host` and `options.port` alone; a failure to listen in fffactory's words. */
 export async function startForemanServer(options: ForemanServerOptions): Promise<ServerStart> {
   const { FastMCP } = await import("fastmcp");
-  const server = new FastMCP<Login>({
+  const server = new FastMCP<ForemanSession>({
     name: "fffactory-foreman",
     version: options.release as `${number}.${number}.${number}`,
     logger: SILENT,
@@ -132,7 +138,7 @@ export async function startForemanServer(options: ForemanServerOptions): Promise
         throw forbidden("the foreman's MCP answers no browser page");
       const verdict = await options.authorize(request.socket.remoteAddress);
       if (!verdict.ok) throw forbidden(verdict.reason);
-      return { login: verdict.login };
+      return { identity: verdict.identity };
     },
   });
   registerTools(server, options.reads);

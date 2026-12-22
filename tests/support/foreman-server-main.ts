@@ -20,7 +20,10 @@ const started = await startForemanServer({
       throw new Error("not read");
     },
   },
-  authorize: async () => ({ ok: true, login: "operator@example.com" }),
+  authorize: async () => ({
+    ok: true,
+    identity: { kind: "tailnet", login: "operator@example.com" },
+  }),
   host: "127.0.0.1",
   port,
   release: "0.0.12" as Release,

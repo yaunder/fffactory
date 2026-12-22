@@ -96,8 +96,10 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   production seams over a scripted runner (gh's among its commands), and compiles
   `support/foreman-server-main.ts` with `Bun.build` and `scripts/unbundled.ts`'s externals, as
   `scripts/build.ts` compiles, answering there. `peer-identity.test.ts` runs the authorization
-  seam over a fake identity source; `tailscaled.test.ts` the tailscaled adapter over a scripted
-  runner, never the host's `tailscale`.
+  seam over a fake identity source; `foreman-actions.test.ts` appends the action log under a
+  temporary worker root, a failure made by a directory or a file where the log or its directory
+  would be, or by a short write through `openLog`; `tailscaled.test.ts` the tailscaled adapter
+  over a scripted runner, never the host's `tailscale`.
 - `apply.test.ts` runs `host apply` over fake steps: real bash scripts written into the
   temporary release and run by the real process runner, or a scripted runner. It holds the
   real install lock (`install-lock.test.ts`) under the temporary root's `/run`.
