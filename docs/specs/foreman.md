@@ -18,8 +18,10 @@ Its host is also told which hosts the factory has
 host projection; no bootstrap change comes with either. On its host, the
 foreman can read every target's runs
 ([§Reading the factory](#reading-the-factory)) and serve them to the operator
-as read-only MCP tools ([§The MCP surface](#the-mcp-surface)), to a user's
-device on the tailnet alone ([§Authorization](#authorization)). Apply
+as read-only MCP tools ([§The MCP surface](#the-mcp-surface)), beside tools
+that act on an agent ([§The tools that act](#the-tools-that-act)), each call
+logged ([§The action log](#the-action-log)), to a user's device on the tailnet
+alone ([§Authorization](#authorization)). Apply
 installs its service on that host
 ([host protocol §The foreman step](host-protocol.md#the-foreman-step)) and
 verifies that it reads every worker
@@ -691,7 +693,11 @@ at each call:
 | `dispatch_status` | `dispatchStatus`, with the tick read on its host ([§The last tick](#reading-it)) |
 | `blocked_work` | `blockedWork`, the last tick read on its host joined to every target's runs, each with its pull request |
 
-No tool acts: none answers a prompt, launches, pauses or ticks.
+Beside them it serves three tools that act on an agent, each logged
+([§The tools that act](#the-tools-that-act)). No tool launches, pauses or
+ticks. Every tool, read or acting, is served on every listener the foreman
+has, to every caller the seam accepts
+([§Authorization](#authorization)).
 
 Each target is read through the one selection point,
 `dispatchTarget` ([execution backend §A remote target](execution-backend.md#a-remote-target)),
@@ -715,21 +721,144 @@ and is given a logger that logs nothing. Its HTTP transport, mcp-proxy, is not
 given that logger (fastmcp 4.30.18) and writes its own lines, a session's log
 ID (the first 8 hex characters of the SHA-256 of its session ID), a reconnecting
 client's `Last-Event-ID`, and its own errors, which can quote part of a
-malformed request body, to standard output and error, the service's journal
+malformed request body, a prompt's text among them, to standard output and
+error, the service's journal
 (`TODO(re-evaluate when fastmcp hands its logger to mcp-proxy's HTTP server)`).
 No password passes through the server. Cross-origin headers are off and
 mcp-proxy's legacy SSE endpoint is disabled. fastmcp implements MCP revisions
 up to 2025-11-25, so a client negotiates one of those.
 
 Every compiled executable leaves out fastmcp's optional schema converters'
-peers ([release §Targets](release.md#targets)): the tools take no parameters,
+peers ([release §Targets](release.md#targets)): the read-only tools take no
+parameters, and the acting tools give theirs as fffactory's own JSON Schema,
 so they are never loaded.
+
+## The tools that act
+
+Three tools act on one agent on one target, each `readOnlyHint: false` (and no
+open world), served beside the reads and authorized by the same seam
+([§Authorization](#authorization)):
+
+| Tool | Parameters | Acts through ([execution backend §Acting](execution-backend.md#acting)) |
+| --- | --- | --- |
+| `send_prompt` | `target`, `agent`, `text` | `sendPrompt`: queued behind a running turn, never interrupting or steering it; on an idle agent it starts one |
+| `stop_agent` | `target`, `agent` | `stop`: the turn cancelled; the agent ends `finished` and stays listed, never closed, archived or deleted |
+| `answer_permission` | `target`, `agent`, `request`, `decision` (`allow` or `deny`), `message` (optional) | `answerPermission`: allowed once, or denied with the message if any; never "allow always" |
+
+`target` is a host key and `agent` an agent's ID as `runs_across_workers`
+lists them, and `request` a request's ID as `stuck_agents` lists it. Any agent
+listed on a target may be acted on, dispatched or not: the agent behind an open
+pull request is often one a person started. Nothing launches, pauses or ticks,
+and nothing archives or deletes an agent: dispatch's duplicate check relies on
+it staying listed.
+
+Every parameter is a string. fffactory gives fastmcp each tool's parameters as
+a Standard Schema of its own carrying their JSON Schema (`required`,
+`additionalProperties: false`, and `decision`'s `allow` or `deny`), which
+fastmcp advertises as it is, loading no schema converter
+([release §Targets](release.md#targets)). That schema checks types alone: a
+call missing a parameter, giving one that is not a string, a decision other
+than `allow` or `deny`, or a field the tool does not take is refused by fastmcp
+before the tool runs (`Tool 'NAME' parameter validation failed: PROBLEMS.
+...`), each problem naming its parameter (`text: must be a string`), never a
+value, and an unknown field without its name (`root: a field this tool does
+not take was given`). No tool ran, so it is not logged. Everything else is the
+tool's to check, and every call that reaches a tool is logged.
+
+Each call, in order, stopping at its first refusal:
+
+1. takes, as it starts, who the seam accepted for its own request, which the
+   server sets on its session for each request (`context.session.identity`,
+   `ForemanSession`);
+2. checks what it was given, before anything is read (`admitAct`,
+   `src/domain/foreman.ts`): the target a host key the foreman's configuration
+   declares; the agent an agent ID (`AGENT_ID`) and the request a request ID
+   (`isRequestId`); a prompt not empty; a prompt or message at most 65,536
+   UTF-8 bytes (`ACT_TEXT_LIMIT`); a message only with `deny`, and an empty
+   message counts as none with either decision (`answerMessage`), since a
+   client filling an optional string gives it empty: a deny then sends no
+   message and logs none;
+3. reads its target afresh, as the reads do
+   ([§Reading every target](#reading-every-target)), within the same budget,
+   and checks what it shows (`actRefusal`): the target read; the agent listed
+   there by its exact ID, never a prefix or a title, which Paseo would resolve
+   to an agent; for `send_prompt`, the agent not waiting on a permission
+   (`needs_input`); for `answer_permission`, the request among those the agent
+   waits on, by its exact ID;
+4. acts through the target's port (`dispatchTarget`) within the same budget,
+   answering the port's `done`, or its `failed` or `unknown` with its reason; a
+   port that throws is `unknown`, `acting on the target failed before its
+   outcome was had`, and one overrunning the budget `unknown`, `acting on the
+   target timed out`, since the target may have acted;
+5. appends one line to the action log ([§The action log](#the-action-log)),
+   whatever the outcome, `refused` included.
+
+The limit keeps a prompt's frame, escaped as JSON at worst six bytes to one,
+well under the 1 MiB Paseo's client buffers before it waits for its socket to
+drain, where a connection closing while it drained would be told as Paseo
+refusing. An agent can change between the read and the act: Paseo then answers
+the act itself, `failed` for a request it no longer waits on
+([execution backend §Acting](execution-backend.md#acting)). If a listed agent
+vanishes between the read and the act, Paseo resolves the ID itself; a real
+agent ID is a full ID, so another agent is not expected to match it, and the
+act then answers as Paseo does.
+
+A refusal is `refused` with fffactory's reason and its next action, naming only
+a target, agent or request that passed its format check, never a text the
+caller gave or Paseo's words:
+
+| Refused | Reason |
+| --- | --- |
+| a target that is not a host key | `the target is not a host key: name a target runs_across_workers lists` |
+| an undeclared target | `TARGET is not a target the foreman reads: name a target runs_across_workers lists` |
+| an agent that is not an agent ID | `the agent is not an agent ID: name an agent runs_across_workers lists` |
+| a request that is not a request ID | `the request is not a request ID: name a request stuck_agents lists` |
+| an empty prompt | `the prompt is empty: give it text` |
+| a prompt over the limit | `the prompt is larger than 65536 bytes: send a shorter one` |
+| a message over the limit | `the message is larger than 65536 bytes: deny with a shorter one` |
+| a message with `allow`, not empty | `a message goes only with deny: allow without one, or deny` |
+| an unreadable target | `TARGET could not be read: REASON; act once runs_across_workers lists it`, with the read's reason ([§Reading every target](#reading-every-target)) |
+| an agent not listed there | `AGENT is not listed on TARGET: name an agent runs_across_workers lists there` |
+| `send_prompt` to an agent waiting on a permission | `AGENT is waiting on a permission: answer it with answer_permission, or stop_agent then send_prompt` |
+| `answer_permission` for a request the agent is not waiting on | `AGENT is not waiting on that request: answer one stuck_agents lists for it` |
+
+A tool answers indented JSON text: its `outcome`, `done`, `refused`, `failed`
+or `unknown`, its `reason` unless done, and `log`, `{ "written": true }`, or
+`{ "written": false, "reason": REASON }` with the action log's words for a line
+it could not write, which never undoes the act. The result is an MCP error
+(`isError`) unless the act was done.
+
+```json
+{
+  "outcome": "refused",
+  "reason": "a1 is waiting on a permission: answer it with answer_permission, or stop_agent then send_prompt",
+  "log": {
+    "written": true
+  }
+}
+```
+
+Every tool, read or acting, is served on every listener the foreman has: today
+its tailnet listener alone, so every user whose device the tailnet grant lets
+reach port 6768 may act; once the public foreman
+([#237](https://github.com/yaunder/fffactory/issues/237)) lands, anyone its
+Google rule accepts, until the foreman has roles
+(`TODO(re-evaluate when the foreman has roles): serve the acting tools to an
+operator role alone`). A prompt can tell an agent to run any command on its
+worker with that worker's credentials, so every accepted user can; until roles
+exist, the action log, each line with who acted, is the control.
+
+`@unverified-intent`: proven over fake targets only; the acts' own proof is
+the remote adapter's against the fake daemon
+([execution backend §Acting](execution-backend.md#acting)). Not yet on a
+worker: any act from an MCP client against a real daemon over the tailnet.
 
 ## Authorization
 
-Every MCP request is authorized afresh, before anything is read, by the
-authorization seam (`tailnetAuthorization` in `src/host/peer-identity.ts`), so
-a peer refused mid-session reads nothing more. The seam is tailnet identity:
+Every MCP request is authorized afresh, before anything is read or acted on,
+by the authorization seam (`tailnetAuthorization` in
+`src/host/peer-identity.ts`), every tool's alike, so a peer refused mid-session
+reads and acts on nothing more. The seam is tailnet identity:
 
 - a request carrying an `Origin` header, a browser page's, is refused before
   any identity is asked: `the foreman's MCP answers no browser page`, which
@@ -763,9 +892,9 @@ once the public foreman ([#237](https://github.com/yaunder/fffactory/issues/237)
 accepts one, with no change to the log.
 
 The seam is interim and replaceable whole:
-`TODO(re-evaluate when the foreman's MCP gains a tool that acts, or a client
-off the operator's tailnet needs it): replace tailnet identity with a proper
-auth system`.
+`TODO(re-evaluate when the public foreman (#237) lands): replace tailnet
+identity`. It decides every tool, the acting ones included, until the foreman
+has roles ([§The tools that act](#the-tools-that-act)).
 
 `@unverified-intent`: that `factory` may ask tailscaled for whois is not yet
 proven on a live host. Both questions, whois and the host's own address, are
@@ -790,8 +919,7 @@ missing, as the tick creates it for its lock, and the file 0600, so no other
 account reads it. Nothing installs it, and nothing rotates, ships or serves it
 (`TODO(re-evaluate when the public foreman (#237) lands): rotate the action log
 and serve it to an operator`). The tools that act
-([#236](https://github.com/yaunder/fffactory/issues/236)) are its only
-writers; until they ship, nothing appends to it.
+([§The tools that act](#the-tools-that-act)) are its only writers.
 
 ```json
 {"protocol_version":1,"at":"2026-12-22T10:00:00.000Z","identity":{"kind":"tailnet","login":"operator@example.com"},"tool":"send_prompt","target":"builder-1","agent":"0f7d2b1c-9a4e-4c1b-8d3e-2a6f5b7c8d9e","outcome":"done","text":{"length":10,"sha256":"4f3829906cd1d82240168c925d609979e3d0e517e4c15aa8fa309313e02bf534"}}
@@ -820,7 +948,8 @@ Its fields, in this order:
   could not be recorded` (`UNRECORDED_REASON`), never written as given.
 - What the tool was given: for `send_prompt`, its `text`; for
   `answer_permission`, its `request` (`null` unless well-formed, as `agent`),
-  its `decision`, `allow` or `deny`, and its `message` when one was given; for
+  its `decision`, `allow` or `deny`, and its `message` when one was given, not
+  empty; for
   `stop_agent`, nothing more.
 
 A text is never written: `text` and `message` are its `length`, in UTF-8
@@ -837,8 +966,9 @@ words, never quoting caller-supplied text or Paseo's messages apart from IDs
 that passed their format check, is the caller's duty.
 
 A refused call, an agent not listed on its target or one waiting on a
-permission among them, is logged as one that acted. A request the seam refuses
-reaches no tool and is not logged. Each line is one append, flushed to disk. A
+permission among them, is logged as one that acted. A request the seam refuses,
+and a call whose arguments are not its tool's parameter types, reach no tool
+and are not logged. Each line is one append, flushed to disk. A
 line that cannot be written (`the action log could not be written (CODE)`,
 with the system's code, or `short write` when fewer bytes than the line's
 were written) is said in the tool's answer and never undoes the action. A
@@ -871,6 +1001,9 @@ naming a malformed field without quoting a value.
 | `host foreman tick` | cli | `src/cli/commands/host.ts` |
 | Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
 | The MCP server, its tools, health and refusals (`startForemanServer`), and `host foreman serve`'s composition (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
+| The acting tools' parameters, their JSON Schema and type check, and each call's identity from its session (`FOREMAN_ACTING_TOOLS`) | host (driving adapter) | `src/host/foreman-server.ts` |
+| An acting call's refusals, before its target is read and after (`ActCall`, `admitAct`, `actRefusal`, `ACT_TEXT_LIMIT`) | domain (pure) | `src/domain/foreman.ts` |
+| An acting call checked, its target read afresh, acted on within the budget and logged (`foremanActs`, `ForemanActs`, `ActAnswer`) | host | `src/host/foreman-acts.ts` |
 | The authorization seam (`PeerIdentities`, `tailnetAuthorization`), the caller's identity it hands on, kept with the session (`ForemanSession`) | host | `src/host/peer-identity.ts`, `src/host/foreman-server.ts` |
 | The action log's line: the caller's identity, a text's digest, the line's text and its reader (`CallerIdentity`, `LoggedIdentity`, `ForemanAction`, `textDigest`, `foremanActionLine`, `parseForemanAction`, `ACTION_LOG_VERSION`, `UNRECORDED_REASON`) | domain (pure) | `src/domain/foreman-action.ts` |
 | Appending the action log as `factory` (`FOREMAN_ACTIONS`, `appendForemanAction`, `actionTextDigest`) | host | `src/host/foreman-actions.ts` |
@@ -972,6 +1105,28 @@ or invalid and no tailnet address each listening nowhere; the production
 seams' port, tailscaled call, the password's read as `factory` with the
 instance role alone and gh's in the tick's environment; and the server compiled as `scripts/build.ts` compiles,
 `tests/support/foreman-server-main.ts`, answering there),
+`tests/domain/foreman.test.ts` (each acting call's refusal before its target
+is read, a prompt and message limit counted in UTF-8 bytes and met exactly,
+an empty message none with `allow` or `deny`, and after its read: an
+unreadable target, an agent not listed by its exact ID, never a prefix, `send_prompt` to an agent waiting on a permission, a request
+the agent is not waiting on; any listed agent acted on, dispatched or not),
+`tests/host/foreman-acts.test.ts` (each call's target read afresh, a call
+refused by its own fields reading nothing, a read overrunning its budget
+refused, an act overrunning it or a port throwing `unknown` in fffactory's
+words, a denial without a message, an empty message with `allow` or `deny`
+sending and logging none, each call logged once),
+`tests/host/foreman-server.test.ts` (the three acting tools listed with
+`readOnlyHint: false` beside the unchanged reads, their parameters'
+JSON Schema; each tool acting through a fake port over `host foreman serve`'s
+composition and logging one line under its root with the seam's identity and
+a text's digest, never the text; `send_prompt` to an agent waiting on a
+permission refused with its next action, sending nothing; each refusal, an
+unreadable target, an oversized prompt, and a target's `failed` or `unknown`
+answered and logged; a log it cannot write said, the act done; an empty
+message with `allow` or `deny` sending and logging none; arguments not
+of the parameters' types refused before the tool runs, naming no value; a peer
+refused mid-session acting on nothing; and the compiled server advertising the
+parameters and acting there),
 `tests/host/peer-identity.test.ts` (the authorization rule over a fake identity
 source, never an error's words, a user's device accepted as its `tailnet`
 login), `tests/domain/foreman-action.test.ts` (each tool's line, its fields in
@@ -1019,4 +1174,5 @@ repository is placed by [#205](https://github.com/yaunder/fffactory/issues/205)
 dispatch path by [#221](https://github.com/yaunder/fffactory/issues/221)
 ([phase 6](../roadmap/factory-foreman/phases/phase-6.md)); blocked work by
 [#233](https://github.com/yaunder/fffactory/issues/233); the action log by
-[#235](https://github.com/yaunder/fffactory/issues/235).
+[#235](https://github.com/yaunder/fffactory/issues/235); the tools that act by
+[#236](https://github.com/yaunder/fffactory/issues/236).

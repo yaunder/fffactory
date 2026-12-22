@@ -1,7 +1,8 @@
 /**
  * The foreman's MCP server as a compiled executable runs it (`tests/host/foreman-server.test.ts`):
- * on loopback at the port its argument names, never a tailnet address, every peer accepted and
- * one target listed with no runs, until it is killed.
+ * on loopback at the port its argument names, never a tailnet address, every peer accepted,
+ * one target listed with no runs, and every act answered done for the operator alone, until it is
+ * killed.
  */
 import type { HostKey } from "../../src/domain/instance";
 import type { Release } from "../../src/domain/instance";
@@ -19,6 +20,12 @@ const started = await startForemanServer({
     blockedWork: async () => {
       throw new Error("not read");
     },
+  },
+  acts: {
+    act: async (identity) =>
+      identity.login === "operator@example.com"
+        ? { outcome: "done", log: { written: true } }
+        : { outcome: "refused", reason: "not the operator", log: { written: true } },
   },
   authorize: async () => ({
     ok: true,

@@ -271,10 +271,15 @@ Rules:
   `FOREMAN_PORT` alone, never every address or loopback. fastmcp is imported only once a server
   starts and given a silent logger; cross-origin headers are off and the legacy SSE endpoint
   disabled. Its seams carry each repository's pull request source, `ghPullRequests` over the
-  host's runner on a host. Its tools are read-only, take no arguments and answer
-  `foreman-read.ts`'s reads as JSON text, `dispatch_status` and `blocked_work` with the tick
-  `readTick` reads under its system's root; add no tool that acts without replacing the
-  authorization seam (its TODO).
+  host's runner on a host, and the time each act ended (`now`). Its four read-only tools take no
+  arguments and answer `foreman-read.ts`'s reads as JSON text, `dispatch_status` and
+  `blocked_work` with the tick `readTick` reads under its system's root. Its three tools that
+  act (`FOREMAN_ACTING_TOOLS`, `readOnlyHint: false`) take string parameters given as a Standard
+  Schema of its own carrying their JSON Schema, so fastmcp loads no schema converter
+  (`scripts/unbundled.ts`); it checks their types alone, naming a parameter, never a value or an
+  unknown field's name, and each tool takes `context.session.identity` as it starts and hands
+  the call to `foreman-acts.ts`. Every tool is served on every listener, to every caller the
+  seam accepts, until the foreman has roles (its TODO); a new listener registers them all.
   `foremanSeams` is a host's wiring: tailscaled, `hostTargets` (`dispatchTarget`, each
   target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`,
   `secret-value.ts`, never `AWS_ENV`, whose home is root's), `systemClock`; tests give their own seams. Given
@@ -287,14 +292,25 @@ Rules:
   the tick (`readTick`) without the last tick's summary or reason, which can carry a command's
   output (`inspectedTick`). It reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`),
   never by the tick.
+- `foreman-acts.ts` is the foreman's tools that act as its host runs them (`docs/specs/foreman.md`
+  §The tools that act): `foremanActs` checks each call by `domain/foreman.ts`'s `admitAct`
+  before anything is read, reads its one target afresh through `foreman-read.ts`'s
+  `readTargets` and checks it by `actRefusal` (an agent matched by its exact listed ID, a request
+  by its exact pending ID), acts through the `DispatchTarget` port within the same budget
+  (`foreman-read.ts`'s `within`: a port that throws or overruns `unknown` in its own words), and
+  appends one action log line per call, refused ones included, with the caller's identity and
+  any text as its digest alone; a line not written is said in the answer (`ActAnswer`'s `log`)
+  and never undoes the act. Its reasons are the rules', the port's or its own, never the
+  caller's text.
 - `peer-identity.ts` is the foreman's authorization seam (`docs/specs/foreman.md`
   §Authorization): `tailnetAuthorization` over the `PeerIdentities` port, asked for every
   request, accepts a user's device, handing on who it accepted as (`CallerIdentity`, `tailnet`
   and the device's user's login), and refuses a tagged node, an unresolved peer and a failing
   source, in fffactory's words, never an error's. The server refuses a browser page (an `Origin`
   header) before asking it, and keeps the accepted identity with the session (`ForemanSession`),
-  every tool's `context.session`. Replace it whole, never branch inside it (its TODO); a
-  replacement hands on its own identity kind.
+  every tool's `context.session`. It decides every tool, the acting ones included. Replace it
+  whole, never branch inside it (its TODO, until the public foreman, #237); a replacement hands
+  on its own identity kind.
 - `foreman-actions.ts` appends the foreman's action log (`docs/specs/foreman.md` §The action
   log): `domain/foreman-action.ts`'s line for each acting tool's call, refused ones included, to
   `FOREMAN_ACTIONS` under the worker's root, in `factory`'s state directory (`FACTORY_STATE`,

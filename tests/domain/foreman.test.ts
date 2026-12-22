@@ -7,6 +7,11 @@
 import { describe, expect, test } from "bun:test";
 import type { Skipped } from "../../src/domain/dispatch-policy";
 import {
+  ACT_TEXT_LIMIT,
+  actRefusal,
+  admitAct,
+  type AnswerCall,
+  answerMessage,
   blockedWork,
   type ConfiguredTarget,
   dispatchStatus,
@@ -977,6 +982,159 @@ describe("blocked work (foreman §Blocked work)", () => {
     ],
   ] as const)("%s is the tick as dispatch status reports it, never an empty list", (_, last) => {
     expect(blockedWork(last, reads(listed(ON_FEAT_X), listed()), PULLS)).toEqual({ tick: last });
+  });
+});
+
+describe("acting on an agent (foreman §The tools that act)", () => {
+  const send = (overrides: Partial<{ target: string; agent: string; text: string }> = {}) =>
+    ({
+      tool: "send_prompt",
+      target: "builder-1",
+      agent: "a1",
+      text: "go on",
+      ...overrides,
+    }) as const;
+  const stop = (overrides: Partial<{ target: string; agent: string }> = {}) =>
+    ({ tool: "stop_agent", target: "builder-1", agent: "a1", ...overrides }) as const;
+  const answer = (
+    overrides: Partial<{
+      target: string;
+      agent: string;
+      request: string;
+      decision: "allow" | "deny";
+      message: string;
+    }> = {},
+  ): AnswerCall => ({
+    tool: "answer_permission",
+    target: "builder-1",
+    agent: "a2",
+    request: "permission-ask",
+    decision: "allow",
+    ...overrides,
+  });
+  const BUILDER_READ = (runs: WorkerRuns): TargetRead => ({ target: BUILDER, runs });
+
+  test("a call naming a declared target with well-formed fields goes on to read it", () => {
+    expect(admitAct(CONFIGURATION, send())).toEqual({ ok: true, target: BUILDER });
+    expect(admitAct(CONFIGURATION, stop({ target: "spare-1" }))).toEqual({
+      ok: true,
+      target: SPARE,
+    });
+    expect(admitAct(CONFIGURATION, answer({ decision: "deny", message: "no" }))).toEqual({
+      ok: true,
+      target: BUILDER,
+    });
+  });
+
+  test.each([
+    [
+      "a target that is not a host key",
+      send({ target: "Builder 1; rm -rf" }),
+      "the target is not a host key: name a target runs_across_workers lists",
+    ],
+    [
+      "an undeclared target",
+      stop({ target: "builder-9" }),
+      "builder-9 is not a target the foreman reads: name a target runs_across_workers lists",
+    ],
+    [
+      "an agent that is not an agent ID",
+      stop({ agent: "my agent title" }),
+      "the agent is not an agent ID: name an agent runs_across_workers lists",
+    ],
+    [
+      "a request that is not a request ID",
+      answer({ request: "two words" }),
+      "the request is not a request ID: name a request stuck_agents lists",
+    ],
+    ["an empty prompt", send({ text: "" }), "the prompt is empty: give it text"],
+    [
+      "a prompt over the limit",
+      send({ text: "x".repeat(ACT_TEXT_LIMIT + 1) }),
+      "the prompt is larger than 65536 bytes: send a shorter one",
+    ],
+    [
+      "a prompt over the limit in UTF-8 bytes, not characters",
+      send({ text: "é".repeat(ACT_TEXT_LIMIT / 2 + 1) }),
+      "the prompt is larger than 65536 bytes: send a shorter one",
+    ],
+    [
+      "a message over the limit",
+      answer({ decision: "deny", message: "x".repeat(ACT_TEXT_LIMIT + 1) }),
+      "the message is larger than 65536 bytes: deny with a shorter one",
+    ],
+    [
+      "a message with allow",
+      answer({ decision: "allow", message: "fine" }),
+      "a message goes only with deny: allow without one, or deny",
+    ],
+  ] as const)("%s is refused before anything is read", (_, call, reason) => {
+    expect(admitAct(CONFIGURATION, call)).toEqual({ ok: false, reason });
+  });
+
+  test("an empty message is no message, with allow or deny", () => {
+    const allow = answer({ decision: "allow", message: "" });
+    const deny = answer({ decision: "deny", message: "" });
+    expect(admitAct(CONFIGURATION, allow)).toEqual({ ok: true, target: BUILDER });
+    expect(admitAct(CONFIGURATION, deny)).toEqual({ ok: true, target: BUILDER });
+    expect(answerMessage(allow)).toBeUndefined();
+    expect(answerMessage(deny)).toBeUndefined();
+    expect(answerMessage(answer({ decision: "deny" }))).toBeUndefined();
+    expect(answerMessage(answer({ decision: "deny", message: "no" }))).toBe("no");
+  });
+
+  test("a prompt and a message of exactly the limit are sent", () => {
+    expect(ACT_TEXT_LIMIT).toBe(65_536);
+    expect(admitAct(CONFIGURATION, send({ text: "x".repeat(ACT_TEXT_LIMIT) })).ok).toBe(true);
+    const message = "x".repeat(ACT_TEXT_LIMIT);
+    expect(admitAct(CONFIGURATION, answer({ decision: "deny", message })).ok).toBe(true);
+  });
+
+  test("an agent listed on its target may be acted on, dispatched or not", () => {
+    const runs = listed(WORKING_EPIC, WAITING_ISSUE, FINISHED_EPIC, OPERATOR_WAITING);
+    expect(actRefusal(BUILDER_READ(runs), send())).toBeUndefined();
+    expect(actRefusal(BUILDER_READ(runs), send({ agent: "a3" }))).toBeUndefined();
+    expect(actRefusal(BUILDER_READ(runs), stop({ agent: "a4" }))).toBeUndefined();
+    expect(actRefusal(BUILDER_READ(runs), answer())).toBeUndefined();
+    expect(
+      actRefusal(BUILDER_READ(runs), answer({ agent: "a4", request: "permission-bash" })),
+    ).toBeUndefined();
+  });
+
+  test("an unreadable target is refused with its reason", () => {
+    expect(actRefusal(BUILDER_READ(unknown("reading the target timed out")), stop())).toBe(
+      "builder-1 could not be read: reading the target timed out; act once runs_across_workers lists it",
+    );
+  });
+
+  test("an agent not listed there is refused, matched exactly, never by a prefix or a title", () => {
+    const runs = listed({ id: "a1b2c3", state: "working", dispatched: false });
+    for (const agent of ["a1", "A1B2C3", "a1b2c"])
+      expect(actRefusal(BUILDER_READ(runs), stop({ agent }))).toBe(
+        `${agent} is not listed on builder-1: name an agent runs_across_workers lists there`,
+      );
+    expect(actRefusal(BUILDER_READ(runs), stop({ agent: "a1b2c3" }))).toBeUndefined();
+  });
+
+  test("send_prompt refuses an agent waiting on a permission", () => {
+    expect(actRefusal(BUILDER_READ(listed(WAITING_ISSUE)), send({ agent: "a2" }))).toBe(
+      "a2 is waiting on a permission: answer it with answer_permission, or stop_agent then send_prompt",
+    );
+  });
+
+  test("stop_agent stops an agent waiting on a permission", () => {
+    expect(actRefusal(BUILDER_READ(listed(WAITING_ISSUE)), stop({ agent: "a2" }))).toBeUndefined();
+  });
+
+  test.each([
+    ["another agent's request", answer({ request: "permission-bash" })],
+    ["a request not listed", answer({ request: "permission-gone" })],
+    ["an agent waiting on nothing", answer({ agent: "a1" })],
+  ])("answer_permission refuses %s", (_, call) => {
+    const runs = listed(WORKING_EPIC, WAITING_ISSUE, OPERATOR_WAITING);
+    expect(actRefusal(BUILDER_READ(runs), call)).toBe(
+      `${call.agent} is not waiting on that request: answer one stuck_agents lists for it`,
+    );
   });
 });
 

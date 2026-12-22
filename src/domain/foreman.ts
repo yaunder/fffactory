@@ -11,6 +11,7 @@
  * cannot be read, that the foreman cannot read fails. Pure: the host reads the targets
  * (`src/host/foreman-read.ts`), the CLI runs the inspection (`src/application/verify-factory.ts`).
  */
+import { AGENT_ID } from "./control-plane";
 import {
   busyDispatched,
   type PerLane,
@@ -63,7 +64,15 @@ import {
   TOKEN,
 } from "./protocol-fields";
 import { placedCheckout } from "./repository-registration";
-import type { Lane, LaunchedWork, PendingRequest, Run, RunWorkspace, WorkerRuns } from "./run";
+import {
+  isRequestId,
+  type Lane,
+  type LaunchedWork,
+  type PendingRequest,
+  type Run,
+  type RunWorkspace,
+  type WorkerRuns,
+} from "./run";
 import { machineFacts, type MachineInventory, thenRerunApply } from "./status";
 import { type PeerView, resolveWorker } from "./tailnet";
 
@@ -549,6 +558,131 @@ export function blockedWork(
       return Object.fromEntries([...Object.entries(fields), ["held_by", held_by]]) as BlockedSkip;
     }),
   };
+}
+
+/**
+ * The largest prompt or denial message an acting tool sends, in UTF-8 bytes: well under the 1 MiB
+ * Paseo's client buffers before it waits for its socket to drain, where a connection closing would
+ * be told apart from a refusal no longer, even escaped as JSON six bytes to one.
+ */
+export const ACT_TEXT_LIMIT = 65_536;
+
+/** A call of a tool that acts, as its parameters gave it, none of it checked yet. */
+export type ActCall =
+  | {
+      readonly tool: "send_prompt";
+      readonly target: string;
+      readonly agent: string;
+      readonly text: string;
+    }
+  | { readonly tool: "stop_agent"; readonly target: string; readonly agent: string }
+  | {
+      readonly tool: "answer_permission";
+      readonly target: string;
+      readonly agent: string;
+      readonly request: string;
+      readonly decision: "allow" | "deny";
+      readonly message?: string;
+    };
+
+/** A call of `answer_permission`. */
+export type AnswerCall = Extract<ActCall, { readonly tool: "answer_permission" }>;
+
+/**
+ * The message an answer carries: none when none was given or it is empty, as a client filling an
+ * optional string gives it, with allow or deny alike.
+ */
+export function answerMessage(call: AnswerCall): string | undefined {
+  return call.message === "" ? undefined : call.message;
+}
+
+/** Whether a call goes on to read its target: the target, or why it is refused. */
+export type ActAdmission =
+  | { readonly ok: true; readonly target: ConfiguredTarget }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Every refusal of a call, in fffactory's words with its next action. Only a target, agent or
+ * request that passed its format check is ever named, and no text the caller gave.
+ */
+const ACT_REFUSALS = {
+  targetMalformed: "the target is not a host key: name a target runs_across_workers lists",
+  undeclared: (target: string) =>
+    `${target} is not a target the foreman reads: name a target runs_across_workers lists`,
+  agentMalformed: "the agent is not an agent ID: name an agent runs_across_workers lists",
+  requestMalformed: "the request is not a request ID: name a request stuck_agents lists",
+  emptyPrompt: "the prompt is empty: give it text",
+  largePrompt: `the prompt is larger than ${ACT_TEXT_LIMIT} bytes: send a shorter one`,
+  largeMessage: `the message is larger than ${ACT_TEXT_LIMIT} bytes: deny with a shorter one`,
+  messageWithAllow: "a message goes only with deny: allow without one, or deny",
+  unreadable: (target: string, reason: string) =>
+    `${target} could not be read: ${reason}; act once runs_across_workers lists it`,
+  notListed: (agent: string, target: string) =>
+    `${agent} is not listed on ${target}: name an agent runs_across_workers lists there`,
+  waiting: (agent: string) =>
+    `${agent} is waiting on a permission: answer it with answer_permission, or stop_agent then send_prompt`,
+  notWaitingOn: (agent: string) =>
+    `${agent} is not waiting on that request: answer one stuck_agents lists for it`,
+} as const;
+
+const overLimit = (text: string): boolean => new TextEncoder().encode(text).length > ACT_TEXT_LIMIT;
+
+/** What is wrong with a prompt, or nothing. */
+function promptProblem(text: string): string | undefined {
+  if (text === "") return ACT_REFUSALS.emptyPrompt;
+  return overLimit(text) ? ACT_REFUSALS.largePrompt : undefined;
+}
+
+/** What is wrong with an answer's request and message, an empty message none, or nothing. */
+function answerProblem(call: AnswerCall): string | undefined {
+  if (!isRequestId(call.request)) return ACT_REFUSALS.requestMalformed;
+  const message = answerMessage(call);
+  if (message === undefined) return undefined;
+  if (call.decision === "allow") return ACT_REFUSALS.messageWithAllow;
+  return overLimit(message) ? ACT_REFUSALS.largeMessage : undefined;
+}
+
+/** What is wrong with a call's own fields, its target apart, or nothing. */
+function callProblem(call: ActCall): string | undefined {
+  if (!AGENT_ID.test(call.agent)) return ACT_REFUSALS.agentMalformed;
+  if (call.tool === "send_prompt") return promptProblem(call.text);
+  return call.tool === "answer_permission" ? answerProblem(call) : undefined;
+}
+
+/**
+ * Whether `call` goes on to read its target, decided before anything is read: its target a host
+ * key the configuration declares, its agent an agent ID (`AGENT_ID`) and its request a request ID
+ * (`isRequestId`), a prompt neither empty nor over `ACT_TEXT_LIMIT`, and a message only with deny
+ * and not over it, an empty one none (`answerMessage`).
+ */
+export function admitAct(configuration: ForemanConfiguration, call: ActCall): ActAdmission {
+  if (!parseHostKey(call.target).ok) return { ok: false, reason: ACT_REFUSALS.targetMalformed };
+  const target = configuration.targets.find(({ key }) => key === call.target);
+  if (target === undefined) return { ok: false, reason: ACT_REFUSALS.undeclared(call.target) };
+  const problem = callProblem(call);
+  return problem === undefined ? { ok: true, target } : { ok: false, reason: problem };
+}
+
+/**
+ * Why `call` may not act on what its target's fresh read shows, or nothing: the target unreadable;
+ * the agent not listed there by its exact ID, never a prefix or a title Paseo would resolve; for
+ * `send_prompt`, the agent waiting on a permission (`needs_input`); for `answer_permission`, the
+ * request not among those the agent waits on, by its exact ID. Any listed agent may be acted on,
+ * dispatched or not. Only for a call `admitAct` admitted, so the agent it names passed its check.
+ */
+export function actRefusal(read: TargetRead, call: ActCall): string | undefined {
+  const { target, runs } = read;
+  if (runs.kind === "unknown") return ACT_REFUSALS.unreadable(target.key, runs.reason);
+  const run = runs.runs.find(({ id }) => id === call.agent);
+  if (run === undefined) return ACT_REFUSALS.notListed(call.agent, target.key);
+  if (call.tool === "send_prompt" && run.state === "needs_input")
+    return ACT_REFUSALS.waiting(call.agent);
+  if (
+    call.tool === "answer_permission" &&
+    !(run.waiting ?? []).some(({ id }) => id === call.request)
+  )
+    return ACT_REFUSALS.notWaitingOn(call.agent);
+  return undefined;
 }
 
 /** The port the foreman's MCP listens on, on its host's tailnet IPv4 address alone. */

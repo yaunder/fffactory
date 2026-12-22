@@ -954,7 +954,7 @@ The service (`FOREMAN_SERVICE_UNIT`):
 
 ```ini
 [Unit]
-Description=fffactory foreman: the factory's read-only MCP on the tailnet
+Description=fffactory foreman: the factory's MCP on the tailnet
 Wants=network-online.target
 After=network-online.target tailscaled.service
 StartLimitIntervalSec=0

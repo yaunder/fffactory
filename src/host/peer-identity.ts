@@ -1,13 +1,14 @@
 /**
- * Who may read the foreman (`docs/specs/foreman.md` §Authorization): the seam its MCP server asks
- * for every request, so the whole rule can be replaced at once. Today it is tailnet identity: the
- * peer, by its address, is resolved through the host's tailscaled (`PeerIdentities`, the
- * `tailscaled.ts` adapter on a host, a fake in tests); a user's device is accepted, a tagged node
- * (every worker, so every agent on one) and a peer that cannot be resolved are refused. Which
- * users reach the port at all is the operator's tailnet grant. An accepted request carries who
- * the caller is (`CallerIdentity`: `tailnet` and the device's user's login), which the server hands
- * on to its tools, for the action log (`domain/foreman-action.ts`). Reasons are fffactory's words,
- * never an error's.
+ * Who may read and act through the foreman (`docs/specs/foreman.md` §Authorization): the seam its
+ * MCP server asks for every request, every tool's alike, so the whole rule can be replaced at
+ * once. Today it is tailnet identity: the peer, by its address, is resolved through the host's
+ * tailscaled (`PeerIdentities`, the `tailscaled.ts` adapter on a host, a fake in tests); a user's
+ * device is accepted, a tagged node (every worker, so every agent on one) and a peer that cannot
+ * be resolved are refused. Which users reach the port at all is the operator's tailnet grant. An
+ * accepted request carries who the caller is (`CallerIdentity`: `tailnet` and the device's user's
+ * login), which the server hands on to its tools, for the action log (`domain/foreman-action.ts`):
+ * until the foreman has roles, the log is the control over who acted. Reasons are fffactory's
+ * words, never an error's.
  */
 import type { CallerIdentity } from "../domain/foreman-action";
 
@@ -36,7 +37,7 @@ const UNIDENTIFIED = "the peer could not be identified";
 const refused = (reason: string): Authorization => ({ ok: false, reason });
 
 /** The tailnet-identity rule over `identities`, asked afresh for every request. */
-// TODO(re-evaluate when the foreman's MCP gains a tool that acts, or a client off the operator's tailnet needs it): replace tailnet identity with a proper auth system
+// TODO(re-evaluate when the public foreman (#237) lands): replace tailnet identity
 export function tailnetAuthorization(identities: PeerIdentities): Authorize {
   return async (address) => {
     if (address === undefined || address === "")

@@ -650,7 +650,9 @@ anything is read or asked. A short token can still be a unique prefix of
 another agent's ID or a hyphenated title, which Paseo resolves to that agent,
 so the caller must match an exact agent ID the target listed before it acts.
 Whether the agent is listed on the target, and whether it waits on that
-request, is the caller's to check.
+request, is the caller's to check: the foreman's tools that act check both on
+the target's fresh read, by exact ID
+([foreman §The tools that act](foreman.md#the-tools-that-act)).
 
 Each answers a `RunActOutcome`: `done` once Paseo answered the act; `failed`
 when Paseo did not act, never asked or refusing; `unknown` when the act was

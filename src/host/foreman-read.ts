@@ -99,9 +99,10 @@ const TIMED_OUT = Symbol("timed out");
 
 /**
  * `ask`'s answer within `budgetMs` on `clock`: `timedOut` once the deadline passes first, never
- * waited for, and `failed` for an ask that throws or rejects at any time, never its own words.
+ * waited for, and `failed` for an ask that throws or rejects at any time, never its own words. The
+ * foreman's acts are bounded by it too (`foreman-acts.ts`).
  */
-async function within<T>(
+export async function within<T>(
   options: { readonly budgetMs: number; readonly clock: Clock },
   ask: () => Promise<T>,
   failed: T,

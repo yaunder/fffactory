@@ -70,7 +70,9 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
 - The foreman's reads and inspection take their fake `DispatchTarget`s from
   `support/fake-dispatch-target.ts` (`readTarget`): runs as a test answers them, and a launch, a
   preparation and every act that throw, since no read starts a run, prepares a checkout or acts
-  on a run. The dispatcher's
+  on a run. Its tools that act take `actingTarget`: runs as a test answers them, each act recorded
+  (`acts`) and answered `done` unless the test says otherwise, and a launch and a preparation that
+  throw. The dispatcher's
   tick takes its from the same file (`fakeTargets`): each answering by its key as the test says,
   every call recorded in order with its target and the budget its port was made with, and every
   act throwing, since the tick acts on no run.
@@ -89,13 +91,18 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   under a temporary worker root, and the production seams as `fffactory-admin` over a scripted
   runner.
 - `foreman-server.test.ts` runs the foreman's MCP server on loopback and a free port, never a
-  tailnet address or 6768, against fake reads and a fake identity source, through
-  `@modelcontextprotocol/sdk`'s client (a dev dependency pinned to the version fastmcp resolves)
-  and raw `fetch` for refusals and health. It runs `host foreman serve`'s composition over fake
-  seams (each repository's pull requests from a fake source) and a temporary worker root, the
+  tailnet address or 6768, against fake reads, fake acts recording each call with its identity,
+  and a fake identity source, through `@modelcontextprotocol/sdk`'s client (a dev dependency
+  pinned to the version fastmcp resolves) and raw `fetch` for refusals and health. It runs `host
+  foreman serve`'s composition over fake seams (each repository's pull requests from a fake
+  source, a fixed time for each act, and for the tools that act `support/fake-dispatch-target.ts`'s
+  `actingTarget`, its runs as the test gives them and each act recorded and answered as the test
+  says) and a temporary worker root, whose action log it reads back by `parseForemanAction`, the
   production seams over a scripted runner (gh's among its commands), and compiles
   `support/foreman-server-main.ts` with `Bun.build` and `scripts/unbundled.ts`'s externals, as
-  `scripts/build.ts` compiles, answering there. `peer-identity.test.ts` runs the authorization
+  `scripts/build.ts` compiles, listing and calling an acting tool there. `foreman-acts.test.ts`
+  runs the acts over an `actingTarget` on a fake clock whose deadlines a test expires, logging
+  under a temporary worker root. `peer-identity.test.ts` runs the authorization
   seam over a fake identity source; `foreman-actions.test.ts` appends the action log under a
   temporary worker root, a failure made by a directory or a file where the log or its directory
   would be, or by a short write through `openLog`; `tailscaled.test.ts` the tailscaled adapter

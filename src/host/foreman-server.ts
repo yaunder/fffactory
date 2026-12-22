@@ -1,27 +1,35 @@
 /**
- * The foreman's MCP server (`docs/specs/foreman.md` §The MCP surface, §Authorization): the driving
- * adapter `fffactory host foreman serve` runs as `factory` on the foreman's host. fastmcp over
- * streamable HTTP, bound to the host's tailnet IPv4 address on `FOREMAN_PORT` and nowhere else,
- * serving four read-only tools that answer from the foreman's reads (`foreman-read.ts`), each
- * reading every target afresh, the run reads and blocked work every repository's open pull requests
- * too, and a health endpoint of its own (fastmcp's would also serve `/ready`, the open sessions'
- * count, to any peer). Every MCP request is authorized through the authorization seam
- * (`peer-identity.ts`) by its peer's address, the session keeping who it accepted
- * (`ForemanSession`); a request from a browser page is refused before it. fastmcp is imported only
- * once a server starts, so no other command loads it, and logs nothing: what it would say can
- * carry a peer's request. Its transport, mcp-proxy, is not given that logger and writes its own
- * lines (a session's log ID, the first 8 hex characters of the SHA-256 of its session ID, a
- * reconnecting client's `Last-Event-ID`, and its own errors, which can quote part of a malformed
- * request body) to standard output and error, the service's journal; no password passes through
- * the server.
+ * The foreman's MCP server (`docs/specs/foreman.md` §The MCP surface, §The tools that act,
+ * §Authorization): the driving adapter `fffactory host foreman serve` runs as `factory` on the
+ * foreman's host. fastmcp over streamable HTTP, bound to the host's tailnet IPv4 address on
+ * `FOREMAN_PORT` and nowhere else, serving four read-only tools that answer from the foreman's
+ * reads (`foreman-read.ts`), each reading every target afresh, the run reads and blocked work every
+ * repository's open pull requests too, three tools that act on an agent (`foreman-acts.ts`), each
+ * call checked, its target read afresh and logged with who the seam accepted, and a health
+ * endpoint of its own (fastmcp's would also serve `/ready`, the open sessions' count, to any peer).
+ * Every MCP request is authorized through the authorization seam (`peer-identity.ts`) by its
+ * peer's address, the session keeping who it accepted for each request (`ForemanSession`); a
+ * request from a browser page is refused before it. fastmcp is imported only once a server
+ * starts, so no other command loads it, and logs nothing: what it would say can carry a peer's
+ * request. Its transport, mcp-proxy, is not given that logger and writes its own lines (a
+ * session's log ID, the first 8 hex characters of the SHA-256 of its session ID, a reconnecting
+ * client's `Last-Event-ID`, and its own errors, which can quote part of a malformed request body)
+ * to standard output and error, the service's journal; no password passes through the server.
  */
 import type { FastMCP } from "fastmcp";
-import { type ConfiguredTarget, FOREMAN_PORT, type ForemanConfiguration } from "../domain/foreman";
-import type { CallerIdentity } from "../domain/foreman-action";
+import {
+  ACT_TEXT_LIMIT,
+  type ActCall,
+  type ConfiguredTarget,
+  FOREMAN_PORT,
+  type ForemanConfiguration,
+} from "../domain/foreman";
+import { ACTING_TOOLS, type ActingTool, type CallerIdentity } from "../domain/foreman-action";
 import type { Release } from "../domain/instance";
 import type { ProcessRunner } from "../infrastructure/local-tool-probe";
 import type { ApplySystem } from "./apply";
 import { type DispatchTarget, hostTargets } from "./dispatch-target";
+import { type ActAnswer, type ForemanActs, foremanActs } from "./foreman-acts";
 import { errorCode } from "./failures";
 import { type Clock, systemClock } from "./clock";
 import {
@@ -36,7 +44,7 @@ import { type Authorize, type PeerIdentities, tailnetAuthorization } from "./pee
 import { INSTANCE_ROLE_AWS_ENV } from "./secret-value";
 import { type TailnetAddress, tailscaled } from "./tailscaled";
 
-/** The four read-only tools and what each tells its caller, the only ones the foreman serves. */
+/** The four read-only tools and what each tells its caller. */
 export const FOREMAN_TOOLS = {
   runs_across_workers:
     "Every worker's agents: each one's ID and state, the work and lane dispatch launched it for when reported, its workspace (branch, base and project) when reported, and its pr: the open pull request headed by its branch in its repository (number, title, branch, URL, author, draft), none, or unknown with why when its repository's pull requests could not be listed. A worker the foreman cannot read is unknown with its reason, never an empty list.",
@@ -47,6 +55,150 @@ export const FOREMAN_TOOLS = {
   blocked_work:
     "Why the last tick skipped work and which agents hold it: each skip as recorded (its repository, epic or issue, reason, and blocker when the skip names one: an open pull request, an existing dispatched run or an existing epic branch), with held_by, the agents holding it now on any worker, each as runs_across_workers shows it. A pull request or branch blocker is held by every agent whose workspace is on that branch in that repository; a run blocker by that agent as read now, or not_listed; a skip without one by none. A worker the foreman cannot read is unknown with its reason, never taken for holding nothing. With no tick yet, an unreadable record, or a tick skipped or failed whole, it answers the tick as dispatch_status reports it. It reports the last tick only.",
 } as const;
+
+/** The three tools that act and what each tells its caller (`ACTING_TOOLS`, the action log's). */
+export const FOREMAN_ACTING_TOOLS: Readonly<Record<ActingTool, string>> = {
+  send_prompt: `Sends text to an agent as a prompt, queued behind its running turn if it has one, never interrupting or steering it; on an idle agent it starts a turn. target is the worker's key and agent the agent's exact ID, as runs_across_workers lists them; any agent listed there may be sent one, dispatched or not. Refused before anything is sent: an undeclared or unreadable worker, an agent not listed there, a text empty or over ${ACT_TEXT_LIMIT} UTF-8 bytes, and an agent waiting on a permission (answer it with answer_permission, or stop_agent then send_prompt). Answers its outcome, done, refused, failed or unknown with why, and whether the action log was written. Every call is logged with the caller's identity, the text only as its length and SHA-256.`,
+  stop_agent:
+    "Cancels an agent's running turn: the agent ends finished and stays listed; it is never closed, archived or deleted. target and agent as runs_across_workers lists them; any agent listed there, dispatched or not. Refused before anything is asked: an undeclared or unreadable worker, or an agent not listed there. Answers its outcome, done, refused, failed or unknown with why, and whether the action log was written. Every call is logged with the caller's identity.",
+  answer_permission: `Answers a request an agent waits on, by the request's ID as stuck_agents lists it: decision allow allows it once, deny denies it, with an optional message for the agent. Never allow always. target and agent as runs_across_workers lists them. Refused before anything is asked: an undeclared or unreadable worker, an agent not listed there, a request it is not waiting on, a message with allow, or a message over ${ACT_TEXT_LIMIT} UTF-8 bytes. Answers its outcome, done, refused, failed or unknown with why, and whether the action log was written. Every call is logged with the caller's identity, the request, the decision and the message only as its length and SHA-256.`,
+};
+
+/** One parameter of a tool that acts: a string, required unless optional, from `choices` if given. */
+interface Parameter {
+  readonly description: string;
+  readonly optional?: true;
+  readonly choices?: readonly string[];
+}
+
+const TARGET: Parameter = {
+  description: "The worker's host key, as runs_across_workers lists it.",
+};
+const AGENT: Parameter = {
+  description: "The agent's exact ID on that worker, as runs_across_workers lists it.",
+};
+
+/** Each tool's parameters, in the order its JSON Schema lists them. */
+const ACTING_PARAMETERS: Readonly<Record<ActingTool, Readonly<Record<string, Parameter>>>> = {
+  send_prompt: {
+    target: TARGET,
+    agent: AGENT,
+    text: { description: `The prompt, at most ${ACT_TEXT_LIMIT} UTF-8 bytes.` },
+  },
+  stop_agent: { target: TARGET, agent: AGENT },
+  answer_permission: {
+    target: TARGET,
+    agent: AGENT,
+    request: { description: "The request's ID, as stuck_agents lists it for that agent." },
+    decision: { description: "allow, once, or deny.", choices: ["allow", "deny"] },
+    message: {
+      description: `With deny alone: a message for the agent, at most ${ACT_TEXT_LIMIT} UTF-8 bytes; an empty one counts as none.`,
+      optional: true,
+    },
+  },
+};
+
+/** A problem with a call's arguments, in fffactory's words, naming a parameter, never a value. */
+interface Issue {
+  readonly message: string;
+  readonly path?: readonly string[];
+}
+
+/** A call's arguments, each of its parameters' given, or its problems. */
+type Validation =
+  | { readonly value: Readonly<Record<string, string>> }
+  | { readonly issues: readonly Issue[] };
+
+/** A parameter's problem as given (`undefined` when absent), or none. */
+function parameterIssue(name: string, parameter: Parameter, given: unknown): Issue | undefined {
+  if (given === undefined)
+    return parameter.optional === true ? undefined : { path: [name], message: "is required" };
+  if (typeof given !== "string") return { path: [name], message: "must be a string" };
+  if (parameter.choices === undefined || parameter.choices.includes(given)) return undefined;
+  return { path: [name], message: `must be ${parameter.choices.join(" or ")}` };
+}
+
+/**
+ * `value`'s problems against `parameters`: none, or each in fffactory's words. A field the tool
+ * does not take is said without its name, which the caller chose.
+ */
+function argumentIssues(
+  parameters: Readonly<Record<string, Parameter>>,
+  value: Readonly<Record<string, unknown>>,
+): Issue[] {
+  const unknown = Object.keys(value).some((key) => !Object.hasOwn(parameters, key));
+  const issues = Object.entries(parameters).flatMap(([name, parameter]) => {
+    const issue = parameterIssue(
+      name,
+      parameter,
+      Object.hasOwn(value, name) ? value[name] : undefined,
+    );
+    return issue === undefined ? [] : [issue];
+  });
+  return unknown ? [{ message: "a field this tool does not take was given" }, ...issues] : issues;
+}
+
+/** A call's arguments checked against `parameters`: their types alone, the rest the tool's. */
+function validateArguments(
+  parameters: Readonly<Record<string, Parameter>>,
+  value: unknown,
+): Validation {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return { issues: [{ message: "the arguments must be an object" }] };
+  const fields = value as Readonly<Record<string, unknown>>;
+  const issues = argumentIssues(parameters, fields);
+  if (issues.length > 0) return { issues };
+  return {
+    value: Object.fromEntries(
+      Object.keys(parameters)
+        .filter((name) => Object.hasOwn(fields, name))
+        .map((name) => [name, fields[name] as string]),
+    ),
+  };
+}
+
+/** `parameters` as the JSON Schema a client is shown. */
+function parametersSchema(
+  parameters: Readonly<Record<string, Parameter>>,
+): Record<string, unknown> {
+  return {
+    type: "object",
+    properties: Object.fromEntries(
+      Object.entries(parameters).map(([name, { description, choices }]) => [
+        name,
+        { type: "string", description, ...(choices === undefined ? {} : { enum: choices }) },
+      ]),
+    ),
+    required: Object.entries(parameters)
+      .filter(([, { optional }]) => optional !== true)
+      .map(([name]) => name),
+    additionalProperties: false,
+  };
+}
+
+/**
+ * A tool's parameters as fastmcp takes them: a Standard Schema of fffactory's own, carrying its
+ * JSON Schema (the Standard JSON Schema extension), so fastmcp converts nothing and loads none of
+ * its schema converters' peers (`scripts/unbundled.ts`). It checks the arguments' types alone; the
+ * tool checks and logs the rest.
+ */
+function toolParameters(parameters: Readonly<Record<string, Parameter>>) {
+  const schema = parametersSchema(parameters);
+  const shown = () => schema;
+  return {
+    "~standard": {
+      version: 1 as const,
+      vendor: "fffactory",
+      validate: (value: unknown) => validateArguments(parameters, value),
+      jsonSchema: { input: shown, output: shown },
+      // A type alone, never read: what fastmcp infers the tool's arguments to be.
+      types: undefined as unknown as {
+        readonly input: unknown;
+        readonly output: Readonly<Record<string, string>>;
+      },
+    },
+  };
+}
 
 type ToolName = keyof typeof FOREMAN_TOOLS;
 
@@ -66,6 +218,7 @@ const REFUSED = -32001;
 
 export interface ForemanServerOptions {
   readonly reads: ForemanReads;
+  readonly acts: ForemanActs;
   readonly authorize: Authorize;
   /** The address it listens on: the host's tailnet IPv4 address on a host, loopback in tests. */
   readonly host: string;
@@ -123,6 +276,39 @@ function registerTools(server: FastMCP<ForemanSession>, reads: ForemanReads): vo
   }
 }
 
+/** A call's answer as the tool gives it: indented JSON, an error unless it was done. */
+const actAnswer = (answer: ActAnswer) => ({
+  content: [{ type: "text" as const, text: JSON.stringify(answer, null, 2) }],
+  isError: answer.outcome !== "done",
+});
+
+/**
+ * The tools that act, beside the reads on the one listener. Each takes who the seam accepted from
+ * its session at the call's start, the identity its line in the action log carries.
+ */
+// TODO(re-evaluate when the foreman has roles): serve the acting tools to an operator role alone
+function registerActingTools(server: FastMCP<ForemanSession>, acts: ForemanActs): void {
+  for (const tool of ACTING_TOOLS) {
+    server.addTool({
+      name: tool,
+      description: FOREMAN_ACTING_TOOLS[tool],
+      annotations: { readOnlyHint: false, openWorldHint: false },
+      parameters: toolParameters(ACTING_PARAMETERS[tool]),
+      execute: async (args, context) => {
+        const identity = context.session?.identity;
+        // Unreachable: `authenticate` returns an identity or throws, so every session has one. It
+        // writes no line: every line carries the identity the seam accepted, and here there is none
+        if (identity === undefined)
+          return {
+            content: [{ type: "text", text: "the caller was not identified" }],
+            isError: true,
+          };
+        return actAnswer(await acts.act(identity, { tool, ...args } as ActCall));
+      },
+    });
+  }
+}
+
 /** Starts the server on `options.host` and `options.port` alone; a failure to listen in fffactory's words. */
 export async function startForemanServer(options: ForemanServerOptions): Promise<ServerStart> {
   const { FastMCP } = await import("fastmcp");
@@ -142,6 +328,7 @@ export async function startForemanServer(options: ForemanServerOptions): Promise
     },
   });
   registerTools(server, options.reads);
+  registerActingTools(server, options.acts);
   server.getApp().get(FOREMAN_HEALTH_PATH, (context) => context.text("ok"));
   try {
     await server.start({
@@ -182,6 +369,8 @@ export interface ForemanSeams {
   readonly pullRequests: PullRequestSource;
   readonly clock: Clock;
   readonly budgetMs: number;
+  /** The time each acting call ended, for its line in the action log. */
+  readonly now: () => Date;
 }
 
 /**
@@ -205,6 +394,7 @@ export function foremanSeams(
     pullRequests: ghPullRequests(system.run, TARGET_BUDGET_MS),
     clock: systemClock,
     budgetMs: READ_BUDGET_MS,
+    now: () => new Date(),
   };
 }
 
@@ -241,8 +431,16 @@ async function serve(
     },
     () => readTick(system),
   );
+  const acts = foremanActs(configuration, {
+    budgetMs: seams.budgetMs,
+    clock: seams.clock,
+    targetOf: seams.targetOf,
+    root: system.root,
+    now: seams.now,
+  });
   const started = await startForemanServer({
     reads,
+    acts,
     authorize: tailnetAuthorization(seams.identities),
     host,
     port: seams.port,
