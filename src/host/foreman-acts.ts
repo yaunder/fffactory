@@ -13,7 +13,9 @@ import {
   actRefusal,
   admitAct,
   answerMessage,
+  type ConfiguredTarget,
   type ForemanConfiguration,
+  type TargetRead,
 } from "../domain/foreman";
 import type { ActionEnd, CallerIdentity, ToolCall } from "../domain/foreman-action";
 import type { PermissionAnswer, RunActOutcome } from "../domain/run";
@@ -27,6 +29,8 @@ export interface ActOptions extends ReadOptions {
   readonly root: string;
   /** The foreman's clock's time, when each call ended. */
   readonly now: () => Date;
+  /** The fresh read of a call's target: the reads' own (`readTargets`) unless a test gives one. */
+  readonly readTargets?: typeof readTargets;
 }
 
 /** A call's answer: how it ended, and whether its line was written to the action log. */
@@ -88,9 +92,26 @@ function loggedCall(call: ActCall): ToolCall {
 
 const refused = (reason: string): ActionEnd => ({ outcome: "refused", reason });
 
+/** Why a fresh read that answered without the call's target leaves it unread. */
+const UNANSWERED = "its read did not answer for it";
+
 /**
- * How `call` ends: refused before anything is read, or after its target's fresh read, else the
- * port's outcome for the act, unknown when the port threw or overran the budget.
+ * `target`'s read among `reads`, by its key; a read that answered without it is the target
+ * unknown, so the call is refused as unreadable and never acted on unchecked.
+ */
+function readOf(target: ConfiguredTarget, reads: readonly TargetRead[]): TargetRead {
+  return (
+    reads.find((read) => read.target.key === target.key) ?? {
+      target,
+      runs: { kind: "unknown", reason: UNANSWERED },
+    }
+  );
+}
+
+/**
+ * How `call` ends: refused before anything is read, or after its target's fresh read (one that
+ * answered without the target refused as unreadable), else the port's outcome for the act, unknown
+ * when the port threw or overran the budget.
  */
 async function decide(
   configuration: ForemanConfiguration,
@@ -99,8 +120,8 @@ async function decide(
 ): Promise<ActionEnd> {
   const admitted = admitAct(configuration, call);
   if (!admitted.ok) return refused(admitted.reason);
-  const [read] = await readTargets([admitted.target], options);
-  const refusal = read === undefined ? undefined : actRefusal(read, call);
+  const reads = await (options.readTargets ?? readTargets)([admitted.target], options);
+  const refusal = actRefusal(readOf(admitted.target, reads), call);
   if (refusal !== undefined) return refused(refusal);
   const outcome = await within(
     options,

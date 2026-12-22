@@ -996,3 +996,9 @@ to read, `--hold`: [#208](https://github.com/yaunder/fffactory/issues/208).
 Choosing a target: [#209](https://github.com/yaunder/fffactory/issues/209).
 The foreman's tick its one path, `host dispatch run`, the dispatch skill and
 the Paseo schedule removed: [#221](https://github.com/yaunder/fffactory/issues/221).
+What blocks skipped work: [#231](https://github.com/yaunder/fffactory/issues/231);
+the open pull request list's command and reading shared with the foreman's run
+reads: [#232](https://github.com/yaunder/fffactory/issues/232); blocked work
+joining the skips to their holders:
+[#233](https://github.com/yaunder/fffactory/issues/233) (epic
+[#229](https://github.com/yaunder/fffactory/issues/229)).

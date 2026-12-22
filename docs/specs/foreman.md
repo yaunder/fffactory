@@ -350,18 +350,20 @@ same clock (`listPullRequests`): gh's own timeout is the target's 10 seconds,
 and the foreman's wait for it 12. Dispatch status lists none.
 
 A run is joined to the open pull request whose head branch is its workspace's
-branch, exactly, in the same repository (`runPullRequest`). A head branch's name
-does not say whose branch it is, so only a pull request gh says is not
+branch, exactly, in the same repository (`runPullRequest`); that branch is
+taken for the one its worktree is on now, unverified for a dispatched run
+([execution backend §Reading](execution-backend.md#reading)). A head branch's
+name does not say whose branch it is, so only a pull request gh says is not
 cross-repository (`isCrossRepository` the boolean `false`) is joined: a fork's
 pull request on a branch of the same name (`feat/x`, `main`) is never a run's,
 and one whose `isCrossRepository` gh left out or gave as anything but a boolean
 is not taken for the repository's own, so a run on that branch shows `none`
-rather than a guess. Its repository is
-the one dispatch launched it for (its work's `factory-repository`) when its
-work is reported; else the configured repository placed on that target whose
-placed checkout (`/workspace/repos/PATH`, `placedCheckout`) is its workspace's
-project path. Neither, or a work naming a repository the configuration does not
-carry, is no repository. Its `pr` is:
+rather than a guess. Its repository is the one dispatch launched it for (its
+work's `factory-repository`) when its work is reported; else the configured
+repository placed on that target whose placed checkout
+(`/workspace/repos/PATH`, `placedCheckout`) is its workspace's project path.
+Neither, or a work naming a repository the configuration does not carry, is no
+repository. Its `pr` is:
 
 - `{ "kind": "open", "number", "title", "branch", "url", "author", "draft" }`:
   the first such pull request in gh's order, a fork's passed over;
@@ -447,14 +449,16 @@ copy: it answers `{ "held_by": [] }`, its value left out.
 The join is by branch: a run's own `pr` says whether the pull request headed by
 its branch is the blocker's. A pull request blocker from a fork still lists the
 local runs on a branch of the same name, since the record does not say whose
-head it is; each holder's own `pr`, never a fork's pull request, says whether
-its branch's pull request is the blocker. A tick without a summary, none yet,
-its record unreadable, or a tick skipped or failed whole, answers `{ "tick": LAST }`, the
-last tick exactly as `dispatch_status` reports it, never an empty `skipped`.
-Blocked work reports the last tick only and never re-runs readiness: a skip
-whose blocker has gone since still shows it, with the runs as read now. The
-skipped entries are read as written ([§The last tick](#the-last-tick)) and
-copied by own entries.
+head it is (`TODO(re-evaluate when a factory's repository takes pull requests
+from forks): leave out the local runs of a fork's pull request blocker rather
+than list them by branch name alone`); each holder's own `pr`, never a fork's
+pull request, says whether its branch's pull request is the blocker. A tick
+without a summary, none yet, its record unreadable, or a tick skipped or failed
+whole, answers `{ "tick": LAST }`, the last tick exactly as `dispatch_status`
+reports it, never an empty `skipped`. Blocked work reports the last tick only
+and never re-runs readiness: a skip whose blocker has gone since still shows
+it, with the runs as read now. The skipped entries are read as written
+([§The last tick](#the-last-tick)) and copied by own entries.
 
 ## Dispatching across targets
 
@@ -780,11 +784,12 @@ Each call, in order, stopping at its first refusal:
    message and logs none;
 3. reads its target afresh, as the reads do
    ([§Reading every target](#reading-every-target)), within the same budget,
-   and checks what it shows (`actRefusal`): the target read; the agent listed
-   there by its exact ID, never a prefix or a title, which Paseo would resolve
-   to an agent; for `send_prompt`, the agent not waiting on a permission
-   (`needs_input`); for `answer_permission`, the request among those the agent
-   waits on, by its exact ID;
+   and checks what it shows (`actRefusal`): the target read, a read answering
+   without it unread, `its read did not answer for it`, never acted on
+   unchecked; the agent listed there by its exact ID, never a prefix or a
+   title, which Paseo would resolve to an agent; for `send_prompt`, the agent
+   not waiting on a permission (`needs_input`); for `answer_permission`, the
+   request among those the agent waits on, by its exact ID;
 4. acts through the target's port (`dispatchTarget`) within the same budget,
    answering the port's `done`, or its `failed` or `unknown` with its reason; a
    port that throws is `unknown`, `acting on the target failed before its
@@ -974,7 +979,9 @@ with the system's code, or `short write` when fewer bytes than the line's
 were written) is said in the tool's answer and never undoes the action. A
 short or interrupted write leaves a partial line the next append joins onto,
 and until that is settled a reader may skip it
-(`TODO(re-evaluate when the action log is read (#237))`).
+(`TODO(re-evaluate when the action log is read (#237)): truncate back to the
+length before the append, or have the reader skip and count each line it
+cannot read`).
 `parseForemanAction` reads a line back exactly, refusing another version and
 naming a malformed field without quoting a value.
 
@@ -1111,10 +1118,11 @@ an empty message none with `allow` or `deny`, and after its read: an
 unreadable target, an agent not listed by its exact ID, never a prefix, `send_prompt` to an agent waiting on a permission, a request
 the agent is not waiting on; any listed agent acted on, dispatched or not),
 `tests/host/foreman-acts.test.ts` (each call's target read afresh, a call
-refused by its own fields reading nothing, a read overrunning its budget
-refused, an act overrunning it or a port throwing `unknown` in fffactory's
-words, a denial without a message, an empty message with `allow` or `deny`
-sending and logging none, each call logged once),
+refused by its own fields reading nothing, a read overrunning its budget or
+answering without the target refused, an act overrunning it or a port
+throwing `unknown` in fffactory's words, a denial without a message, an empty
+message with `allow` or `deny` sending and logging none, each call logged
+once),
 `tests/host/foreman-server.test.ts` (the three acting tools listed with
 `readOnlyHint: false` beside the unchanged reads, their parameters'
 JSON Schema; each tool acting through a fake port over `host foreman serve`'s
@@ -1172,7 +1180,13 @@ repository is placed by [#205](https://github.com/yaunder/fffactory/issues/205)
 `dispatch_status`, `host foreman inspect` and status by
 [#218](https://github.com/yaunder/fffactory/issues/218); the tick the one
 dispatch path by [#221](https://github.com/yaunder/fffactory/issues/221)
-([phase 6](../roadmap/factory-foreman/phases/phase-6.md)); blocked work by
+([phase 6](../roadmap/factory-foreman/phases/phase-6.md)); each request's ID
+among what a stuck agent waits on by
+[#230](https://github.com/yaunder/fffactory/issues/230); a skip's blocker in
+the last tick by [#231](https://github.com/yaunder/fffactory/issues/231); a
+run's open pull request by
+[#232](https://github.com/yaunder/fffactory/issues/232); blocked work by
 [#233](https://github.com/yaunder/fffactory/issues/233); the action log by
 [#235](https://github.com/yaunder/fffactory/issues/235); the tools that act by
-[#236](https://github.com/yaunder/fffactory/issues/236).
+[#236](https://github.com/yaunder/fffactory/issues/236) (epic
+[#229](https://github.com/yaunder/fffactory/issues/229)).

@@ -486,7 +486,7 @@ function onBranch(
   return reads.flatMap(({ target, runs }): Holder[] => {
     if (runs.kind === "unknown")
       return [{ target: target.key, kind: "unknown", reason: runs.reason }];
-    // TODO(re-evaluate when a recorded pull request blocker carries crossRepository): leave out
+    // TODO(re-evaluate when a factory's repository takes pull requests from forks): leave out
     // the local runs of a fork's pull request blocker rather than list them by branch name alone.
     return runs.runs
       .filter(

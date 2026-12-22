@@ -293,15 +293,15 @@ Rules:
   output (`inspectedTick`). It reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`),
   never by the tick.
 - `foreman-acts.ts` is the foreman's tools that act as its host runs them (`docs/specs/foreman.md`
-  §The tools that act): `foremanActs` checks each call by `domain/foreman.ts`'s `admitAct`
-  before anything is read, reads its one target afresh through `foreman-read.ts`'s
-  `readTargets` and checks it by `actRefusal` (an agent matched by its exact listed ID, a request
-  by its exact pending ID), acts through the `DispatchTarget` port within the same budget
-  (`foreman-read.ts`'s `within`: a port that throws or overruns `unknown` in its own words), and
-  appends one action log line per call, refused ones included, with the caller's identity and
-  any text as its digest alone; a line not written is said in the answer (`ActAnswer`'s `log`)
-  and never undoes the act. Its reasons are the rules', the port's or its own, never the
-  caller's text.
+  §The tools that act): `foremanActs` checks each call by `domain/foreman.ts`'s `admitAct` before
+  anything is read, reads its one target afresh through `foreman-read.ts`'s `readTargets` and
+  checks it by `actRefusal` (an agent matched by its exact listed ID, a request by its exact
+  pending ID; a read answering without the target refused as unreadable), acts through the
+  `DispatchTarget` port within the same budget (`foreman-read.ts`'s `within`: a port that throws
+  or overruns `unknown` in its own words), and appends one action log line per call, refused ones
+  included, with the caller's identity and any text as its digest alone; a line not written is
+  said in the answer (`ActAnswer`'s `log`) and never undoes the act. Its reasons are the rules',
+  the port's or its own, never the caller's text.
 - `peer-identity.ts` is the foreman's authorization seam (`docs/specs/foreman.md`
   §Authorization): `tailnetAuthorization` over the `PeerIdentities` port, asked for every
   request, accepts a user's device, handing on who it accepted as (`CallerIdentity`, `tailnet`

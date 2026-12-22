@@ -102,7 +102,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   `support/foreman-server-main.ts` with `Bun.build` and `scripts/unbundled.ts`'s externals, as
   `scripts/build.ts` compiles, listing and calling an acting tool there. `foreman-acts.test.ts`
   runs the acts over an `actingTarget` on a fake clock whose deadlines a test expires, logging
-  under a temporary worker root. `peer-identity.test.ts` runs the authorization
+  under a temporary worker root; one injects a fresh read (`readTargets`) answering without the
+  call's target. `peer-identity.test.ts` runs the authorization
   seam over a fake identity source; `foreman-actions.test.ts` appends the action log under a
   temporary worker root, a failure made by a directory or a file where the log or its directory
   would be, or by a short write through `openLog`; `tailscaled.test.ts` the tailscaled adapter

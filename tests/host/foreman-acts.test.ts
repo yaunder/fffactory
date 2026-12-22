@@ -150,6 +150,35 @@ describe("acting on an agent (foreman §The tools that act)", () => {
     expect(acted).toEqual([]);
   });
 
+  test("a fresh read that answers without the call's target is refused, never acted on", async () => {
+    const target = actingTarget(async () => LISTED);
+    const made = foremanActs(CONFIGURATION, {
+      budgetMs: 4_000,
+      clock: fakeClock().clock,
+      targetOf: () => target.target,
+      readTargets: async () => [],
+      root,
+      now: () => AT,
+    });
+    const refusal = {
+      outcome: "refused",
+      reason:
+        "builder-1 could not be read: its read did not answer for it; act once runs_across_workers lists it",
+    } as const;
+    expect(await made.act(OPERATOR, STOP)).toEqual({ ...refusal, log: { written: true } });
+    expect(target.acts).toEqual([]);
+    expect(await logged()).toEqual([
+      {
+        at: AT,
+        identity: OPERATOR,
+        tool: "stop_agent",
+        target: "builder-1",
+        agent: "a1",
+        ...refusal,
+      },
+    ]);
+  });
+
   test("an act that overruns the budget is unknown: the target may have acted", async () => {
     const { clock, deadlines } = fakeClock();
     const { made, acted } = acts(() => new Promise<RunActOutcome>(() => undefined), clock);

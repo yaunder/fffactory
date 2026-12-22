@@ -407,6 +407,29 @@ budget is `could not be read` rather than `timed out`. A workspace list that
 fails or is invalid makes the whole read `unknown`, never runs without their
 workspaces.
 
+`@unverified-intent`: a workspace's `branch` is taken for the branch its
+worktree is on now, not the one it was created on. A dispatched run's worktree
+starts on `dispatch/KIND-N-STAMP` and its agent creates `epic/N` or `issue/N`
+there ([dispatch §The dispatcher](dispatch.md#the-dispatcher)), whose pull
+request is headed by that branch, so the foreman's join of a run to its pull
+request and blocked work's holders
+([foreman §A run's open pull request](foreman.md#a-runs-open-pull-request))
+hold only if it is. Not verified for 0.20.3. Its protocol's descriptor
+carries `branch` beside `gitRuntime.currentBranch` and defines neither; the
+pinned client's descriptors for a daemon without workspace lists set
+`gitRuntime.currentBranch` alone, from the checkout's current branch
+(`@getpaseo/client` `connection/legacy-workspaces.js`); the research probed no
+worktree launch ([research §Verdict](../research/paseo-0.20.x.md#verdict))
+and read only a checkout's own workspace, on `main`
+([§A command in a terminal](../research/paseo-0.20.x.md#a-command-in-a-terminal-for-remote-preparation)).
+A 0.13.2 daemon, not the pinned release, keeps a workspace's recorded `branch`
+the worktree's current one, reconciled at start and at a five-minute rescan
+(`workspace-registry-model.js` `reconcileWorkspacePlacement`): a worktree it
+created on its own branch, switched by its agent to `epic/229`, was recorded
+`epic/229` on 2026-12-22. Its descriptor carries no `branch` at all, so this
+says nothing of 0.20.3's. Not yet: a 0.20.3 worktree workspace's `branch` read
+after its agent switched branches.
+
 The pinned client asks the daemon for its workspace list only when the daemon
 announces `workspaceMultiplicity`, as every daemon since 0.1.97 does;
 otherwise it makes one of agents in its place, on no branch.
@@ -881,8 +904,10 @@ remote target, `startRun` on the port, as `paseo run` launches:
 [#208](https://github.com/yaunder/fffactory/issues/208) (epic
 [#204](https://github.com/yaunder/fffactory/issues/204)); the local `startRun`
 and runs by work or lane removed with the old dispatch path:
-[#221](https://github.com/yaunder/fffactory/issues/221); acting on a run on a
-remote target, `sendPrompt`, `stop` and `answerPermission` on the port:
+[#221](https://github.com/yaunder/fffactory/issues/221); a remote run's
+workspace and what it waits on by ID:
+[#230](https://github.com/yaunder/fffactory/issues/230), and acting on a run on
+a remote target, `sendPrompt`, `stop` and `answerPermission` on the port:
 [#234](https://github.com/yaunder/fffactory/issues/234) (epic
 [#229](https://github.com/yaunder/fffactory/issues/229)).
 The `ExecutionBackend` contract:
