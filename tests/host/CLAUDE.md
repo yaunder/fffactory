@@ -37,8 +37,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
 - Biome leaves `**/fixtures/**/*.json` alone: the fixtures are `JSON.stringify`'s output.
 - `paseo-remote.test.ts` runs the remote Paseo adapter through the pinned `@getpaseo/client`
   against `support/fake-paseo-daemon.ts`, a loopback stand-in for a 0.20.3 daemon on a free port
-  (its password check at the upgrade and in the hello, `server_info` with the creation lifecycle
-  and workspace multiplicity, paged agent lists, paged workspace lists of the descriptors it holds
+  (its password check at the upgrade and in the hello, `server_info` with the creation lifecycle,
+  workspace multiplicity and a non-agent prompt's queue, paged agent lists, paged workspace lists of the descriptors it holds
   (`workspaceDescriptor`, recorded in `workspaceRequests`, malformed, refused or never answered by
   `workspaceList`), a launch's workspace and agent creation, recording each request as received
   and holding the workspace and agent it creates, and misbehaviors: silent, hanging, malformed,
@@ -52,18 +52,28 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   every request (`preparations`) and terminal (`terminals`, each `answered` and `killed`), and
   misbehaviors: projects, workspace, terminal or capture refused, a creation, capture or kill
   never answered. Preparation tests run on a fake clock the test expires and a poll that returns
-  at once. Its proof that a launch is `paseo run`'s replays fixed `paseo run` arguments for the
+  at once. For an act it holds its own copy of each agent: a prompt accepted for an agent it
+  holds and queued behind a running turn, a stop that leaves the agent idle and listed, and an
+  answer that resolves the pending request it names (`agent_permission_resolved`) or fails as an
+  `rpc_error` under that request's ID, recording each act (`actions`) and the type of every
+  session request (`received`), and misbehaviors (`acting`): every act refused, never
+  answered, or its connection closed once the act is recorded (`drops`); and a daemon from
+  before 0.18.2, announcing no queue for a prompt from no agent (`queuesNonAgentPrompts: false`).
+  The client's own errors for a request it could not send or that passed its deadline are given
+  by spying on `DaemonClient`'s act methods. Its proof that a launch is `paseo run`'s replays fixed `paseo run` arguments for the
   same launch (`PASEO_RUN`, the Python dispatcher's launch) as 0.20.3's `run` command makes its
   requests, through the pinned client's
   `DaemonClient` (`@getpaseo/client/internal/daemon-client`), against the same fake, and compares
   what the daemon received. It also compiles `support/paseo-remote-main.ts` with `Bun.build`, as
-  `scripts/build.ts` compiles, and reads the fake daemon from that executable, the password on its
-  standard input.
+  `scripts/build.ts` compiles, and reads the fake daemon from that executable, and stops an
+  agent's turn on it, the password on its standard input.
 - The foreman's reads and inspection take their fake `DispatchTarget`s from
-  `support/fake-dispatch-target.ts` (`readTarget`): runs as a test answers them, and a launch and
-  a preparation that throw, since no read starts a run or prepares a checkout. The dispatcher's
+  `support/fake-dispatch-target.ts` (`readTarget`): runs as a test answers them, and a launch, a
+  preparation and every act that throw, since no read starts a run, prepares a checkout or acts
+  on a run. The dispatcher's
   tick takes its from the same file (`fakeTargets`): each answering by its key as the test says,
-  every call recorded in order with its target and the budget its port was made with.
+  every call recorded in order with its target and the budget its port was made with, and every
+  act throwing, since the tick acts on no run.
 - `foreman-read.test.ts` runs the foreman's reads over fake `DispatchTarget`s (one answering,
   one never answering, one rejecting with an address and a password in its message, one
   unknown, one empty) on a fake clock whose deadlines a test expires, and on the system's with a

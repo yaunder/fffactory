@@ -2,14 +2,15 @@
  * The remote Paseo adapter (`docs/specs/execution-backend.md` §A remote target): one dispatch
  * target's runs, each with the workspace branch it works on, read by the foreman over the tailnet
  * from that host's Paseo daemon with `@getpaseo/client`, pinned to the Paseo the worker installs,
- * a run started there as `paseo run` starts one, and a repository's checkout prepared there by
- * the target's own `host dispatch prepare`, run in a Paseo terminal and read from its screen. The
- * only code that names Paseo's client package; its daemon's port is the operator-side adapter's
- * (`PASEO_PORT`). It reads the target's password by its reference at each call and holds it only
- * in memory, for the one connection it makes; no password, address, client output or terminal
- * text but the document reaches a result, and the client logs nothing. Paseo's statuses are
- * translated by the local adapter's one mapping (`paseoAgentState`), and a launch's labels named
- * by it.
+ * a run started there as `paseo run` starts one, a repository's checkout prepared there by the
+ * target's own `host dispatch prepare`, run in a Paseo terminal and read from its screen, and a
+ * run acted on there as `paseo send`, `stop` and `permit` act: a prompt queued, its turn
+ * cancelled, or what it waits on allowed once or denied. The only code that names Paseo's client
+ * package; its daemon's port is the operator-side adapter's (`PASEO_PORT`). It reads the target's
+ * password by its reference at each call and holds it only in memory, for the one connection it
+ * makes; no password, address, client output, prompt, message or terminal text but the document
+ * reaches a result, and the client logs nothing. Paseo's statuses are translated by the local
+ * adapter's one mapping (`paseoAgentState`), and a launch's labels named by it.
  */
 import type {
   PaseoAgent,
@@ -37,7 +38,9 @@ import {
   type Lane,
   type LaunchedWork,
   type PendingRequest,
+  type PermissionAnswer,
   type Run,
+  type RunActOutcome,
   type RunRequest,
   type RunStart,
   type RunWorkspace,
@@ -145,6 +148,17 @@ const PREPARE = {
   noDocument: "no result document: the preparation ended without one",
 } as const;
 
+/** An act's own words; the connection's are a read's. */
+const ACT = {
+  agent: "the agent to act on is not an agent ID",
+  request: "the request to answer is not a request ID",
+  timedOut: "acting on Paseo timed out",
+  lost: "the connection to Paseo was lost once the act was asked",
+  prompt: "Paseo refused the prompt",
+  stop: "Paseo refused the stop",
+  answer: "Paseo refused the answer",
+} as const;
+
 const unread = (reason: string): WorkerRuns => ({ kind: "unknown", reason });
 
 /** Why a read or a launch ended before its answer, in fffactory's words. */
@@ -166,6 +180,40 @@ function budget(ms: number, clock: Clock) {
 
 type Within = ReturnType<typeof budget>["within"];
 type Client = import("@getpaseo/client").PaseoClient;
+type Daemon = import("@getpaseo/client/internal/daemon-client").DaemonClient;
+
+/** What every connection's client is made with: the daemon, its password, silent, never retrying. */
+interface ClientConfig {
+  readonly url: string;
+  readonly password: string;
+  readonly logger: typeof SILENT;
+  readonly reconnect: { readonly enabled: false };
+  readonly connectTimeoutMs: number;
+}
+
+/** A client one connection is made through, loaded at the call's start. */
+interface Connection {
+  connect(): Promise<void>;
+  close(): Promise<void>;
+}
+type Opener<C extends Connection> = (config: ClientConfig) => Promise<C>;
+
+/** The SDK's client, which reads, launches and prepares. */
+const sdkClient: Opener<Client> = async (config) =>
+  (await import("@getpaseo/client")).createPaseoClient(config);
+
+/**
+ * The client underneath it, as the Paseo CLI's `send`, `stop` and `permit` act through: the SDK
+ * gives no stop, and answers a permission without waiting to hear it resolved.
+ */
+const daemonClient: Opener<Daemon> = async (config) => {
+  const { DaemonClient } = await import("@getpaseo/client/internal/daemon-client");
+  return new DaemonClient({
+    ...config,
+    clientId: `fffactory-${crypto.randomUUID()}`,
+    clientType: "cli",
+  });
+};
 
 const named = (error: unknown, name: string) => error instanceof Error && error.name === name;
 
@@ -429,17 +477,18 @@ async function listed(client: Client, within: Within, timeout: number): Promise<
 
 /**
  * One connection to the target's daemon, within `ms` from now: its password read, the client
- * loaded and connected, `use` given it, then closed; or why not, `timedOut` once the budget ends.
- * Connecting, the password's read included, also ends within the adapter's own budget when `ms`
- * is longer, so a daemon that never answers its hello never holds a preparation for its whole
- * budget.
+ * `open` makes loaded and connected, `use` given it, then closed; or why not, `timedOut` once the
+ * budget ends. Connecting, the password's read included, also ends within the adapter's own
+ * budget when `ms` is longer, so a daemon that never answers its hello never holds a preparation
+ * for its whole budget.
  */
-async function connected<T>(
+async function connected<C extends Connection, T>(
   target: ForemanTarget,
   options: RemoteOptions,
   ms: number,
   timedOut: string,
-  use: (client: Client, within: Within, timeout: number) => Promise<T>,
+  open: Opener<C>,
+  use: (client: C, within: Within, timeout: number) => Promise<T>,
 ): Promise<T | Failed> {
   const clock = options.clock ?? systemClock;
   const { within, end } = budget(ms, clock);
@@ -448,17 +497,18 @@ async function connected<T>(
   try {
     const secret = await password(target, options.secret, reaching, timedOut);
     if (!("value" in secret)) return secret;
-    const loaded = await reaching(import("@getpaseo/client"));
-    if (loaded === TIMED_OUT) return { failed: timedOut };
     // The client's own timers outlast the budget, so it is the budget that ends a call.
     const timeout = ms + 1_000;
-    const client = loaded.createPaseoClient({
-      url: (options.daemonUrl ?? paseoDaemonUrl)(target.hostname),
-      password: secret.value,
-      logger: SILENT,
-      reconnect: { enabled: false },
-      connectTimeoutMs: timeout,
-    });
+    const client = await reaching(
+      open({
+        url: (options.daemonUrl ?? paseoDaemonUrl)(target.hostname),
+        password: secret.value,
+        logger: SILENT,
+        reconnect: { enabled: false },
+        connectTimeoutMs: timeout,
+      }),
+    );
+    if (client === TIMED_OUT) return { failed: timedOut };
     try {
       const refused = await reaching(
         client.connect().then(
@@ -485,6 +535,7 @@ async function read(target: ForemanTarget, options: RemoteOptions): Promise<Work
     options,
     options.budgetMs,
     REASONS.timedOut,
+    sdkClient,
     (client, within, timeout) => listed(client, within, timeout),
   );
   return "failed" in answer ? unread(answer.failed) : answer;
@@ -545,6 +596,7 @@ async function launch(
     options,
     options.budgetMs,
     LAUNCH.timedOut,
+    sdkClient,
     (client, within) => launched(client, within, request),
   );
   return "failed" in answer ? { kind: "failed", reason: answer.failed } : answer;
@@ -670,13 +722,121 @@ async function prepare(
     options,
     PREPARATION_BUDGET_MS,
     PREPARE.timedOut,
+    sdkClient,
     (client, within) => prepared(client, within, options, key, placedCheckout(path)),
   );
   return "failed" in answer ? unknown(answer.failed) : answer;
 }
 
+const DONE = Symbol("done");
+
 /**
- * The remote Paseo adapter for `target`, each read and launch within `options.budgetMs`, each
+ * Why the client gave up on an act it may have sent, in fffactory's words, or nothing when Paseo,
+ * or the client before sending, refused it. Read by the client's own name, code and outcome, never
+ * `instanceof` or its message: a connection lost once the request was sent is a
+ * `DaemonConnectionError` with `outcome: "unknown"`, and a request unanswered by the client's own
+ * deadline one coded `DAEMON_REQUEST_TIMEOUT`, as `cancelAgent`'s 60 s, shorter than a budget can
+ * be. The client gives that code to a send queued while connecting too, which no act is: each is
+ * asked once connected.
+ */
+function unanswered(error: unknown): string | undefined {
+  if (!named(error, "DaemonConnectionError")) return undefined;
+  if (Reflect.get(error as object, "outcome") === "unknown") return ACT.lost;
+  return Reflect.get(error as object, "code") === "DAEMON_REQUEST_TIMEOUT"
+    ? ACT.timedOut
+    : undefined;
+}
+
+/**
+ * The act `ask` makes, once asked, within the budget: `done` once Paseo answers it, `failed` in
+ * `refused`'s words once Paseo, or the client before sending, refuses it, never its message; or
+ * `unknown` once the budget or the client's own deadline ends first, or the connection is lost
+ * once it was sent, since Paseo may have acted.
+ */
+async function asking(
+  within: Within,
+  ask: () => Promise<unknown>,
+  refused: string,
+): Promise<RunActOutcome> {
+  const answer = await within(
+    Promise.resolve()
+      .then(ask)
+      .then(
+        (): typeof DONE => DONE,
+        (error: unknown) => unanswered(error) ?? null,
+      ),
+  );
+  if (answer === TIMED_OUT) return { kind: "unknown", reason: ACT.timedOut };
+  if (answer === DONE) return { kind: "done" };
+  return answer === null
+    ? { kind: "failed", reason: refused }
+    : { kind: "unknown", reason: answer };
+}
+
+/**
+ * One act on the agent `agentId` names, over one connection within the budget, its ID checked
+ * before anything is read or asked: only a short token is ever sent, never an option or a title
+ * with blanks. Paseo still resolves a token to an agent by its full ID, a unique prefix or a
+ * hyphenated title, so the caller matches an exact listed agent ID before acting. A failure to
+ * connect is `failed`: nothing was asked.
+ */
+async function act(
+  target: ForemanTarget,
+  options: RemoteOptions,
+  agentId: string,
+  refused: string,
+  ask: (client: Daemon, timeout: number) => Promise<unknown>,
+): Promise<RunActOutcome> {
+  if (!AGENT_ID.test(agentId)) return { kind: "failed", reason: ACT.agent };
+  const answer = await connected(
+    target,
+    options,
+    options.budgetMs,
+    ACT.timedOut,
+    daemonClient,
+    (client, within, timeout) => asking(within, () => ask(client, timeout), refused),
+  );
+  return "failed" in answer ? { kind: "failed", reason: answer.failed } : answer;
+}
+
+/** `paseo send --behavior queue`: after the running turn, never interrupting or steering it. */
+const sendPrompt = (target: ForemanTarget, options: RemoteOptions, agentId: string, text: string) =>
+  act(target, options, agentId, ACT.prompt, (client) =>
+    client.sendAgentMessage(agentId, text, { activeTurnBehavior: "queue" }),
+  );
+
+/** `paseo stop`: the turn cancelled; the agent is never closed, archived or deleted. */
+const stop = (target: ForemanTarget, options: RemoteOptions, agentId: string) =>
+  act(target, options, agentId, ACT.stop, (client) => client.cancelAgent(agentId));
+
+/**
+ * Paseo's response to a permission for an answer, field by field: an allow with nothing to keep,
+ * or a deny with its message. Nothing else of the answer is ever sent.
+ */
+const permissionResponse = (answer: PermissionAnswer) =>
+  answer.decision === "allow"
+    ? { behavior: "allow" as const }
+    : {
+        behavior: "deny" as const,
+        ...(answer.message === undefined ? {} : { message: answer.message }),
+      };
+
+/** `paseo permit allow|deny`: answered, then heard resolved, or refused. */
+function answerPermission(
+  target: ForemanTarget,
+  options: RemoteOptions,
+  agentId: string,
+  requestId: string,
+  answer: PermissionAnswer,
+): Promise<RunActOutcome> {
+  if (!isRequestId(requestId)) return Promise.resolve({ kind: "failed", reason: ACT.request });
+  return act(target, options, agentId, ACT.answer, (client, timeout) =>
+    client.respondToPermissionAndWait(agentId, requestId, permissionResponse(answer), timeout),
+  );
+}
+
+/**
+ * The remote Paseo adapter for `target`, each read, launch and act within `options.budgetMs`, each
  * preparation within `PREPARATION_BUDGET_MS`.
  */
 export function paseoRemote(target: ForemanTarget, options: RemoteOptions): DispatchTarget {
@@ -684,5 +844,9 @@ export function paseoRemote(target: ForemanTarget, options: RemoteOptions): Disp
     runs: () => read(target, options),
     startRun: (request) => launch(target, options, request),
     prepare: (repository) => prepare(target, options, repository),
+    sendPrompt: (agentId, text) => sendPrompt(target, options, agentId, text),
+    stop: (agentId) => stop(target, options, agentId),
+    answerPermission: (agentId, requestId, answer) =>
+      answerPermission(target, options, agentId, requestId, answer),
   };
 }

@@ -185,7 +185,11 @@ Rules:
   a `RunRequest` (`domain/run.ts`) started on the target, `started` with its handle or
   `failed` with fffactory's reason; and `prepare(repository)`, the foreman configuration's
   repository record prepared by the target's own `host dispatch prepare`, its `prepared` or
-  `refused`, or `unknown` with fffactory's reason (`TargetPreparation`).
+  `refused`, or `unknown` with fffactory's reason (`TargetPreparation`); and the acts on a run,
+  `sendPrompt(agentId, text)`, `stop(agentId)` and `answerPermission(agentId, requestId,
+  answer)` (a `PermissionAnswer`: allow once, or deny with an optional message), each `done`, or
+  `failed` (never asked, or refused) or `unknown` (asked, its answer not had) with fffactory's
+  reason (`RunActOutcome`).
 - `paseo-remote.ts`, its Paseo adapter (`paseoRemote(target, options)`), is the only code naming
   Paseo's client package: `@getpaseo/client`, pinned exactly to `PASEO_VERSION`
   (`tests/host/paseo-remote.test.ts` fails otherwise) and imported at a read's start, so a command
@@ -215,8 +219,22 @@ Rules:
   the alias asked, answers no result document once the terminal leaves the list without it, and
   kills the terminal in every case within its own bound. Its deadlines and polls are on the
   `Clock` and sleep it is given (`clock.ts`'s `systemClock` and a timer unless a test gives its
-  own). Its reasons are fffactory's words, never the client's or the daemon's message, which can
-  name the daemon's address, never the password, and never what a terminal showed but the
+  own). Each act, within the adapter's budget over one such connection, checks the agent ID
+  (`AGENT_ID`) and an answer's request ID (`isRequestId`) before anything is read or asked, since
+  Paseo resolves a prefix or a title to an agent; a short token can still be a unique prefix or a
+  hyphenated title, so the caller must match an exact listed agent ID before acting. It acts
+  through the client's `DaemonClient`
+  (`@getpaseo/client/internal/daemon-client`), as the Paseo CLI's `send`, `stop` and `permit` do:
+  `sendAgentMessage` with `activeTurnBehavior: "queue"` alone, `cancelAgent`, which never closes,
+  archives or deletes the agent, and `respondToPermissionAndWait` with a response built field by
+  field, `{ behavior: "allow" }` or `{ behavior: "deny" }` with the message if any, never
+  `updatedPermissions` or anything else an answer carries. A failure to connect or a timeout
+  before asking is `failed`, and so is a request the client could not send; once asked, a
+  timeout, the budget's or the client's own (`DAEMON_REQUEST_TIMEOUT`), or a connection lost once
+  it was sent (a `DaemonConnectionError` with `outcome: "unknown"`) is `unknown`, told by the
+  client error's name, code and outcome, never its message. Its reasons are fffactory's words,
+  never the client's or the daemon's message, which can name the daemon's address, never the
+  password, never a prompt's text or a denial's message, and never what a terminal showed but the
   document.
 - `foreman-read.ts` is the foreman's reads of the factory (`docs/specs/foreman.md` §Reading the
   factory): `readForemanConfiguration` reads `/etc/fffactory/foreman.json` under the

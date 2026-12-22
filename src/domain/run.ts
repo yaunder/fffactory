@@ -68,6 +68,24 @@ export type RunStart =
   | { readonly kind: "started"; readonly handle: RunHandle }
   | { readonly kind: "failed"; readonly reason: string };
 
+/**
+ * How acting on a run ended (`docs/specs/execution-backend.md` §Acting): `done`; `failed`, with
+ * fffactory's reason, when the backend did not act, never having been asked or having refused;
+ * or `unknown`, with fffactory's reason, when it was asked and its answer was not had in time.
+ */
+export type RunActOutcome =
+  | { readonly kind: "done" }
+  | { readonly kind: "failed"; readonly reason: string }
+  | { readonly kind: "unknown"; readonly reason: string };
+
+/**
+ * An answer to a request a run waits on: allow it once, or deny it, with a message for the agent
+ * if any. Never "allow always": no answer carries a rule for the backend to keep.
+ */
+export type PermissionAnswer =
+  | { readonly decision: "allow" }
+  | { readonly decision: "deny"; readonly message?: string };
+
 /** What a waiting run waits on: a tool it asks to use, or a question it asks. */
 export const PENDING_KINDS = ["tool", "question"] as const;
 export type PendingKind = (typeof PENDING_KINDS)[number];

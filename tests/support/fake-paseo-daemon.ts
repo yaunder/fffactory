@@ -15,8 +15,17 @@
  * in a workspace with its size, listed while its command runs, captured as screen rows (each
  * logical line wrapped at its columns, nothing marking a wrap, blank rows padding the screen), and,
  * once its command has exited, gone from the list with its buffer, its capture empty rather than
- * refused; killed, gone too, and a kill of a terminal already gone still answered success. Never a
- * real daemon: it binds 127.0.0.1 on a free port, and a test points the adapter at it.
+ * refused; killed, gone too, and a kill of a terminal already gone still answered success. And
+ * acting on an agent it holds, as 0.20.3's session answers each act: a prompt
+ * (`send_agent_message_request`), accepted for a listed agent, queued behind a running turn when
+ * the prompt asks to queue, refused (`accepted: false`) for any other; a stop (`cancel_agent_request`),
+ * its running turn cancelled and the agent idle, still listed, a stop of any other answered with an
+ * error; and an answer to a pending permission (`agent_permission_response`), which resolves it
+ * (`agent_permission_resolved`), or, for a request the agent does not wait on, the session's
+ * `rpc_error` under the permission's own request ID; or, as misbehaviors, every act refused, never
+ * answered, or its connection closed once the act is recorded; and a daemon from before 0.18.2,
+ * announcing no queue for a prompt from no agent. Never a real daemon: it binds 127.0.0.1 on a
+ * free port, and a test points the adapter at it.
  */
 import type { Server, ServerWebSocket } from "bun";
 
@@ -80,6 +89,17 @@ export type PreparationBehavior =
   /** Never answers a kill. */
   | "kill_hangs";
 
+/** How the daemon answers an act on an agent: a prompt, a stop or a permission's answer. */
+export type ActingBehavior =
+  /** As 0.20.3 answers, by the agents it holds. */
+  | "answers"
+  /** Refuses every act with `REFUSAL`, as for an agent it does not hold. */
+  | "refused"
+  /** Records every act and never answers. */
+  | "hangs"
+  /** Records every act, then closes the connection without answering it. */
+  | "drops";
+
 /**
  * What a terminal's command does, counted in the captures asked of it: the logical lines it has
  * printed by each capture (`printed[n]` by the n-th, the last from then on), and the capture by
@@ -104,6 +124,12 @@ export interface FakeDaemonOptions {
   readonly preparation?: PreparationBehavior;
   /** What a created terminal's command does; by default it prints nothing and holds. */
   readonly command?: TerminalCommand;
+  readonly acting?: ActingBehavior;
+  /**
+   * Whether its `server_info` announces `nonAgentMessageQueue`, as every daemon since 0.18.2
+   * does; one before it leaves the feature out.
+   */
+  readonly queuesNonAgentPrompts?: boolean;
 }
 
 /** A terminal the daemon holds while its command runs. */
@@ -133,6 +159,10 @@ export interface FakeDaemon {
   readonly creations: Record<string, unknown>[];
   /** Every project, workspace and terminal request a preparation makes, as sent, in order. */
   readonly preparations: Record<string, unknown>[];
+  /** Every prompt, stop and permission answer received, as sent, in order. */
+  readonly actions: Record<string, unknown>[];
+  /** The type of every session request received, whatever it asked, in order. */
+  readonly received: string[];
   /** Every terminal created, running or not. */
   readonly terminals: FakeTerminal[];
   /** The project roots registered, an unregistered one opened among them. */
@@ -220,7 +250,7 @@ const PROJECT = {
 
 const session = (message: Record<string, unknown>) => JSON.stringify({ type: "session", message });
 
-function serverInfo(): string {
+function serverInfo(queuesNonAgentPrompts = true): string {
   return session({
     type: "status",
     payload: {
@@ -236,6 +266,8 @@ function serverInfo(): string {
         workspaceTerminals: true,
         // Every daemon since 0.1.97 says so; without it the client makes a workspace list of agents.
         workspaceMultiplicity: true,
+        // Since 0.18.2: a prompt from no agent may queue behind a running turn.
+        ...(queuesNonAgentPrompts ? { nonAgentMessageQueue: true } : {}),
       },
     },
   });
@@ -322,7 +354,8 @@ const wrapped = (line: string, cols: number): string[] => {
 export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
   const behavior = options.behavior ?? "answers";
   const launch = options.launch ?? "answers";
-  const agents = [...(options.agents ?? [])];
+  // Its own copies: an act changes the agent it holds, never the test's.
+  const agents = (options.agents ?? []).map((agent) => ({ ...agent }));
   const pageSize = options.pageSize ?? 200;
   const requests: Record<string, unknown>[] = [];
   const workspaces = [...(options.workspaces ?? [])];
@@ -335,6 +368,8 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
   const projects = [...(options.projects ?? [])];
   const preparations: Record<string, unknown>[] = [];
   const terminals: FakeTerminal[] = [];
+  const actions: Record<string, unknown>[] = [];
+  const received: string[] = [];
 
   /** Whether the terminal's command still runs: neither killed nor exited by its captures. */
   const running = (terminal: FakeTerminal) =>
@@ -475,7 +510,7 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
       ws.close(4401, "Incorrect password");
       return;
     }
-    ws.send(serverInfo());
+    ws.send(serverInfo(options.queuesNonAgentPrompts));
   }
 
   function createWorkspace(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
@@ -530,16 +565,98 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
     );
   }
 
+  /** The agent an act names, by its exact ID, unless the daemon refuses every act. */
+  const actedOn = (message: Record<string, unknown>) =>
+    options.acting === "refused" ? undefined : agents.find(({ id }) => id === message.agentId);
+
+  /** A prompt: accepted for an agent it holds, queued behind its running turn when asked to. */
+  function sendMessage(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    const agent = actedOn(message);
+    const queued = agent?.status === "running" && message.activeTurnBehavior === "queue";
+    respond(ws, "send_agent_message_response", {
+      requestId: message.requestId,
+      agentId: message.agentId,
+      accepted: agent !== undefined,
+      ...(queued
+        ? { deliveryStatus: "queued", activeTurnBehavior: "queue", messageId: message.messageId }
+        : {}),
+      error: agent === undefined ? REFUSAL : null,
+    });
+  }
+
+  /** A stop: the agent's turn cancelled, the agent idle and still held; any other an error. */
+  function cancelAgent(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    const agent = actedOn(message);
+    if (agent !== undefined) {
+      agent.status = "idle";
+      agent.pendingPermissions = [];
+    }
+    respond(ws, "cancel_agent_response", {
+      requestId: message.requestId,
+      agentId: message.agentId,
+      agent: agent ?? null,
+      error: agent === undefined ? REFUSAL : null,
+    });
+  }
+
+  /**
+   * An answer: the pending permission it names resolved and dropped; one the agent does not wait
+   * on fails in the session's handler, answered as an `rpc_error` under the permission's ID.
+   */
+  function answerPermission(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    const agent = actedOn(message);
+    const pending = (agent?.pendingPermissions ?? []) as Record<string, unknown>[];
+    if (agent === undefined || !pending.some(({ id }) => id === message.requestId))
+      return respond(ws, "rpc_error", {
+        requestId: message.requestId,
+        requestType: message.type,
+        error: `Request failed: ${REFUSAL}`,
+        code: "handler_error",
+      });
+    agent.pendingPermissions = pending.filter(({ id }) => id !== message.requestId);
+    respond(ws, "agent_permission_resolved", {
+      agentId: message.agentId,
+      requestId: message.requestId,
+      resolution: message.response,
+    });
+  }
+
+  const ACTING: Readonly<
+    Record<string, (ws: ServerWebSocket<Socket>, message: Record<string, unknown>) => void>
+  > = {
+    send_agent_message_request: sendMessage,
+    cancel_agent_request: cancelAgent,
+    agent_permission_response: answerPermission,
+  };
+
+  /**
+   * An act, recorded, then answered, unless the daemon never answers one or closes the connection
+   * once it has it, as a daemon stopped or a tailnet lost after the act reached it would.
+   */
+  function actOn(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
+    actions.push(message);
+    if (options.acting === "drops") return ws.close(1001, "Going away");
+    if (options.acting !== "hangs") ACTING[String(message.type)]?.(ws, message);
+  }
+
+  const ANSWERING: Readonly<
+    Record<string, (ws: ServerWebSocket<Socket>, message: Record<string, unknown>) => void>
+  > = {
+    "workspace.create.request": createWorkspace,
+    "agent.create.request": createAgent,
+    fetch_agents_request: listAgents,
+    fetch_workspaces_request: listWorkspaces,
+  };
+
   function request(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
     const type = String(message.type);
+    received.push(type);
+    if (Object.hasOwn(ACTING, type)) return actOn(ws, message);
     if (Object.hasOwn(PREPARING, type)) {
       preparations.push(message);
       return PREPARING[type]?.(ws, message);
     }
-    if (type === "workspace.create.request") return createWorkspace(ws, message);
-    if (type === "agent.create.request") return createAgent(ws, message);
-    if (type === "fetch_agents_request") listAgents(ws, message);
-    if (type === "fetch_workspaces_request") listWorkspaces(ws, message);
+    if (Object.hasOwn(ANSWERING, type)) ANSWERING[type]?.(ws, message);
   }
 
   function listWorkspaces(ws: ServerWebSocket<Socket>, message: Record<string, unknown>) {
@@ -637,6 +754,8 @@ export function fakePaseoDaemon(options: FakeDaemonOptions): FakeDaemon {
     workspaceRequests,
     creations,
     preparations,
+    actions,
+    received,
     terminals,
     projects,
     connections,
