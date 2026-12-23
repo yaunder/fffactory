@@ -1119,12 +1119,12 @@ describe("a public foreman (instance-configuration §Public foreman)", () => {
     "arn:aws:secretsmanager:us-east-1:123456789012:secret:yaunder-v2/foreman-google-client-AbCdEf";
   const IDENTITY = {
     kind: "google_workspace",
-    hosted_domain: "clientco.com",
+    hosted_domain: "example.org",
     client_id: "1234-abc.apps.googleusercontent.com",
     client_secret_secret: CLIENT_SECRET_ARN,
   };
   const PUBLIC = {
-    domain_name: "foreman.clientco.com",
+    domain_name: "foreman.example.org",
     certificate_arn: CERTIFICATE_ARN,
     allowed_cidrs: ["203.0.113.0/24"],
     identity: IDENTITY,
@@ -1209,7 +1209,7 @@ describe("a public foreman (instance-configuration §Public foreman)", () => {
   });
 
   describe("domain_name and hosted_domain are domain names", () => {
-    test.each(["foreman.clientco.com", "a.b", "xn--bcher-kva.example", "x-1.y-2.example"])(
+    test.each(["foreman.example.org", "a.b", "xn--bcher-kva.example", "x-1.y-2.example"])(
       "accepts %p",
       (name) => {
         expect(parseFactoryInstance(withPublic({ domain_name: name })).valid).toBe(true);
@@ -1219,26 +1219,26 @@ describe("a public foreman (instance-configuration §Public foreman)", () => {
 
     test.each([
       "foreman",
-      "Foreman.ClientCo.com",
+      "Foreman.Example.org",
       "203.0.113.7",
-      "https://foreman.clientco.com",
-      "foreman.clientco.com.",
-      "foreman.clientco.com/mcp",
-      "*.clientco.com",
-      "-a.clientco.com",
-      "a-.clientco.com",
-      "a..clientco.com",
-      `${"a".repeat(64)}.clientco.com`,
+      "https://foreman.example.org",
+      "foreman.example.org.",
+      "foreman.example.org/mcp",
+      "*.example.org",
+      "-a.example.org",
+      "a-.example.org",
+      "a..example.org",
+      `${"a".repeat(64)}.example.org`,
       `${"a.".repeat(127)}com`,
       "",
     ])("refuses %p without echoing it", (name) => {
-      expect(unechoed(withPublic({ domain_name: name }), "clientco")).toEqual([
+      expect(unechoed(withPublic({ domain_name: name }), "example.org")).toEqual([
         {
           path: "foreman.public.domain_name",
           message: "must be a domain name like foreman.example.com",
         },
       ]);
-      expect(unechoed(withIdentity({ hosted_domain: name }), "clientco")).toEqual([
+      expect(unechoed(withIdentity({ hosted_domain: name }), "example.org")).toEqual([
         {
           path: "foreman.public.identity.hosted_domain",
           message: "must be a domain name like example.com",

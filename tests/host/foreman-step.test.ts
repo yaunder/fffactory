@@ -123,13 +123,13 @@ const PUBLIC_INPUT: ForemanInput = (() => {
       foreman: {
         ...foreman,
         public: {
-          domain_name: "foreman.clientco.com",
+          domain_name: "foreman.example.org",
           certificate_arn:
             "arn:aws:acm:eu-west-2:123456789012:certificate/0e5f1c2a-3b4d-4e6f-8a9b-1c2d3e4f5a6b",
           allowed_cidrs: ["203.0.113.0/24"],
           identity: {
             kind: "google_workspace",
-            hosted_domain: "clientco.com",
+            hosted_domain: "example.org",
             client_id: "1234-abc.apps.googleusercontent.com",
             client_secret_secret: CLIENT_SECRET,
           },
@@ -368,11 +368,11 @@ describe("the foreman step on the foreman's host (host protocol §The foreman st
     const configuration = await readFile(at(FOREMAN_CONFIGURATION), "utf8");
     const read = parseForemanConfiguration(configuration);
     expect(read.ok && read.document.public).toEqual({
-      domain_name: "foreman.clientco.com",
+      domain_name: "foreman.example.org",
       allowed_cidrs: ["203.0.113.0/24"],
       identity: {
         kind: "google_workspace",
-        hosted_domain: "clientco.com",
+        hosted_domain: "example.org",
         client_id: "1234-abc.apps.googleusercontent.com",
         client_secret_secret: CLIENT_SECRET,
       },
@@ -381,7 +381,7 @@ describe("the foreman step on the foreman's host (host protocol §The foreman st
     expect(commands()).toEqual(INSTALLED_PUBLIC);
     const text = await logged();
     for (const value of [
-      "clientco.com",
+      "example.org",
       "203.0.113.0",
       "googleusercontent",
       CLIENT_SECRET,

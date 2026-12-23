@@ -1036,7 +1036,7 @@ describe("the Result and its Next block (plan-apply §Apply)", () => {
 });
 
 describe("a public foreman's endpoint (plan-apply §What apply prints)", () => {
-  const DOMAIN = "foreman.clientco.example";
+  const DOMAIN = "foreman.example.org";
   const TARGET = "fff-abcd1234-foreman-1234567890.eu-west-2.elb.amazonaws.com";
   const CNAME = `  Point a CNAME record for ${DOMAIN} at ${TARGET}, unless one already does: fffactory never reads or changes DNS.`;
   /** builder-1 installed with nothing left to do, the foreman public. */

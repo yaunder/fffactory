@@ -232,12 +232,12 @@ writes none of these fields.
 "foreman": {
   "host": "builder-1",
   "public": {
-    "domain_name": "foreman.clientco.example",
+    "domain_name": "foreman.example.org",
     "certificate_arn": "arn:aws:acm:us-east-1:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
     "allowed_cidrs": ["203.0.113.0/24"],
     "identity": {
       "kind": "google_workspace",
-      "hosted_domain": "clientco.example",
+      "hosted_domain": "example.org",
       "client_id": "123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com",
       "client_secret_secret": "arn:aws:secretsmanager:us-east-1:123456789012:secret:example/foreman-google-client-AbCdEf"
     }

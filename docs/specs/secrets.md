@@ -58,7 +58,7 @@ one with `secret set NAME`, then `fffactory apply`
 
 `foreman-google-client` is the client secret of the Google OAuth client a
 [public foreman](instance-configuration.md#public-foreman) signs its users in
-through: an Internal client in the client team's own Google Cloud
+through: an Internal client in the hosted domain's own Google Cloud
 organization ([decision 0004](../decisions/0004-public-foreman.md)), whose ID
 is `foreman.public.identity.client_id`. It belongs to the whole factory, so
 it takes no `--host`, and only a factory.json declaring `foreman.public`

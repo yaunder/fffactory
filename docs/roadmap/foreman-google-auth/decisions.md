@@ -2,14 +2,14 @@
 
 ✓ Network reach (revised 2026-12-21)
    Chose: a public endpoint in this plan, built from AWS resources in the factory's own Terraform, behind clear protection.
-   Rationale: the client team must reach it off our tailnet; deferring it would ship a Google sign-in nobody outside can use.
+   Rationale: external users must reach it off our tailnet; deferring it would ship a Google sign-in nobody outside can use.
    Rejected alternatives:
-     - stay on the tailnet, public later: earlier choice, reversed by the user; the client team would have to join our tailnet.
+     - stay on the tailnet, public later: earlier choice, reversed by the user; external users would have to join our tailnet.
      - Tailscale Funnel: not AWS; exposure outside the factory's own reviewed Terraform plan.
 
 ✓ Session persistence
    Chose: fastmcp's in-memory token storage and auto-generated signing key; every foreman restart (every apply) signs users out.
-   Rationale: acceptable for a first client; avoids two more secrets.
+   Rationale: acceptable at first use; avoids two more secrets.
    Rejected alternatives:
      - signing/encryption keys in Secrets Manager: more secrets and IAM now. Leave a TODO(re-evaluate when re-sign-in after apply is a complaint, or before public exposure).
 
@@ -27,13 +27,13 @@
    Accepted risk: an agent on a worker can reach the public URL over the internet; it still needs a Google token from an accepted domain, which no worker holds.
 
 ✓ Who may sign in
-   Chose: one `hosted_domain` (the client's Workspace primary domain), checked against Google's `hd` claim, case-insensitively; no email allowlist. Personal accounts (no `hd`) and other Workspaces are refused on every request.
-   Rationale: the operator holds an account in the client's domain, so one domain serves client and operator; anything more is overkill now.
+   Chose: one `hosted_domain` (the Workspace's primary domain), checked against Google's `hd` claim, case-insensitively; no email allowlist. Personal accounts (no `hd`) and other Workspaces are refused on every request.
+   Rationale: the operator holds an account in the hosted domain, so one domain serves external users and operator; anything more is overkill now.
    Rejected alternatives:
-     - list of domains: not needed while the operator signs in with a client-domain account. A later change from one domain to a list changes meaning and needs a new schema version: accepted.
-     - optional email allowlist: overkill; access is managed in the client's Workspace.
+     - list of domains: not needed while the operator signs in with an account of the hosted domain. A later change from one domain to a list changes meaning and needs a new schema version: accepted.
+     - optional email allowlist: overkill; access is managed in the hosted domain's Workspace.
      - Google groups: Directory API and delegated admin, a heavy ask.
-     - email-suffix check: a personal Google account can carry a client-domain address; `hd` is the only safe signal.
+     - email-suffix check: a personal Google account can carry an address in the hosted domain; `hd` is the only safe signal.
 
 ✓ Public front door
    Chose: internet-facing ALB, HTTPS listener with an ACM certificate (TLS 1.2+ policy), AWS WAF web ACL attached, forwarding only the MCP and OAuth paths (404 otherwise) over HTTP to the foreman's private VPC address; the hosts' security group admits that port from the ALB's security group alone. Idle timeout raised for streamable HTTP.
@@ -53,9 +53,9 @@
 
 ✓ Network protection beyond auth
    Chose: a WAF baseline on every public foreman (AWS managed common, known-bad-inputs and IP-reputation rule groups, plus a generous per-IP rate-based rule, about 1000 requests / 5 min), and an optional `allowed_cidrs` list in factory.json that, when set, blocks every other source.
-   Rationale: remote Workspace users work by default; a client with stable egress can lock it down per factory.
+   Rationale: remote Workspace users work by default; users with stable egress can lock it down per factory.
    Rejected alternatives:
-     - WAF baseline only: no network restriction for a client that wants one.
+     - WAF baseline only: no network restriction for a factory that wants one.
      - allowlist required: breaks remote users without a VPN; blocks deployment until egress ranges are known.
    Carried into the plan to verify (not open): the common rule set's 8 KB body-size rule against real MCP and OAuth traffic; the rate limit against a real client's request pattern.
    Deferred with a marker: WAF logging off, TODO(re-evaluate when an incident needs request forensics).
@@ -69,9 +69,9 @@
 
 ✓ Tailnet path under public mode
    Chose: two listeners. The tailnet listener and its rule stay unchanged; a public foreman also listens on its private VPC address (one explicit address, never a wildcard) for the ALB, under the Google rule. Same three read-only tools on both. The authorization rule is chosen per listener, not per factory.
-   Rationale: operators, outside the client's domain, keep access; the install's health check and the tested tailnet path are untouched.
+   Rationale: operators, outside the hosted domain, keep access; the install's health check and the tested tailnet path are untouched.
    Rejected alternatives:
-     - public replaces tailnet: operators need accounts in the client's domain; drops a tested path.
+     - public replaces tailnet: operators need accounts in the hosted domain; drops a tested path.
      - one wildcard listener, rule by arrival address: gives up "listens on one address", leaving the host's public IP to the security group alone.
    Marker: TODO(re-evaluate when operators can sign in on the public listener): remove the tailnet listener. The user intends to retire it.
 
@@ -89,8 +89,8 @@
      - drop the refusal on the public listener: gives up a protection `/mcp` does not need to lose.
 
 ✓ OAuth client ownership
-   Chose: an Internal OAuth client in the client's Google Cloud organization; its ID goes in factory.json and its secret to Secrets Manager via `fffactory secret set`. Redirect URI registered: https://<domain name>/oauth/callback.
-   Rationale: Google itself then admits only the client's Workspace, a second gate in front of our `hd` check.
+   Chose: an Internal OAuth client in the hosted domain's Google Cloud organization; its ID goes in factory.json and its secret to Secrets Manager via `fffactory secret set`. Redirect URI registered: https://<domain name>/oauth/callback.
+   Rationale: Google itself then admits only the hosted domain's Workspace, a second gate in front of our `hd` check.
    Rejected alternatives:
      - External client owned by us: any Google account reaches the consent page; only needed for a second domain, which was declined.
 
@@ -113,3 +113,29 @@
    Rationale: the user's goal is pluggable auth; one field now avoids a schema migration later (fastmcp already ships an Azure provider).
    Rejected alternatives:
      - fixed `foreman.public.google` object: simpler today; a second provider would change meaning and need a new schema version.
+
+## Revisited by the foreman-public-hardening plan (2026-12-23)
+
+The foreman-public-hardening plan (`docs/roadmap/foreman-public-hardening/`,
+epic #250, [decision 0005](../../decisions/0005-foreman-roles.md)) responds to
+the security review of the public listener.
+
+✓ Network reach (revises the choice above)
+   Now: external users reach the foreman over the tailnet, invited with Tailscale's external-user
+   invite, as readers. The public listener stays available, off until a factory declares
+   `foreman.public`.
+
+✓ Who may sign in (refines the choice above)
+   Now: every account the hosted domain signs in is a reader, served the four reads and no tool that
+   acts, whatever its email; operators act over the tailnet alone.
+
+✓ Tailnet path under public mode (revises the marker above)
+   Now: the tailnet listener is where operators act, so it stays. Its marker became
+   `TODO(re-evaluate when an operator must act without the tailnet): let a public caller be an
+   operator, and remove the tailnet listener`.
+
+✓ Network protection beyond auth (extends the choice above)
+   Now: the foreman keeps at most 200 client registrations from its start, and the WAF limits each
+   source to 100 requests to `/oauth/` paths in 5 minutes, before the general limit. The geo
+   allowlist and the anonymous-IP rule group are deferred:
+   `TODO(re-evaluate when a factory turns on foreman.public)`.

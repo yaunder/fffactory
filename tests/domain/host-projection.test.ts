@@ -37,12 +37,12 @@ const CERTIFICATE =
 
 /** factory.json's `foreman.public`, every field set. */
 const PUBLIC: PublicForeman = {
-  domain_name: "foreman.clientco.com",
+  domain_name: "foreman.example.org",
   certificate_arn: CERTIFICATE,
   allowed_cidrs: ["203.0.113.0/24", "198.51.100.0/24"],
   identity: {
     kind: "google_workspace",
-    hosted_domain: "clientco.com",
+    hosted_domain: "example.org",
     client_id: "1234-abc.apps.googleusercontent.com",
     client_secret_secret: arn("foreman-google-client"),
   },
@@ -697,11 +697,11 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
         foreman: { host: "builder-2" as HostKey, public: PUBLIC },
       };
       const TOLD = {
-        domain_name: "foreman.clientco.com",
+        domain_name: "foreman.example.org",
         allowed_cidrs: ["203.0.113.0/24", "198.51.100.0/24"],
         identity: {
           kind: "google_workspace" as const,
-          hosted_domain: "clientco.com",
+          hosted_domain: "example.org",
           client_id: "1234-abc.apps.googleusercontent.com",
           client_secret_secret: arn("foreman-google-client"),
         },

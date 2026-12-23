@@ -25,8 +25,8 @@ export const WORKSPACE_CLAIMS = {
   iss: "https://accounts.google.com",
   aud: "1234-abc.apps.googleusercontent.com",
   sub: "1234567890",
-  hd: "clientco.com",
-  email: "dana@clientco.com",
+  hd: "example.org",
+  email: "dana@example.org",
   email_verified: true,
 } as const;
 

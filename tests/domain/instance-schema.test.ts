@@ -15,11 +15,11 @@ const CERTIFICATE =
   "arn:aws:acm:us-east-1:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b";
 const IDENTITY = {
   kind: "google_workspace",
-  hosted_domain: "clientco.com",
+  hosted_domain: "example.org",
   client_id: "1234-abc.apps.googleusercontent.com",
 };
 const PUBLIC = {
-  domain_name: "foreman.clientco.com",
+  domain_name: "foreman.example.org",
   certificate_arn: CERTIFICATE,
   identity: IDENTITY,
 };
@@ -204,7 +204,7 @@ const invalid: Record<string, unknown>[] = [
   publicForeman({ domain_name: undefined }),
   publicForeman({ certificate_arn: undefined }),
   publicForeman({ identity: undefined }),
-  publicForeman({ domain_name: "Foreman.ClientCo.com" }),
+  publicForeman({ domain_name: "Foreman.Example.org" }),
   publicForeman({ domain_name: "203.0.113.7" }),
   publicForeman({ domain_name: "foreman" }),
   publicForeman({ certificate_arn: ARN }),
@@ -217,7 +217,7 @@ const invalid: Record<string, unknown>[] = [
   publicForeman({ identity: { ...IDENTITY, kind: "google" } }),
   publicForeman({ identity: { ...IDENTITY, kind: undefined } }),
   publicForeman({ identity: { ...IDENTITY, hosted_domain: undefined } }),
-  publicForeman({ identity: { ...IDENTITY, hosted_domain: "ClientCo.com" } }),
+  publicForeman({ identity: { ...IDENTITY, hosted_domain: "Example.org" } }),
   publicForeman({ identity: { ...IDENTITY, client_id: undefined } }),
   publicForeman({ identity: { ...IDENTITY, client_id: "1234-abc" } }),
   publicForeman({ identity: { ...IDENTITY, client_secret_secret: "GOCSPX-pasted" } }),

@@ -323,12 +323,12 @@ describe("the foreman's configuration from the host projection (host protocol §
   const CLIENT_SECRET =
     "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf" as SecretReference;
   const PUBLIC = {
-    domain_name: "foreman.clientco.com",
+    domain_name: "foreman.example.org",
     certificate_arn: CERTIFICATE,
     allowed_cidrs: ["203.0.113.0/24"],
     identity: {
       kind: "google_workspace",
-      hosted_domain: "clientco.com",
+      hosted_domain: "example.org",
       client_id: "1234-abc.apps.googleusercontent.com",
       client_secret_secret: CLIENT_SECRET,
     },
@@ -346,11 +346,11 @@ describe("the foreman's configuration from the host projection (host protocol §
     const configured = foremanConfigurationOf(projection);
     if (configured.kind !== "configured") throw new Error("expected a configuration");
     expect(configured.configuration.public).toEqual({
-      domain_name: "foreman.clientco.com",
+      domain_name: "foreman.example.org",
       allowed_cidrs: ["203.0.113.0/24"],
       identity: {
         kind: "google_workspace",
-        hosted_domain: "clientco.com",
+        hosted_domain: "example.org",
         client_id: "1234-abc.apps.googleusercontent.com",
         client_secret_secret: CLIENT_SECRET,
       },

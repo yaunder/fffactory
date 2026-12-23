@@ -661,7 +661,7 @@ describe("fffactory status --json", () => {
 const PUBLIC = JSON.parse(await Bun.file("examples/factory-public-foreman.json").text());
 
 describe("fffactory status, a public foreman (status §Foreman)", () => {
-  const DOMAIN = "foreman.clientco.example";
+  const DOMAIN = "foreman.example.org";
   const TARGET = "example-foreman-1234567890.us-east-1.elb.amazonaws.com";
   /** What builder-1 is told of its public foreman: factory.json's settings but the certificate. */
   const { certificate_arn: _certificate, ...told } = PUBLIC.foreman.public;

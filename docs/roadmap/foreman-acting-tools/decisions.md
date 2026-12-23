@@ -121,3 +121,20 @@ intends to retire the tailnet listener later
    Rejected alternatives:
      - tailnet listener only: blocks #237's plan to retire the tailnet listener; the user wants every tool open.
      - an operator email list in factory.json: a field #237 declined; roles are the intended shape.
+
+## Revisited by the foreman-public-hardening plan (2026-12-23)
+
+The foreman-public-hardening plan (`docs/roadmap/foreman-public-hardening/`,
+epic #250, [decision 0005](../../decisions/0005-foreman-roles.md)) gives the
+foreman roles, so the accepted risk above no longer holds.
+
+✓ Acting tools on the public listener (revises the choice above)
+   Now: the foreman serves each caller by role. A reader, every admitted caller by default, is served
+   the four reads; an operator, a tailnet login factory.json's `foreman.operators` names, also the three
+   that act. Every caller on the public listener is a reader. The roles marker is resolved;
+   the deferrals are 0005's (an approver role, a public caller as operator).
+
+✓ Action log contents (extends the choice above)
+   Now: every call is logged, reads and refusals included, each line with the caller's identity and
+   role (log version 2); the foreman rotates it at 10 MiB, keeping four. Text is still length and
+   SHA-256 alone.

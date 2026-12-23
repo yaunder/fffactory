@@ -5,7 +5,7 @@
  * carry the `hd` claim of Google's ID token equal to the factory's hosted domain, compared without
  * case, and a verified email, which is the accepted login, handed on as a `google_workspace`
  * identity (`CallerIdentity`) for the action log. A personal account has no `hd`; an email suffix
- * is never the check, since a personal account can carry a client-domain address.
+ * is never the check, since a personal account can carry an address in the hosted domain.
  * Reasons are fffactory's words, never Google's, a claim's or an error's, and name no domain.
  *
  * `googleSignIn` is the adapter: fastmcp's `GoogleProvider`, an OAuth proxy in front of Google,

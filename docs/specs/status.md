@@ -186,8 +186,8 @@ Terraform is never run and nothing of it is shown: the report is what it was.
 Foreman: builder-1 · service active · reads 2/2 workers
   Tick: none yet · timer not enabled, inactive, no next run
   Operators: none named · nobody can act through the foreman
-  Public: foreman.clientco.example · CNAME target example-foreman-1234567890.us-east-1.elb.amazonaws.com
-  Next: Point a CNAME record for foreman.clientco.example at example-foreman-1234567890.us-east-1.elb.amazonaws.com, unless one already does: fffactory never reads or changes DNS.
+  Public: foreman.example.org · CNAME target example-foreman-1234567890.us-east-1.elb.amazonaws.com
+  Next: Point a CNAME record for foreman.example.org at example-foreman-1234567890.us-east-1.elb.amazonaws.com, unless one already does: fffactory never reads or changes DNS.
 ```
 
 The `Public:` line and its `Next:` follow the foreman's other lines, its

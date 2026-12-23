@@ -314,7 +314,7 @@ standalone `ffflow-task` issue, under no epic, is dispatched the same way with
 | `fffactory doctor` | Check workstation prerequisites and configuration. |
 | `fffactory plan` | Review proposed changes without applying them. |
 | `fffactory apply` | Review and apply a plan under the factory-wide lock. |
-| `fffactory status` | Read worker readiness, dispatch state, each worker's agents (working, needing input, finished, failed, stopped), and the foreman: its service and which workers it reads. |
+| `fffactory status` | Read worker readiness, dispatch state, each worker's agents (working, needing input, finished, failed, stopped), and the foreman: its service, which workers it reads and its operators. |
 | `fffactory worker inspect [KEY]` | See, changing nothing, whether `fffactory worker terminate` would remove each worker without `--force`: its verdict, what terminate would refuse it for, and every agent a removal would end. `--json` prints a versioned document; exits 2 when any worker would be refused. |
 | `fffactory worker stop\|start KEY` | Stop an idle worker's instance to save compute, or start it again. |
 | `fffactory worker terminate KEY` | Remove a worker: a reviewed Terraform plan destroys its instance, factory.json no longer declares it (nor the foreman, when placed on it: the review says so, and the factory has no foreman until you place one; a public foreman's host is refused until you move `foreman.host` and apply), and its Tailscale devices are deleted. The last worker too: the factory keeps its network and state until `fffactory teardown`, and a replacement of another size is declared and created with `fffactory apply`. With `--keep`, destroy only the instance and devices, keeping the host so the next `fffactory apply` creates it afresh. Needs the Tailscale admin client (`fffactory secret set tailscale-admin-client`). |
@@ -329,8 +329,11 @@ state, release or AWS account invalidates it: plan again. See [plan and apply](d
 
 - [Machine onboarding](MACHINE_ONBOARDING.md) — full setup, expected results,
   recovery and upgrades.
-- [Make the foreman public](MACHINE_ONBOARDING.md#14-make-the-foreman-public-optional) —
-  a client team reads it from the internet, signing in with Google Workspace.
+- [Invite external users](MACHINE_ONBOARDING.md#14-invite-external-users-optional) —
+  they read the foreman over the tailnet; only the operators factory.json
+  names act.
+- [Make the foreman public](MACHINE_ONBOARDING.md#15-make-the-foreman-public-optional) —
+  external users read it from the internet, signing in with Google Workspace.
 - [Software development lifecycle](SDLC.md) — planning, readiness, dispatch
   and worktree ownership.
 - [v2 design](docs/designs/fffactory-v2.md) and [specifications](docs/specs/) —

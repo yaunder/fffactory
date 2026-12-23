@@ -21,7 +21,7 @@ foreman can read every target's runs
 as read-only MCP tools ([§The MCP surface](#the-mcp-surface)), beside tools
 that act on an agent ([§The tools that act](#the-tools-that-act)), each call
 logged ([§The action log](#the-action-log)), to a user's device on the tailnet
-and, for a public foreman, to an account of the client's Google Workspace
+and, for a public foreman, to an account of the hosted domain's Google Workspace
 ([§Authorization](#authorization)). Apply
 installs its service on that host
 ([host protocol §The foreman step](host-protocol.md#the-foreman-step)) and
@@ -183,11 +183,11 @@ also carries `public`, first, before `dispatch`, as factory.json orders them:
 
 ```json
 "public": {
-  "domain_name": "foreman.clientco.com",
+  "domain_name": "foreman.example.org",
   "allowed_cidrs": ["203.0.113.0/24"],
   "identity": {
     "kind": "google_workspace",
-    "hosted_domain": "clientco.com",
+    "hosted_domain": "example.org",
     "client_id": "1234-abc.apps.googleusercontent.com",
     "client_secret_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf"
   }
@@ -1140,7 +1140,7 @@ tailscaled cannot name. In order:
   account is refused; the foreman answers its Workspace's only`; another,
   however it ends: `an account outside the factory's Google Workspace is
   refused`. An email's suffix is never the check: a personal account can
-  carry a client-domain address;
+  carry an address in the hosted domain;
 - its `email_verified` claim must be the boolean `true` and its `email` a
   string, which is the accepted login, handed on as the caller's identity,
   `{ "kind": "google_workspace", "login": EMAIL }`, as the tailnet rule hands

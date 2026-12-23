@@ -69,7 +69,7 @@ function instance(overrides: Record<string, unknown> = {}): FactoryInstance {
 /** This release's Terraform tree, as the CLI materializes it. */
 const TERRAFORM = "/cache/releases/0.1.0/terraform";
 const PUBLIC_EXAMPLE = JSON.parse(await Bun.file("examples/factory-public-foreman.json").text());
-const DOMAIN = "foreman.clientco.example";
+const DOMAIN = "foreman.example.org";
 const TARGET = "example-foreman-1234567890.us-east-1.elb.amazonaws.com";
 
 /** The two-host factory with its foreman public, as `examples/factory-public-foreman.json`. */

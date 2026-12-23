@@ -201,7 +201,7 @@ describe("status's tick line (status §Foreman)", () => {
 });
 
 describe("a public foreman's endpoint under its lines (status §Foreman)", () => {
-  const DOMAIN = "foreman.clientco.example";
+  const DOMAIN = "foreman.example.org";
   const TARGET = "example-foreman-1234567890.us-east-1.elb.amazonaws.com";
   const HEAD = "Foreman: builder-1 · service active · reads 0/0 workers";
 

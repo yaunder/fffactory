@@ -685,10 +685,10 @@ describe("where it listens (foreman §The MCP surface)", () => {
 });
 
 const PUBLIC: ConfiguredPublic = {
-  domain_name: "foreman.clientco.com",
+  domain_name: "foreman.example.org",
   identity: {
     kind: "google_workspace",
-    hosted_domain: "clientco.com",
+    hosted_domain: "example.org",
     client_id: "1234-abc.apps.googleusercontent.com",
     client_secret_secret:
       "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf" as SecretReference,
@@ -711,7 +711,7 @@ async function publicServing(
     reads,
     acts,
     log: fakeLog().log,
-    authorize: authorize?.(signIn) ?? googleWorkspaceAuthorization(signIn.sessions, "clientco.com"),
+    authorize: authorize?.(signIn) ?? googleWorkspaceAuthorization(signIn.sessions, "example.org"),
     operators,
     host: "127.0.0.2",
     port,
@@ -850,17 +850,17 @@ describe("the public listener (foreman §The MCP surface, §Authorization)", () 
     const resource = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
     expect(resource.status).toBe(200);
     expect(await resource.json()).toEqual({
-      authorization_servers: ["https://foreman.clientco.com"],
-      resource: "https://foreman.clientco.com/mcp",
+      authorization_servers: ["https://foreman.example.org"],
+      resource: "https://foreman.example.org/mcp",
       scopes_supported: ["openid", "profile", "email"],
     });
     const server = await fetch(`${base}/.well-known/oauth-authorization-server`);
     expect(server.status).toBe(200);
     expect(await server.json()).toMatchObject({
-      issuer: "https://foreman.clientco.com",
-      authorization_endpoint: "https://foreman.clientco.com/oauth/authorize",
-      registration_endpoint: "https://foreman.clientco.com/oauth/register",
-      token_endpoint: "https://foreman.clientco.com/oauth/token",
+      issuer: "https://foreman.example.org",
+      authorization_endpoint: "https://foreman.example.org/oauth/authorize",
+      registration_endpoint: "https://foreman.example.org/oauth/register",
+      token_endpoint: "https://foreman.example.org/oauth/token",
       code_challenge_methods_supported: ["S256"],
     });
   });
@@ -886,7 +886,7 @@ describe("the public listener (foreman §The MCP surface, §Authorization)", () 
     const response = await initialize(url);
     expect(response.status).toBe(401);
     expect(response.headers.get("www-authenticate")).toContain(
-      'resource_metadata="https://foreman.clientco.com/.well-known/oauth-protected-resource/mcp"',
+      'resource_metadata="https://foreman.example.org/.well-known/oauth-protected-resource/mcp"',
     );
     const body = (await response.json()) as { error: { message: string } };
     expect(body.error.message).toBe(NOT_SIGNED_IN);
@@ -899,9 +899,9 @@ describe("the public listener (foreman §The MCP surface, §Authorization)", () 
     const requests: AuthorizationRequest[] = [];
     const { url } = await publicServing(() => async (request) => {
       requests.push(request);
-      return { ok: true, identity: { kind: "google_workspace", login: "dana@clientco.com" } };
+      return { ok: true, identity: { kind: "google_workspace", login: "dana@example.org" } };
     });
-    const response = await initialize(url, { origin: "https://foreman.clientco.com" });
+    const response = await initialize(url, { origin: "https://foreman.example.org" });
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({
       jsonrpc: "2.0",
@@ -2229,7 +2229,7 @@ describe("the compiled server (foreman §The MCP surface)", () => {
       const base = `http://127.0.0.2:${publicPort}`;
       const metadata = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
       expect(((await metadata.json()) as { resource: string }).resource).toBe(
-        "https://foreman.clientco.com/mcp",
+        "https://foreman.example.org/mcp",
       );
       expect((await initialize(`${base}/mcp`)).status).toBe(401);
     } finally {

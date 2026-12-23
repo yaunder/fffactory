@@ -34,7 +34,7 @@ import {
   WORKSPACE_CLAIMS,
 } from "../support/google-sign-in";
 
-const HOSTED_DOMAIN = "clientco.com";
+const HOSTED_DOMAIN = "example.org";
 /** A message a failing source might carry, which must never reach a reason. */
 const LEAKY = "token storage failed: Bearer ya29.hunter2";
 
@@ -60,7 +60,7 @@ function sessions(held: Readonly<Record<string, SignedIn>>) {
 }
 
 const claims = (fields: Readonly<Record<string, unknown>>): SignedIn => ({
-  claims: { sub: "1234567890", email: "dana@clientco.com", email_verified: true, ...fields },
+  claims: { sub: "1234567890", email: "dana@example.org", email_verified: true, ...fields },
 });
 
 const OTHER_WORKSPACE = "an account outside the factory's Google Workspace is refused";
@@ -69,27 +69,27 @@ const UNVERIFIED = "an account without an email Google has verified is refused";
 /** The accepted login, handed on as the caller's identity for the action log. */
 const DANA: Authorization = {
   ok: true,
-  identity: { kind: "google_workspace", login: "dana@clientco.com" },
+  identity: { kind: "google_workspace", login: "dana@example.org" },
 };
 
 describe("Google Workspace identity (foreman §Authorization)", () => {
   const { asked, source } = sessions({
-    right: claims({ hd: "clientco.com" }),
-    cased: claims({ hd: "ClientCo.COM" }),
+    right: claims({ hd: "example.org" }),
+    cased: claims({ hd: "Example.ORG" }),
     other: claims({ hd: "elsewhere.com", email: "eve@elsewhere.com" }),
-    personal: claims({ email: "dana.clientco.com@gmail.com" }),
-    unverified: claims({ hd: "clientco.com", email_verified: false }),
+    personal: claims({ email: "dana.example.org@gmail.com" }),
+    unverified: claims({ hd: "example.org", email_verified: false }),
     unstated: (() => {
-      const { email_verified: _, ...rest } = claims({ hd: "clientco.com" }).claims ?? {};
+      const { email_verified: _, ...rest } = claims({ hd: "example.org" }).claims ?? {};
       return { claims: rest };
     })(),
-    stringly: claims({ hd: "clientco.com", email_verified: "true" }),
+    stringly: claims({ hd: "example.org", email_verified: "true" }),
     emailless: (() => {
-      const { email: _, ...rest } = claims({ hd: "clientco.com" }).claims ?? {};
+      const { email: _, ...rest } = claims({ hd: "example.org" }).claims ?? {};
       return { claims: rest };
     })(),
     claimless: {},
-    suffixed: claims({ hd: "evilclientco.com", email: "mallory@evilclientco.com" }),
+    suffixed: claims({ hd: "evilexample.org", email: "mallory@evilexample.org" }),
   });
   const authorize = googleWorkspaceAuthorization(source, HOSTED_DOMAIN);
 
@@ -99,7 +99,7 @@ describe("Google Workspace identity (foreman §Authorization)", () => {
 
   test("compares the hosted domain without case, either side", async () => {
     expect(await authorize(bearing("cased"))).toEqual(DANA);
-    const upper = googleWorkspaceAuthorization(source, "CLIENTCO.com");
+    const upper = googleWorkspaceAuthorization(source, "EXAMPLE.org");
     expect(await upper(bearing("right"))).toEqual(DANA);
   });
 
@@ -137,7 +137,7 @@ describe("Google Workspace identity (foreman §Authorization)", () => {
   test("never names the hosted domain, a claim or a token in a reason", async () => {
     for (const token of ["other", "personal", "unverified", "suffixed", "failing"]) {
       const text = JSON.stringify(await authorize(bearing(token)));
-      for (const value of ["clientco", "elsewhere", "gmail", "dana", "ya29"])
+      for (const value of ["example.org", "elsewhere", "gmail", "dana", "ya29"])
         expect(text).not.toContain(value);
     }
   });
@@ -151,7 +151,7 @@ describe("Google Workspace identity (foreman §Authorization)", () => {
 });
 
 const PUBLIC: ConfiguredPublic = {
-  domain_name: "foreman.clientco.com",
+  domain_name: "foreman.example.org",
   identity: {
     kind: "google_workspace",
     hosted_domain: HOSTED_DOMAIN,
@@ -209,12 +209,12 @@ async function signingIn(
       code_challenge_method: "S256",
       state: "client-state",
     },
-    new Request("https://foreman.clientco.com/oauth/authorize"),
+    new Request("https://foreman.example.org/oauth/authorize"),
   );
   const cookie = (consent.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
   const transaction = /name="transaction_id" value="([^"]+)"/.exec(await consent.text())?.[1] ?? "";
   const toGoogle = await proxy.handleConsent(
-    new Request("https://foreman.clientco.com/oauth/consent", {
+    new Request("https://foreman.example.org/oauth/consent", {
       method: "POST",
       headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ transaction_id: transaction, action: "approve" }),
@@ -223,7 +223,7 @@ async function signingIn(
   const toward = new URL(toGoogle.headers.get("location") ?? "");
   const back = await proxy.handleCallback(
     new Request(
-      `https://foreman.clientco.com/oauth/callback?code=google-code&state=${toward.searchParams.get("state")}`,
+      `https://foreman.example.org/oauth/callback?code=google-code&state=${toward.searchParams.get("state")}`,
       { headers: { cookie } },
     ),
   );
@@ -243,8 +243,8 @@ describe("fastmcp's GoogleProvider, the adapter (foreman §Authorization)", () =
     const { signIn, accessToken } = await signedInThrough(WORKSPACE_CLAIMS);
     const signedIn = await signIn.sessions.session(bearing(accessToken));
     expect(signedIn?.claims).toMatchObject({
-      hd: "clientco.com",
-      email: "dana@clientco.com",
+      hd: "example.org",
+      email: "dana@example.org",
       email_verified: true,
     });
     const authorize = googleWorkspaceAuthorization(signIn.sessions, HOSTED_DOMAIN);
@@ -265,7 +265,7 @@ describe("fastmcp's GoogleProvider, the adapter (foreman §Authorization)", () =
     );
     expect(google.searchParams.get("client_id")).toBe("1234-abc.apps.googleusercontent.com");
     expect(google.searchParams.get("redirect_uri")).toBe(
-      "https://foreman.clientco.com/oauth/callback",
+      "https://foreman.example.org/oauth/callback",
     );
     expect(google.searchParams.get("scope")).toBe("openid profile email");
     expect(google.toString()).not.toContain(CLIENT_SECRET);
