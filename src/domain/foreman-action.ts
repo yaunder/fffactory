@@ -1,15 +1,25 @@
 /**
- * The foreman's action log (`docs/specs/foreman.md` §The action log): one JSON line for each call
- * of an acting tool, refused calls included: when, who the authorization seam accepted, the tool,
- * target and agent, how it ended, and what the tool was given, any text only as its length and
- * SHA-256, never the text itself. The writer holds every field to the reader's rule (the enumerated
- * ones, tool, outcome, identity kind and decision, by their types), so every line it writes reads
- * back. A `reason` is held only to `SENTENCE`, printable ASCII of at most 400
- * characters: keeping it to fffactory's own words, never quoting caller-supplied text or Paseo's
- * messages apart from IDs that passed their format check, is the caller's duty. Pure: the SHA-256
- * is given (`Sha256`); `host/foreman-actions.ts` appends the line.
+ * The foreman's action log (`docs/specs/foreman.md` §The action log): one JSON line for each tool
+ * call, reads included, done, refused and failed alike: when, who the authorization seam accepted
+ * and its role (`foreman-role.ts`), the tool, and for a tool that acts its target and agent, how it
+ * ended, and what the tool was given, any text only as its length and SHA-256, never the text
+ * itself. The writer holds every field to the reader's rule (the enumerated ones, role, tool,
+ * outcome, identity kind and decision, by their types), so every line it writes reads back. A
+ * `reason` is held only to `SENTENCE`, printable ASCII of at most 400 characters: keeping it to
+ * fffactory's own words, never quoting caller-supplied text or Paseo's messages apart from IDs
+ * that passed their format check, is the caller's duty. Pure: the SHA-256 is given (`Sha256`);
+ * `host/foreman-actions.ts` appends the line.
  */
 import type { Sha256 } from "./host-projection";
+import {
+  type ActingTool,
+  FOREMAN_TOOL_NAMES,
+  type ForemanTool,
+  isReadTool,
+  type ReadTool,
+  ROLES,
+  type Role,
+} from "./foreman-role";
 import { isLogin, parseHostKey } from "./instance";
 import {
   type DocumentParse,
@@ -27,9 +37,10 @@ import { isRequestId } from "./run";
 
 /**
  * The action log's own version, each line's `protocol_version`: apart from the host protocol's, so
- * a host protocol change leaves the lines already written readable. Adding a field keeps it.
+ * a host protocol change leaves the lines already written readable. Adding a field keeps it;
+ * widening what one may hold bumps it, as 2 widened `tool` to every tool, adding `role`.
  */
-export const ACTION_LOG_VERSION = 1;
+export const ACTION_LOG_VERSION = 2;
 
 /**
  * How the caller was identified: the tailnet's login of a user's device on the tailnet listener,
@@ -53,10 +64,6 @@ export interface LoggedIdentity {
 /** A reason that is not a `SENTENCE`, as a line records it in its place. */
 export const UNRECORDED_REASON = "the reason could not be recorded";
 
-/** The tools that act, the only ones logged. */
-export const ACTING_TOOLS = ["send_prompt", "stop_agent", "answer_permission"] as const;
-export type ActingTool = (typeof ACTING_TOOLS)[number];
-
 /** How a call ended: done, or refused before acting, failed, or unknown, each with why. */
 export const ACTION_OUTCOMES = ["done", "refused", "failed", "unknown"] as const;
 export type ActionOutcome = (typeof ACTION_OUTCOMES)[number];
@@ -64,6 +71,13 @@ export type ActionOutcome = (typeof ACTION_OUTCOMES)[number];
 export type ActionEnd =
   | { readonly outcome: "done" }
   | { readonly outcome: "refused" | "failed" | "unknown"; readonly reason: string };
+
+/** How a read ended: done, or failed with why; a read is never refused, and acts on nothing. */
+export const READ_OUTCOMES = ["done", "failed"] as const;
+
+export type ReadEnd =
+  | { readonly outcome: "done" }
+  | { readonly outcome: "failed"; readonly reason: string };
 
 /** A text as the log keeps it: its length in UTF-8 bytes and the SHA-256 of those bytes. */
 export interface TextDigest {
@@ -87,20 +101,30 @@ export type ToolCall =
       readonly message?: TextDigest;
     };
 
-/**
- * One call: when, by the foreman's clock, who, on which target and agent, and how it ended. A
- * target, agent, request or login that is not of its form is null, and a reason that is not a
- * `SENTENCE` is `UNRECORDED_REASON`: each field is written as given only once it meets the
- * reader's rule. A `SENTENCE` is still any printable ASCII: that a reason is fffactory's own words
- * is the caller's to keep.
- */
-export type ForemanAction = {
+/** When a call ended, by the foreman's clock, who made it, and its role. */
+interface Called {
   readonly at: Date;
   readonly identity: CallerIdentity | LoggedIdentity;
+  readonly role: Role;
+}
+
+/** A read's call: its tool and how it ended, given nothing. */
+export type ReadAction = Called & { readonly tool: ReadTool } & ReadEnd;
+
+/** A call of a tool that acts: on which target and agent, what it was given, how it ended. */
+export type ActingAction = Called & {
   readonly target: string | null;
   readonly agent: string | null;
 } & ToolCall &
   ActionEnd;
+
+/**
+ * One call. A target, agent, request or login that is not of its form is null, and a reason that
+ * is not a `SENTENCE` is `UNRECORDED_REASON`: each field is written as given only once it meets
+ * the reader's rule. A `SENTENCE` is still any printable ASCII: that a reason is fffactory's own
+ * words is the caller's to keep.
+ */
+export type ForemanAction = ReadAction | ActingAction;
 
 /** An agent's or a request's ID as a line may carry it: printable ASCII, no blanks, bounded. */
 const isIdentifier = (value: unknown): value is string =>
@@ -131,7 +155,8 @@ const writtenTime = (at: Date): string => Date.prototype.toISOString.call(at);
 interface ActionFields {
   readonly at: Date;
   readonly identity: CallerIdentity | LoggedIdentity;
-  readonly tool: ActingTool;
+  readonly role: Role;
+  readonly tool: ForemanTool;
   readonly target: string | null;
   readonly agent: string | null;
   readonly outcome: ActionOutcome;
@@ -142,7 +167,7 @@ interface ActionFields {
   readonly message?: TextDigest;
 }
 
-/** What the tool was given, field by field, so nothing else of a call reaches the line. */
+/** What a tool that acts was given, field by field, so nothing else of a call reaches the line. */
 function callFields(
   tool: ActingTool,
   {
@@ -169,23 +194,33 @@ function callFields(
 /**
  * One line of the log: its fields in order, built field by field, each read from `action` once
  * and held to `parseForemanAction`'s rule, so what is checked is what is written, with one final
- * newline. Throws, building no line, when `at` is not a valid `Date` or a text's digest is not a
- * byte count and a lowercase SHA-256.
+ * newline. A read's line carries no target, agent or arguments: a read is given none. Throws,
+ * building no line, when `at` is not a valid `Date` or a text's digest is not a byte count and a
+ * lowercase SHA-256.
  */
 export function foremanActionLine(action: ForemanAction): string {
-  const { at, identity, tool, target, agent, outcome, reason, text, request, decision, message } =
-    action as ActionFields;
+  const fields = action as ActionFields;
+  const { at, identity, role, tool, outcome, reason } = fields;
   const { kind, login } = identity;
+  const read = isReadTool(tool);
+  const { target, agent, text, request, decision, message } = read
+    ? ({} as Partial<ActionFields>)
+    : fields;
   const document = {
     protocol_version: ACTION_LOG_VERSION,
     at: writtenTime(at),
     identity: { kind, login: isLoginField(login) ? login : null },
+    role,
     tool,
-    target: isTarget(target) ? target : null,
-    agent: isIdentifier(agent) ? agent : null,
+    ...(read
+      ? {}
+      : {
+          target: isTarget(target) ? target : null,
+          agent: isIdentifier(agent) ? agent : null,
+        }),
     outcome,
     ...(outcome === "done" ? {} : { reason: recordedReason(reason) }),
-    ...callFields(tool, { text, request, decision, message }),
+    ...(read ? {} : callFields(tool, { text, request, decision, message })),
   };
   return `${JSON.stringify(document)}\n`;
 }
@@ -227,26 +262,33 @@ function readCall(document: Fields, tool: ActingTool): ToolCall {
   }
 }
 
-function readEnd(document: Fields): ActionEnd {
-  const outcome = oneOf(document.outcome, "outcome", ACTION_OUTCOMES);
+/** How a call ended, its outcome one of `outcomes`: a read's or a tool's that acts. */
+function readEnd(document: Fields, outcomes: readonly ActionOutcome[]): ActionEnd {
+  const outcome = oneOf(document.outcome, "outcome", outcomes);
   if (outcome === "done") return { outcome };
   return { outcome, reason: string(document.reason, "reason", SENTENCE) };
 }
 
 function readAction(document: Fields): ForemanAction {
   const identity = record(document.identity, "identity");
-  const tool = oneOf(document.tool, "tool", ACTING_TOOLS);
-  return {
+  const called: Called = {
     at: new Date(isoTime(document.at, "at")),
     identity: {
       kind: oneOf(identity.kind, "identity.kind", IDENTITY_KINDS),
       login: readNullable(identity.login, "identity.login", isLoginField),
     },
+    role: oneOf(document.role, "role", ROLES),
+  };
+  const tool = oneOf(document.tool, "tool", FOREMAN_TOOL_NAMES);
+  if (isReadTool(tool))
+    return { ...called, tool, ...readEnd(document, READ_OUTCOMES) } as ReadAction;
+  return {
+    ...called,
     target: readNullable(document.target, "target", isTarget),
     agent: readNullable(document.agent, "agent", isIdentifier),
-    ...readEnd(document),
+    ...readEnd(document, ACTION_OUTCOMES),
     ...readCall(document, tool),
-  } as ForemanAction;
+  } as ActingAction;
 }
 
 /** Reads one line of the log back. Its problems quote no value. */

@@ -21,6 +21,7 @@ const SECRET_SHA256 = "4f3829906cd1d82240168c925d609979e3d0e517e4c15aa8fa309313e
 const sent: ForemanAction = {
   at: new Date("2026-12-22T10:00:00.000Z"),
   identity: { kind: "tailnet", login: "operator@example.com" },
+  role: "operator",
   tool: "send_prompt",
   target: "builder-1",
   agent: "0f7d2b1c-9a4e-4c1b-8d3e-2a6f5b7c8d9e",
@@ -31,6 +32,7 @@ const sent: ForemanAction = {
 const refused: ForemanAction = {
   at: new Date("2026-12-22T10:01:00.000Z"),
   identity: { kind: "tailnet", login: "operator@example.com" },
+  role: "operator",
   tool: "stop_agent",
   target: "builder-1",
   agent: "not-listed",

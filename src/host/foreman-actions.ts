@@ -1,10 +1,10 @@
 /**
  * The foreman's action log as written on its host (`docs/specs/foreman.md` §The action log): each
- * acting tool's call appended as one line, `domain/foreman-action.ts`'s, to `FOREMAN_ACTIONS` in
- * `factory`'s state directory under the worker's root, as the foreman's service, `factory`. A line
- * it cannot build (a time or a text digest the reader would refuse), cannot write, or writes only
- * part of, is said in fffactory's words, never thrown, so the caller reports it and never undoes
- * what the call did.
+ * tool's call, reads included, appended as one line, `domain/foreman-action.ts`'s, with its
+ * caller's identity and role, to `FOREMAN_ACTIONS` in `factory`'s state directory under the
+ * worker's root, as the foreman's service, `factory`. A line it cannot build (a time or a text
+ * digest the reader would refuse), cannot write, or writes only part of, is said in fffactory's
+ * words, never thrown, so the caller reports it and never undoes what the call did or fails a read.
  */
 import { createHash } from "node:crypto";
 import { mkdir, open } from "node:fs/promises";
@@ -19,7 +19,7 @@ import { errorCode } from "./failures";
 import { FACTORY_STATE } from "./runtime-account";
 
 /** The action log, beside the dispatch lock, in `factory`'s state directory. */
-// TODO(re-evaluate when every call is logged, #254): rotate the action log inside the foreman, #255
+// TODO(re-evaluate when #255 ships): rotate the action log inside the foreman, now that every call is logged
 // TODO(re-evaluate when an operator must read the action log off its host): serve it to the operator role
 export const FOREMAN_ACTIONS = `${FACTORY_STATE}/foreman-actions.jsonl`;
 

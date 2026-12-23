@@ -771,6 +771,15 @@ at each call:
 | `dispatch_status` | `dispatchStatus`, with the tick read on its host ([§The last tick](#reading-it)) |
 | `blocked_work` | `blockedWork`, the last tick read on its host joined to every target's runs, each with its pull request |
 
+Each call of a read writes one line to the action log, with its caller and
+role, `done` or `failed` ([§The action log](#the-action-log)), as the server
+answers it (`readingCall`). A read that throws, unexpected since each read
+answers an unreadable target or repository as unknown, is `failed`: answered
+as an MCP error in fffactory's words alone, `the read could not be answered
+(CODE)`, with the system's code or `unexpected error`, never the error's
+message. A line that cannot be written is said after the answer, a second
+text, `the action log could not be written (CODE)`, and never fails the read.
+
 Beside them it registers three tools that act on an agent, each logged
 ([§The tools that act](#the-tools-that-act)). No tool launches, pauses or
 ticks. Every listener the foreman has registers all seven, and each caller the
@@ -931,15 +940,14 @@ Each call, in order, stopping at its first refusal:
 
 1. takes, as it starts, who the seam accepted for its own request and that
    caller's role, which the server sets on its session for each request
-   (`context.session`, `ForemanSession`), and checks the role again
-   (`actingCall`): a reader is refused, `the caller is a reader and may not
-   act: only an operator, a tailnet login factory.json's foreman.operators
-   names, acts`, answered as an MCP error in those words alone, with no JSON,
-   reaching no target and writing no line
-   (`TODO(re-evaluate when the action log carries each caller's role, #254):
-   log a call refused for its role`). fastmcp runs no tool for a role it is
-   not served ([§Roles](#roles)), so this check stands behind the listing,
-   never in its place;
+   (`context.session`, `ForemanSession`), and hands both to the acts
+   (`actingCall`), which check the role again (`foremanActs`): a reader is
+   refused, `the caller is a reader and may not act: only an operator, a
+   tailnet login factory.json's foreman.operators names, acts`
+   (`READER_REFUSED`), before anything is read, answered and logged as every
+   refusal is. fastmcp runs no tool for a role it is not served
+   ([§Roles](#roles)), so this check stands behind the listing, never in its
+   place;
 2. checks what it was given, before anything is read (`admitAct`,
    `src/domain/foreman.ts`): the target a host key the foreman's configuration
    declares; the agent an agent ID (`AGENT_ID`) and the request a request ID
@@ -1016,7 +1024,8 @@ Every other caller, every account on a public foreman's listener
 A prompt can tell an agent to run any command on its worker with that
 worker's credentials, so the operators are the people trusted with that, named
 on purpose in a plan their factory's operator approves; the action log, each
-line with who acted, records what each did.
+line with who called and in what role, records what each did, and what each
+caller read.
 
 `@unverified-intent`: proven over fake targets only; the acts' own proof is
 the remote adapter's against the fake daemon
@@ -1067,8 +1076,8 @@ manages tailnet policy.
 An accepted request carries who the seam accepted it as, its identity
 (`CallerIdentity`): `{ "kind": "tailnet", "login": LOGIN }`, the login
 tailscaled names for the device's user. The server keeps it with the MCP
-session (`ForemanSession`) and hands it to every tool's call, so a tool that
-acts records it in each line of the action log
+session (`ForemanSession`) and hands it to every tool's call, so each call
+records it, with the caller's role, in its line of the action log
 ([§The action log](#the-action-log)). The Google rule hands on its own kind
 through the same identity, `google_workspace` and the Google email
 ([§Google Workspace identity](#google-workspace-identity)), with no change to
@@ -1184,28 +1193,33 @@ Each call of a tool that acts also checks the role again before acting
 
 ## The action log
 
-Each call of a tool that acts is appended, refused calls included, as one JSON
-line to `/home/factory/.local/state/fffactory/foreman-actions.jsonl`
+Each tool call, reads included, done, refused and failed alike, is appended as
+one JSON line to `/home/factory/.local/state/fffactory/foreman-actions.jsonl`
 (`FOREMAN_ACTIONS`, `src/host/foreman-actions.ts`), in `factory`'s state
 directory beside the dispatch lock
-([dispatch §The dispatcher](dispatch.md#the-dispatcher), step 3). The
-foreman's service writes it as `factory`: the directory created 0700 if
-missing, as the tick creates it for its lock, and the file 0600, so no other
-account reads it. Nothing installs it, and nothing rotates, ships or serves it
-(`TODO(re-evaluate when every call is logged, #254): rotate it inside the
-foreman, #255`; `TODO(re-evaluate when an operator must read the action log
-off its host): serve it to the operator role`). The tools that act
+([dispatch §The dispatcher](dispatch.md#the-dispatcher), step 3), so it
+records who read what, not only who acted. The foreman's service writes it as
+`factory`: the directory created 0700 if missing, as the tick creates it for
+its lock, and the file 0600, so no other account reads it. Nothing installs
+it, and nothing rotates, ships or serves it
+(`TODO(re-evaluate when #255 ships): rotate it inside the foreman, now that
+every call is logged`; `TODO(re-evaluate when an operator must read the action
+log off its host): serve it to the operator role`). The server, for each read
+([§The MCP surface](#the-mcp-surface)), and the tools that act
 ([§The tools that act](#the-tools-that-act)) are its only writers.
 
 ```json
-{"protocol_version":1,"at":"2026-12-22T10:00:00.000Z","identity":{"kind":"tailnet","login":"operator@example.com"},"tool":"send_prompt","target":"builder-1","agent":"0f7d2b1c-9a4e-4c1b-8d3e-2a6f5b7c8d9e","outcome":"done","text":{"length":10,"sha256":"4f3829906cd1d82240168c925d609979e3d0e517e4c15aa8fa309313e02bf534"}}
+{"protocol_version":2,"at":"2026-12-22T10:00:00.000Z","identity":{"kind":"tailnet","login":"operator@example.com"},"role":"operator","tool":"send_prompt","target":"builder-1","agent":"0f7d2b1c-9a4e-4c1b-8d3e-2a6f5b7c8d9e","outcome":"done","text":{"length":10,"sha256":"4f3829906cd1d82240168c925d609979e3d0e517e4c15aa8fa309313e02bf534"}}
+{"protocol_version":2,"at":"2026-12-22T10:01:00.000Z","identity":{"kind":"google_workspace","login":"reader@example.com"},"role":"reader","tool":"stuck_agents","outcome":"done"}
 ```
 
 Its fields, in this order:
 
-- `protocol_version`: the log's own version, 1 (`ACTION_LOG_VERSION`), apart
+- `protocol_version`: the log's own version, 2 (`ACTION_LOG_VERSION`), apart
   from the host protocol's, so a host protocol change leaves the lines already
-  written readable. Adding a field keeps it.
+  written readable. Adding a field keeps it; widening what a field may hold
+  bumps it, as 2 widened `tool` from the three tools that act to all seven,
+  adding `role`. Version 1 shipped in no release.
 - `at`: when the call ended, by the foreman's clock (a `Date`), as
   `Date.prototype.toISOString` writes it; a time that is not a valid `Date`
   builds no line, said as one that cannot be written.
@@ -1214,20 +1228,26 @@ Its fields, in this order:
   foreman's, and its
   `login`, one token without blanks of at most 320 characters; `null`
   otherwise, never written as given.
-- `tool`: `send_prompt`, `stop_agent` or `answer_permission`.
-- `target` and `agent`: as the caller named them once well-formed, a host key
-  and an agent ID of printable ASCII without blanks, at most 256 characters;
-  `null` otherwise, never free text in their place.
-- `outcome`: `done`, or `refused` (before anything was asked of the target),
-  `failed` or `unknown` ([execution backend §A remote target](execution-backend.md#a-remote-target)),
-  each of those three followed by its `reason`: a sentence of printable
-  ASCII, at most 400 characters, or, for anything else, the fixed `the reason
-  could not be recorded` (`UNRECORDED_REASON`), never written as given.
-- What the tool was given: for `send_prompt`, its `text`; for
+- `role`: the caller's role for that request, `reader` or `operator`
+  ([§Roles](#roles)).
+- `tool`: any of the seven: `runs_across_workers`, `stuck_agents`,
+  `dispatch_status`, `blocked_work`, `send_prompt`, `stop_agent` or
+  `answer_permission`.
+- For a tool that acts, `target` and `agent`: as the caller named them once
+  well-formed, a host key and an agent ID of printable ASCII without blanks, at
+  most 256 characters; `null` otherwise, never free text in their place. A
+  read takes no arguments, and its line carries neither.
+- `outcome`: for a read, `done`, or `failed` when it threw
+  ([§The MCP surface](#the-mcp-surface)); for a tool that acts, `done`, or
+  `refused` (before anything was asked of the target), `failed` or `unknown`
+  ([execution backend §A remote target](execution-backend.md#a-remote-target)).
+  Each but `done` is followed by its `reason`: a sentence of printable ASCII,
+  at most 400 characters, or, for anything else, the fixed `the reason could
+  not be recorded` (`UNRECORDED_REASON`), never written as given.
+- What a tool that acts was given: for `send_prompt`, its `text`; for
   `answer_permission`, its `request` (`null` unless well-formed, as `agent`),
   its `decision`, `allow` or `deny`, and its `message` when one was given, not
-  empty; for
-  `stop_agent`, nothing more.
+  empty; for `stop_agent`, nothing more.
 
 A text is never written: `text` and `message` are its `length`, in UTF-8
 bytes, and the `sha256` of those bytes, lowercase hexadecimal, so an operator
@@ -1242,20 +1262,23 @@ printable ASCII of at most 400 characters: keeping it to fffactory's own
 words, never quoting caller-supplied text or Paseo's messages apart from IDs
 that passed their format check, is the caller's duty.
 
-A refused call, an agent not listed on its target or one waiting on a
-permission among them, is logged as one that acted. A request the seam refuses,
-and a call whose arguments are not its tool's parameter types, reach no tool
-and are not logged. Each line is one append, flushed to disk. A
-line that cannot be written (`the action log could not be written (CODE)`,
-with the system's code, or `short write` when fewer bytes than the line's
-were written) is said in the tool's answer and never undoes the action. A
-short or interrupted write leaves a partial line the next append joins onto,
-and until that is settled a reader may skip it
-(`TODO(re-evaluate when the action log is read): truncate back to the
-length before the append, or have the reader skip and count each line it
+A refused call, a reader's call of a tool that acts, an agent not listed on
+its target or one waiting on a permission among them, is logged as one that
+acted. A request the seam refuses, which has no identity to record, a call of
+a tool the caller's role is not served, which fastmcp answers as unknown
+([§Roles](#roles)), and a call whose arguments are not its tool's parameter
+types reach no tool and are not logged. Each line is one append, flushed to
+disk. A line that cannot be written (`the action log could not be written
+(CODE)`, with the system's code, or `short write` when fewer bytes than the
+line's were written) is said in the tool's answer, never thrown: it never
+undoes an action or fails a read. A short or interrupted write leaves a
+partial line the next append joins onto, and until that is settled a reader
+may skip it (`TODO(re-evaluate when the action log is read): truncate back to
+the length before the append, or have the reader skip and count each line it
 cannot read`).
-`parseForemanAction` reads a line back exactly, refusing another version and
-naming a malformed field without quoting a value.
+`parseForemanAction` reads a line back exactly, refusing another version, a
+read's outcome other than `done` or `failed`, and naming a malformed field
+without quoting a value.
 
 ## Layer mapping
 
@@ -1282,14 +1305,15 @@ naming a malformed field without quoting a value.
 | `host foreman tick` | cli | `src/cli/commands/host.ts` |
 | Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`), and a public foreman's port 6769 (`FOREMAN_PUBLIC_PORT`) on the one private IPv4 address (`privateListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
 | The MCP server, its tools, health, refusals and a listener's sign-in routes and challenge (`startForemanServer`), and `host foreman serve`'s composition, on both listeners or neither for a public foreman (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
-| The acting tools' parameters, their JSON Schema and type check, and each call's identity and role from its session, the role checked again (`FOREMAN_ACTING_TOOLS`, `actingCall`, `READER_REFUSED`) | host (driving adapter) | `src/host/foreman-server.ts` |
-| The roles: each role's tools and a caller's role (`ROLE_TOOLS`, `READ_TOOLS`, `roleOf`) | domain (pure) | `src/domain/foreman-role.ts` |
+| The acting tools' parameters, their JSON Schema and type check, and each call's identity and role from its session, handed to the acts (`FOREMAN_ACTING_TOOLS`, `actingCall`) | host (driving adapter) | `src/host/foreman-server.ts` |
+| Each read's call answered and logged with its caller and role, one that throws failed in fffactory's words, a line not written said after the answer (`readingCall`, `ReadLog`) | host (driving adapter) | `src/host/foreman-server.ts` |
+| The tools and roles: each role's tools, a caller and its role (`READ_TOOLS`, `ACTING_TOOLS`, `FOREMAN_TOOL_NAMES`, `ROLE_TOOLS`, `Caller`, `roleOf`) | domain (pure) | `src/domain/foreman-role.ts` |
 | Each tool served by the session's role (`canAccess`), the role resolved with the identity for each request (`ForemanSession`), the configured operators given to both listeners | host (driving adapter) | `src/host/foreman-server.ts` |
 | An acting call's refusals, before its target is read and after (`ActCall`, `admitAct`, `actRefusal`, `ACT_TEXT_LIMIT`) | domain (pure) | `src/domain/foreman.ts` |
-| An acting call checked, its target read afresh, acted on within the budget and logged (`foremanActs`, `ForemanActs`, `ActAnswer`) | host | `src/host/foreman-acts.ts` |
+| An acting call's role checked again (`READER_REFUSED`), the call checked, its target read afresh, acted on within the budget and logged (`foremanActs`, `ForemanActs`, `ActAnswer`) | host | `src/host/foreman-acts.ts` |
 | The authorization seam (`Authorize` over an `AuthorizationRequest`, a refusal `unauthenticated` when no identity is presented), the caller's identity it hands on, kept with the session (`ForemanSession`), and its tailnet rule (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts`, `src/host/foreman-server.ts` |
 | The Google Workspace rule over the sign-ins held (`GoogleSessions`, `googleWorkspaceAuthorization`), and its adapter, fastmcp's `GoogleProvider` (`googleSignIn`, `SIGN_IN_REDIRECTS`) | host | `src/host/google-identity.ts` |
-| The action log's line: the caller's identity, a text's digest, the line's text and its reader (`CallerIdentity`, `LoggedIdentity`, `ForemanAction`, `textDigest`, `foremanActionLine`, `parseForemanAction`, `ACTION_LOG_VERSION`, `UNRECORDED_REASON`) | domain (pure) | `src/domain/foreman-action.ts` |
+| The action log's line, a read's or a tool's that acts: the caller's identity and role, a text's digest, the line's text and its reader (`CallerIdentity`, `LoggedIdentity`, `ForemanAction`, `ReadAction`, `ActingAction`, `READ_OUTCOMES`, `textDigest`, `foremanActionLine`, `parseForemanAction`, `ACTION_LOG_VERSION`, `UNRECORDED_REASON`) | domain (pure) | `src/domain/foreman-action.ts` |
 | Appending the action log as `factory` (`FOREMAN_ACTIONS`, `appendForemanAction`, `actionTextDigest`) | host | `src/host/foreman-actions.ts` |
 | tailscaled: a peer's identity and the host's tailnet address | host (driven adapter) | `src/host/tailscaled.ts` |
 | Instance metadata: the host's private address (`instanceMetadata`) | host (driven adapter) | `src/host/instance-metadata.ts` |
@@ -1400,8 +1424,12 @@ by role: a tailnet user not among the operators listing the four reads alone,
 its call to a tool that acts unknown to it and reaching no act, an operator,
 its login in another case, listing all seven and acting, no operators naming
 no one who acts, a session whose caller becomes a reader acting no more, and
-each acting call refusing a reader again in fffactory's words, acting on
-nothing;
+each acting call handing the acts its caller and role, which check it again;
+each read's call logged: a reader's `stuck_agents` writing one `done` line
+with its login and role, every read an operator calls its line, a read served
+through the client logging the identity the seam accepted, a read that throws
+answered `failed` in fffactory's words alone and logged so, and a read whose
+line cannot be written still answering, saying so after its answer;
 a public listener on another loopback address with fastmcp's `GoogleProvider`:
 its keep-alive longer than `FOREMAN_ENDPOINT_IDLE_TIMEOUT_S`, its OAuth metadata naming `https://<domain_name>/mcp`, none of it or of the
 OAuth routes on the tailnet listener, no sign-in or a forged token a 401 with
@@ -1434,8 +1462,9 @@ is read, a prompt and message limit counted in UTF-8 bytes and met exactly,
 an empty message none with `allow` or `deny`, and after its read: an
 unreadable target, an agent not listed by its exact ID, never a prefix, `send_prompt` to an agent waiting on a permission, a request
 the agent is not waiting on; any listed agent acted on, dispatched or not),
-`tests/host/foreman-acts.test.ts` (each call's target read afresh, a call
-refused by its own fields reading nothing, a read overrunning its budget or
+`tests/host/foreman-acts.test.ts` (each call's target read afresh, a
+reader's call refused before anything is read, answered and logged with its
+role, a call refused by its own fields reading nothing, a read overrunning its budget or
 answering without the target refused, an act overrunning it or a port
 throwing `unknown` in fffactory's words, a denial without a message, an empty
 message with `allow` or `deny` sending and logging none, each call logged
@@ -1443,8 +1472,8 @@ once),
 `tests/host/foreman-server.test.ts` (the three acting tools listed with
 `readOnlyHint: false` beside the unchanged reads, their parameters'
 JSON Schema; each tool acting through a fake port over `host foreman serve`'s
-composition and logging one line under its root with the seam's identity and
-a text's digest, never the text; `send_prompt` to an agent waiting on a
+composition and logging one line under its root with the seam's identity, the
+caller's role and a text's digest, never the text; `send_prompt` to an agent waiting on a
 permission refused with its next action, sending nothing; each refusal, an
 unreadable target, an oversized prompt, and a target's `failed` or `unknown`
 answered and logged; a log it cannot write said, the act done; an empty
@@ -1474,15 +1503,18 @@ alone, a token it did not issue no sign-in, and registration open to loopback
 redirects alone), `tests/host/instance-metadata.test.ts` (IMDSv2 over a
 scripted runner: each command, environment and timeout, the token on curl's
 standard input and never an argument, and each failure in fffactory's words),
-`tests/domain/foreman-action.test.ts` (each tool's line, its fields in
-order, a refused call's reason, each text its UTF-8 length and SHA-256 and
+`tests/domain/foreman-action.test.ts` (each tool's line, the four reads' and
+the three acting tools', its fields in order, the caller's role after its
+identity, a read's line carrying no target, agent or text, a failed read's
+reason, a reader's refused acting call, a refused call's reason, each text its UTF-8 length and SHA-256 and
 never the text, no other field a call carries reaching the line, a malformed
 target, agent, request or login `null`, a reason that is not a sentence the
 fixed words, a time that is not a valid `Date` or a text digest that is not a
 byte count and a lowercase SHA-256 building no line, a
 `google_workspace` identity, and each line read back exactly,
 every line written from hostile fields read back and written again the same,
-another version and a malformed field refused),
+versions 1 and 3, a read refused or unknown, a role not given and a malformed
+field refused),
 `tests/host/foreman-actions.test.ts` (its path, a line appended per call under
 the worker's root and read back, a log already there kept, the file created
 0600 and its directory 0700, a text's real SHA-256, and a line it cannot write
@@ -1537,5 +1569,7 @@ run's open pull request by
 [#236](https://github.com/yaunder/fffactory/issues/236) (epic
 [#229](https://github.com/yaunder/fffactory/issues/229)); the operators it is
 told by [#252](https://github.com/yaunder/fffactory/issues/252); each caller
-served by role by [#253](https://github.com/yaunder/fffactory/issues/253) (epic
+served by role by [#253](https://github.com/yaunder/fffactory/issues/253);
+every call logged with its caller's role by
+[#254](https://github.com/yaunder/fffactory/issues/254) (epic
 [#250](https://github.com/yaunder/fffactory/issues/250)).

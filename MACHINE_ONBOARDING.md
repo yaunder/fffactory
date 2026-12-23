@@ -834,10 +834,11 @@ those list, dispatched or not, by its worker's key and exact ID:
 `send_prompt` (queued behind its turn; refused while it waits on a permission),
 `stop_agent` (cancels its turn; never archives or deletes it) and
 `answer_permission` (allow once or deny, with an optional message; never
-"allow always"). Every call that reaches them, refused ones included, is logged
-on the foreman's host with your login, a prompt or message only as its length
-and SHA-256 ([foreman §The tools that act](docs/specs/foreman.md#the-tools-that-act));
-a call with invalid arguments is refused before it reaches them, and is not.
+"allow always"). Every call that reaches a tool, reads and refused ones
+included, is logged on the foreman's host with your login and role, a prompt
+or message only as its length and SHA-256
+([foreman §The action log](docs/specs/foreman.md#the-action-log)); a call with
+invalid arguments is refused before it reaches them, and is not.
 Every user who reaches port 6768 reads; only a login factory.json's
 `foreman.operators` names is shown and may call the three that act, and
 without it nobody acts ([foreman §Roles](docs/specs/foreman.md#roles)). In the

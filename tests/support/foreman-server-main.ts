@@ -9,7 +9,7 @@ import type { ConfiguredPublic } from "../../src/domain/foreman";
 import type { HostKey, Release, SecretReference } from "../../src/domain/instance";
 import { SecretMaterial } from "../../src/domain/secrets";
 import type { ForemanActs } from "../../src/host/foreman-acts";
-import { type ServerStart, startForemanServer } from "../../src/host/foreman-server";
+import { type ReadLog, type ServerStart, startForemanServer } from "../../src/host/foreman-server";
 import { googleSignIn, googleWorkspaceAuthorization } from "../../src/host/google-identity";
 
 const [port, publicPort] = process.argv.slice(2).map(Number);
@@ -24,8 +24,10 @@ const reads = {
     throw new Error("not read");
   },
 };
+/** Every read's line kept nowhere, said written. */
+const log: ReadLog = { now: () => new Date(), append: async () => ({ written: true }) };
 const acts: ForemanActs = {
-  act: async (identity) =>
+  act: async ({ identity }) =>
     identity.login === "operator@example.com"
       ? { outcome: "done", log: { written: true } }
       : { outcome: "refused", reason: "not the operator", log: { written: true } },
@@ -51,6 +53,7 @@ exitUnless(
   await startForemanServer({
     reads,
     acts,
+    log,
     authorize: async () => ({
       ok: true,
       identity: { kind: "tailnet", login: "operator@example.com" },
@@ -67,6 +70,7 @@ if (publicPort !== undefined) {
     await startForemanServer({
       reads,
       acts,
+      log,
       authorize: googleWorkspaceAuthorization(signIn.sessions, "clientco.com"),
       operators: ["operator@example.com"],
       host: "127.0.0.2",

@@ -1,11 +1,12 @@
 /**
  * The foreman's tools that act, as its host runs them (`docs/specs/foreman.md` §The tools that act):
- * each call checked by `domain/foreman.ts`'s rules before anything is read, its target then read
- * afresh through the `DispatchTarget` port and checked again, and only then acted on through the
- * same port, within the read's budget on the injected clock; every call, refused ones included,
- * appended to the action log (`foreman-actions.ts`) as one line with who the authorization seam
- * accepted. A line that cannot be written is said in the answer and never undoes the act. Every
- * reason is fffactory's: the rules', the port's, or this module's own words.
+ * each call's role checked first (`ROLE_TOOLS`), then the call by `domain/foreman.ts`'s rules
+ * before anything is read, its target then read afresh through the `DispatchTarget` port and
+ * checked again, and only then acted on through the same port, within the read's budget on the
+ * injected clock; every call, refused ones included, appended to the action log
+ * (`foreman-actions.ts`) as one line with who the authorization seam accepted and its role. A line
+ * that cannot be written is said in the answer and never undoes the act. Every reason is
+ * fffactory's: the rules', the port's, or this module's own words.
  */
 import {
   type ActCall,
@@ -17,7 +18,8 @@ import {
   type ForemanConfiguration,
   type TargetRead,
 } from "../domain/foreman";
-import type { ActionEnd, CallerIdentity, ToolCall } from "../domain/foreman-action";
+import type { ActionEnd, ToolCall } from "../domain/foreman-action";
+import { type Caller, ROLE_TOOLS } from "../domain/foreman-role";
 import type { PermissionAnswer, RunActOutcome } from "../domain/run";
 import type { DispatchTarget } from "./dispatch-target";
 import { type ActionLogWrite, actionTextDigest, appendForemanAction } from "./foreman-actions";
@@ -36,10 +38,14 @@ export interface ActOptions extends ReadOptions {
 /** A call's answer: how it ended, and whether its line was written to the action log. */
 export type ActAnswer = ActionEnd & { readonly log: ActionLogWrite };
 
-/** The foreman's tools that act, each call by the identity the seam accepted. */
+/** The foreman's tools that act, each call by the caller the seam accepted, with its role. */
 export interface ForemanActs {
-  act(identity: CallerIdentity, call: ActCall): Promise<ActAnswer>;
+  act(caller: Caller, call: ActCall): Promise<ActAnswer>;
 }
+
+/** Why a call of a tool that acts is refused to a reader, with its next action. */
+export const READER_REFUSED =
+  "the caller is a reader and may not act: only an operator, a tailnet login factory.json's foreman.operators names, acts";
 
 /** An act's outcome when the port threw or overran its budget: it may have acted. */
 const ACTING = {
@@ -109,15 +115,18 @@ function readOf(target: ConfiguredTarget, reads: readonly TargetRead[]): TargetR
 }
 
 /**
- * How `call` ends: refused before anything is read, or after its target's fresh read (one that
- * answered without the target refused as unreadable), else the port's outcome for the act, unknown
- * when the port threw or overran the budget.
+ * How `call` ends: refused to a role not served its tool, whatever fastmcp listed, or before
+ * anything is read, or after its target's fresh read (one that answered without the target refused
+ * as unreadable), else the port's outcome for the act, unknown when the port threw or overran the
+ * budget.
  */
 async function decide(
   configuration: ForemanConfiguration,
   options: ActOptions,
+  caller: Caller,
   call: ActCall,
 ): Promise<ActionEnd> {
+  if (!ROLE_TOOLS[caller.role].includes(call.tool)) return refused(READER_REFUSED);
   const admitted = admitAct(configuration, call);
   if (!admitted.ok) return refused(admitted.reason);
   const reads = await (options.readTargets ?? readTargets)([admitted.target], options);
@@ -137,13 +146,14 @@ async function decide(
 /** The acts over `configuration`'s targets, each call logged under `options.root`. */
 export function foremanActs(configuration: ForemanConfiguration, options: ActOptions): ForemanActs {
   return {
-    async act(identity, call) {
-      const end = await decide(configuration, options, call);
+    async act(caller, call) {
+      const end = await decide(configuration, options, caller, call);
       const log = await appendForemanAction(
         { root: options.root },
         {
           at: options.now(),
-          identity,
+          identity: caller.identity,
+          role: caller.role,
           target: call.target,
           agent: call.agent,
           ...end,

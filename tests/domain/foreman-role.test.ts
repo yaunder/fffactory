@@ -1,11 +1,11 @@
 /**
- * The foreman's roles ([decision 0005](../../docs/decisions/0005-foreman-roles.md)): who is an
- * operator, every other caller a reader, and the tools each role is served. The foreman does not
- * serve by role until #253 (T3), whose spec section these tests then join.
+ * The foreman's roles (`docs/specs/foreman.md` §Roles,
+ * [decision 0005](../../docs/decisions/0005-foreman-roles.md)): who is an operator, every other
+ * caller a reader, and the tools each role is served.
  */
 import { describe, expect, test } from "bun:test";
-import { ACTING_TOOLS } from "../../src/domain/foreman-action";
 import {
+  ACTING_TOOLS,
   type ForemanTool,
   READ_TOOLS,
   ROLE_TOOLS,

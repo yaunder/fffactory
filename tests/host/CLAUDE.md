@@ -92,11 +92,12 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   under a temporary worker root, and the production seams as `fffactory-admin` over a scripted
   runner.
 - `foreman-server.test.ts` runs the foreman's MCP server on loopback and a free port, never a
-  tailnet address or 6768, against fake reads, fake acts recording each call with its identity,
-  and a fake identity source, through `@modelcontextprotocol/sdk`'s client (a dev dependency
+  tailnet address or 6768, against fake reads, fake acts recording each call with its caller
+  (identity and role), a fake action log for the reads keeping each line (`fakeLog`), and a fake
+  identity source, through `@modelcontextprotocol/sdk`'s client (a dev dependency
   pinned to the version fastmcp resolves) and raw `fetch` for refusals and health. It runs `host
   foreman serve`'s composition over fake seams (each repository's pull requests from a fake
-  source, a fixed time for each act, and for the tools that act `support/fake-dispatch-target.ts`'s
+  source, a fixed time for each call, and for the tools that act `support/fake-dispatch-target.ts`'s
   `actingTarget`, its runs as the test gives them and each act recorded and answered as the test
   says) and a temporary worker root, whose action log it reads back by `parseForemanAction`, the
   production seams over a scripted runner (gh's among its commands), and compiles
@@ -107,10 +108,12 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   (`googleAnswering`, which passes every other request to the real `fetch`), so nothing reaches
   Google, then reads there, a reader whatever its email. Roles are exercised through the client
   (a reader's tool list, its call to a tool that acts unknown to it, an operator's seven tools,
-  a caller becoming a reader mid-session) and the acting re-check by calling `actingCall` with a
-  reader's session, which fastmcp never reaches. `foreman-acts.test.ts` runs the acts over an
-  `actingTarget` on a fake clock whose deadlines a test expires, logging under a temporary worker
-  root; one injects a fresh read (`readTargets`) answering without the call's target.
+  a caller becoming a reader mid-session), and `actingCall` handing the acts a reader's session,
+  which fastmcp never reaches; a read that throws through `readingCall` directly. Each read's line
+  is read back from the composed foreman's root (`composed`, the tools that act's too).
+  `foreman-acts.test.ts` runs the acts over an `actingTarget` on a fake clock whose deadlines a
+  test expires, logging under a temporary worker root, a reader's call refused there; one injects
+  a fresh read (`readTargets`) answering without the call's target.
   `peer-identity.test.ts` runs the authorization seam over a fake identity source and requests
   built in the test; `google-identity.test.ts` the Google rule over a fake sign-in source, and the
   `GoogleProvider` adapter through a whole sign-in by its proxy's own methods, which pins

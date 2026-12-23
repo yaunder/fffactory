@@ -1,9 +1,11 @@
 /**
- * The foreman's roles ([decision 0005](../../docs/decisions/0005-foreman-roles.md)): every caller
- * the authorization seam admits is a reader, served the reads, unless it is a tailnet caller whose
- * login the factory names among its operators, served the reads and the tools that act. Pure.
+ * The foreman's tools and roles ([decision 0005](../../docs/decisions/0005-foreman-roles.md)):
+ * every caller the authorization seam admits is a reader, served the reads, unless it is a tailnet
+ * caller whose login the factory names among its operators, served the reads and the tools that
+ * act. The action log (`foreman-action.ts`) records each call with its tool and its caller's role.
+ * Pure.
  */
-import { ACTING_TOOLS, type ActingTool, type CallerIdentity } from "./foreman-action";
+import type { CallerIdentity } from "./foreman-action";
 
 /** The tools that only read, served to every role. */
 export const READ_TOOLS = [
@@ -14,15 +16,31 @@ export const READ_TOOLS = [
 ] as const;
 export type ReadTool = (typeof READ_TOOLS)[number];
 
-export type ForemanTool = ReadTool | ActingTool;
+/** The tools that act. */
+export const ACTING_TOOLS = ["send_prompt", "stop_agent", "answer_permission"] as const;
+export type ActingTool = (typeof ACTING_TOOLS)[number];
+
+/** Every tool the foreman serves, each logged. */
+export const FOREMAN_TOOL_NAMES = [...READ_TOOLS, ...ACTING_TOOLS] as const;
+export type ForemanTool = (typeof FOREMAN_TOOL_NAMES)[number];
+
+/** Whether `tool` only reads. */
+export const isReadTool = (tool: ForemanTool): tool is ReadTool =>
+  (READ_TOOLS as readonly string[]).includes(tool);
 
 export const ROLES = ["reader", "operator"] as const;
 export type Role = (typeof ROLES)[number];
 
-/** The tools each role is served: a reader the reads, an operator those and the acting tools. */
+/**
+ * A caller the seam admitted: who it accepted, and the role that gives it. A type, not an
+ * interface, so it is a record fastmcp keeps as a session.
+ */
+export type Caller = { readonly identity: CallerIdentity; readonly role: Role };
+
+/** The tools each role is served: a reader the reads, an operator every tool. */
 export const ROLE_TOOLS: Readonly<Record<Role, readonly ForemanTool[]>> = {
   reader: READ_TOOLS,
-  operator: [...READ_TOOLS, ...ACTING_TOOLS],
+  operator: FOREMAN_TOOL_NAMES,
 };
 
 /**

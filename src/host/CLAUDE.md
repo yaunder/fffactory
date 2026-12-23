@@ -280,15 +280,19 @@ Rules:
   the challenge, any other 403. fastmcp is imported only once a server
   starts and given a silent logger; cross-origin headers are off and the legacy SSE endpoint
   disabled. Its seams carry each repository's pull request source, `ghPullRequests` over the
-  host's runner on a host, and the time each act ended (`now`). Its four read-only tools take no
+  host's runner on a host, and the time each call ended (`now`). Its four read-only tools take no
   arguments and answer `foreman-read.ts`'s reads as JSON text, `dispatch_status` and
   `blocked_work` with the tick `readTick` reads under its system's root. Its three tools that
   act (`FOREMAN_ACTING_TOOLS`, `readOnlyHint: false`) take string parameters given as a Standard
   Schema of its own carrying their JSON Schema, so fastmcp loads no schema converter
   (`scripts/unbundled.ts`); it checks their types alone, naming a parameter, never a value or an
   unknown field's name, and each tool takes `context.session`'s identity and role as it starts
-  (`actingCall`), refuses a role not served it (`READER_REFUSED`, writing no line until the log
-  carries roles, its TODO) and hands the call to `foreman-acts.ts`. Every listener registers
+  (`actingCall`) and hands both with the call to `foreman-acts.ts`, which checks the role again.
+  Each read's call (`readingCall`) appends its own line through the `ReadLog` it is given
+  (`appendForemanAction` under the system's root, at `seams.now`), with its caller and role,
+  `done`, or `failed` in fffactory's words (`the read could not be answered (CODE)`) when the read
+  throws, never the error's message; a line not written is a second text after the answer, never
+  failing the read. Every listener registers
   every tool, each with fastmcp's `canAccess` on the session's role (`domain/foreman-role.ts`'s
   `ROLE_TOOLS`, synchronous as fastmcp requires), never listener-specific tool code: `authenticate`
   gives each request's accepted identity its role by `roleOf` over the operators it is given
@@ -311,15 +315,16 @@ Rules:
   output (`inspectedTick`). It reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`),
   never by the tick.
 - `foreman-acts.ts` is the foreman's tools that act as its host runs them (`docs/specs/foreman.md`
-  §The tools that act): `foremanActs` checks each call by `domain/foreman.ts`'s `admitAct` before
-  anything is read, reads its one target afresh through `foreman-read.ts`'s `readTargets` and
-  checks it by `actRefusal` (an agent matched by its exact listed ID, a request by its exact
-  pending ID; a read answering without the target refused as unreadable), acts through the
-  `DispatchTarget` port within the same budget (`foreman-read.ts`'s `within`: a port that throws
-  or overruns `unknown` in its own words), and appends one action log line per call, refused ones
-  included, with the caller's identity and any text as its digest alone; a line not written is
-  said in the answer (`ActAnswer`'s `log`) and never undoes the act. Its reasons are the rules',
-  the port's or its own, never the caller's text.
+  §The tools that act): `foremanActs` takes each call with its caller (`Caller`: identity and role),
+  refuses a role `ROLE_TOOLS` does not serve the tool (`READER_REFUSED`), then checks the call by
+  `domain/foreman.ts`'s `admitAct`, both before anything is read, reads its one target afresh
+  through `foreman-read.ts`'s `readTargets` and checks it by `actRefusal` (an agent matched by its
+  exact listed ID, a request by its exact pending ID; a read answering without the target refused as
+  unreadable), acts through the `DispatchTarget` port within the same budget (`foreman-read.ts`'s
+  `within`: a port that throws or overruns `unknown` in its own words), and appends one action log
+  line per call, refused ones included, with the caller's identity and role and any text as its
+  digest alone; a line not written is said in the answer (`ActAnswer`'s `log`) and never undoes the
+  act. Its reasons are the rules', the port's or its own, never the caller's text.
 - `peer-identity.ts` is the foreman's authorization seam (`docs/specs/foreman.md`
   §Authorization): `Authorize`, asked for every request and given it whole
   (`AuthorizationRequest`: the peer's address and the headers). `tailnetAuthorization`, its rule
@@ -352,16 +357,16 @@ Rules:
   injected runner with a fixed environment, no proxy and `INSTANCE_METADATA_TIMEOUT_MS`, the token
   on curl's standard input, never an argument; neither the token nor curl's output reaches a
   reason. The foreman asks it as `factory`, its install step as root.
-- `foreman-actions.ts` appends the foreman's action log (`docs/specs/foreman.md` §The action
-  log): `domain/foreman-action.ts`'s line for each acting tool's call, refused ones included, to
+- `foreman-actions.ts` appends the foreman's action log (`docs/specs/foreman.md` §The action log):
+  `domain/foreman-action.ts`'s line for each tool's call, reads and refused ones included, to
   `FOREMAN_ACTIONS` under the worker's root, in `factory`'s state directory (`FACTORY_STATE`,
-  `runtime-account.ts`, the dispatch lock's too), the directory created 0700 and the file 0600,
-  one append each, flushed. A line it cannot write answers `the action log could not be written
-  (CODE)`, and one written short `(short write)`, never thrown, for the tool's answer; it never
-  undoes the call; a time that is not a valid `Date`, or a text digest the reader would refuse,
-  builds no line and answers the same way.
-  A prompt or message reaches it only as `actionTextDigest`'s length and SHA-256, never as
-  text. `openLog`, opening the file for one append, is a test seam alone.
+  `runtime-account.ts`, the dispatch lock's too), the directory created 0700 and the file 0600, one
+  append each, flushed. A line it cannot write answers `the action log could not be written (CODE)`,
+  and one written short `(short write)`, never thrown, for the tool's answer; it never undoes the
+  call or fails a read; a time that is not a valid `Date`, or a text digest the reader would refuse,
+  builds no line and answers the same way. A prompt or message reaches it only as
+  `actionTextDigest`'s length and SHA-256, never as text. `openLog`, opening the file for one
+  append, is a test seam alone.
 - `tailscaled.ts` is the host's tailscaled as the foreman asks it: `tailscale whois --json` for a
   peer (IPv4 addresses only, anything else unresolved without running anything) and `tailscale
   ip -4` for the host's address, `/usr/bin/tailscale` through the injected runner with a fixed
