@@ -841,6 +841,92 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
         }
       });
     });
+
+    describe("the foreman's operators", () => {
+      const OPERATORS = ["alice@example.com", "Bob@github"];
+      const operating: FactoryInstance = {
+        ...placed,
+        foreman: { host: "builder-2" as HostKey, operators: OPERATORS },
+      };
+
+      test("only the foreman's host is told them, in factory.json's order, read back exactly", () => {
+        const [worker, foreman] = projectHosts(operating, factoryId, release);
+        if (worker === undefined || foreman === undefined) throw new Error("expected projections");
+        expect("foreman" in worker).toBe(false);
+        expect(foreman.foreman).toEqual({
+          operators: OPERATORS,
+          dispatch: {},
+          repositories: [],
+          targets: [target("builder-1", 1, 1), target("builder-2", 2, 0)],
+        });
+        expect(parseHostProjection(hostProjectionJson(foreman))).toEqual({
+          ok: true,
+          document: foreman,
+        });
+      });
+
+      test("is canonical: after the public settings, before the dispatch settings", () => {
+        const both: FactoryInstance = {
+          ...placed,
+          foreman: { host: "builder-2" as HostKey, operators: OPERATORS, public: PUBLIC },
+        };
+        const [, foreman] = projectHosts(both, factoryId, release);
+        const document = JSON.parse(hostProjectionJson(foreman as HostProjection));
+        expect(Object.keys(document.foreman)).toEqual([
+          "public",
+          "operators",
+          "dispatch",
+          "repositories",
+          "targets",
+        ]);
+        expect(parseHostProjection(hostProjectionJson(foreman as HostProjection)).ok).toBe(true);
+      });
+
+      test("is never the control plane's: naming them alters the foreman's host's projection alone", () => {
+        const [workerBefore, foremanBefore] = projectHosts(placed, factoryId, release);
+        const [workerAfter, foremanAfter] = projectHosts(operating, factoryId, release);
+        expect(digest(workerAfter)).toBe(digest(workerBefore));
+        expect(digest(foremanAfter)).not.toBe(digest(foremanBefore));
+        if (foremanBefore === undefined || foremanAfter?.foreman === undefined)
+          throw new Error("expected the foreman's projections");
+        expect(controlPlaneProjection(foremanAfter)).toEqual(controlPlaneProjection(foremanBefore));
+        const { operators: _, ...told } = foremanAfter.foreman;
+        const without: HostProjection = { ...foremanAfter, foreman: told };
+        expect(without).toEqual(foremanBefore);
+      });
+
+      test("refuses operators that are malformed or not canonical, quoting no login", () => {
+        const [, foreman] = projectHosts(operating, factoryId, release);
+        const document = JSON.parse(hostProjectionJson(foreman as HostProjection));
+        const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+        const withOperators = (value: unknown) =>
+          json({ ...document, foreman: { ...document.foreman, operators: value } });
+        const malformed = "foreman.operators is missing or malformed";
+        const cases: [string, string][] = [
+          [withOperators([]), malformed],
+          [withOperators("secret@example.com"), malformed],
+          [withOperators(["secret example"]), malformed],
+          [withOperators(["secret@example.com", "SECRET@example.com"]), malformed],
+          [withOperators([1]), malformed],
+          [
+            json({
+              ...document,
+              foreman: {
+                dispatch: document.foreman.dispatch,
+                operators: document.foreman.operators,
+                repositories: document.foreman.repositories,
+                targets: document.foreman.targets,
+              },
+            }),
+            "the document is not in its canonical form",
+          ],
+        ];
+        for (const [text, problem] of cases) {
+          expect(parseHostProjection(text)).toEqual({ ok: false, kind: "invalid", problem });
+          expect(problem).not.toContain("secret");
+        }
+      });
+    });
   });
 
   test("refuses credentials that are not canonical validated references", () => {
@@ -1014,7 +1100,7 @@ describe("the foreman's targets, every declared host (foreman §What the foreman
   });
 });
 
-describe("a factory without a public foreman projects what it did (foreman §What the foreman is told)", () => {
+describe("a factory without a public foreman or operators projects what it did (foreman §What the foreman is told)", () => {
   const FOREMAN = {
     host: "builder-2" as HostKey,
     dispatch: { enabled: true, interval: "15min", provider: "claude" },
@@ -1073,5 +1159,15 @@ describe("a factory without a public foreman projects what it did (foreman §Wha
     expect(declared[0]).toBe(PINNED[0]);
     expect(declared[1]).not.toBe(PINNED[1]);
     expect(declared[2]).toBe(PINNED[2]);
+  });
+
+  test("naming operators changes the foreman's host's digest alone", () => {
+    const named = digests({
+      ...instance,
+      foreman: { ...FOREMAN, operators: ["alice@example.com"] },
+    });
+    expect(named[0]).toBe(PINNED[0]);
+    expect(named[1]).not.toBe(PINNED[1]);
+    expect(named[2]).toBe(PINNED[2]);
   });
 });

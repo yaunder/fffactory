@@ -36,6 +36,13 @@ const publicForeman = (fields: object = {}, network: object = SECONDARY) => ({
   foreman: { host: "a", public: { ...PUBLIC, ...fields } },
 });
 
+/** A document whose foreman, on host `a`, names `operators`. */
+const operating = (operators: unknown) => ({
+  schema_version: 2,
+  hosts: [{ key: "a" }],
+  foreman: { host: "a", operators },
+});
+
 const valid: Record<string, unknown>[] = [
   { schema_version: 2 },
   example,
@@ -44,6 +51,8 @@ const valid: Record<string, unknown>[] = [
   publicForeman({ allowed_cidrs: ["203.0.113.0/24", "0.0.0.0/1", "10.0.0.0/10"] }),
   publicForeman({ identity: { ...IDENTITY, client_secret_secret: ARN } }),
   publicForeman({ domain_name: "xn--bcher-kva.example" }),
+  operating(["alice@example.com"]),
+  operating(["alice@example.com", "bob@github", "a".repeat(320), "é".repeat(320)]),
   { schema_version: 2, network: SECONDARY },
   {
     schema_version: 2,
@@ -213,6 +222,15 @@ const invalid: Record<string, unknown>[] = [
   publicForeman({ identity: { ...IDENTITY, client_id: "1234-abc" } }),
   publicForeman({ identity: { ...IDENTITY, client_secret_secret: "GOCSPX-pasted" } }),
   publicForeman({ identity: { ...IDENTITY, allowed_emails: ["a@b.c"] } }),
+  // The foreman's operators (instance-configuration §The foreman's operators): their structure;
+  // distinctness without case is the domain's alone.
+  operating([]),
+  operating("alice@example.com"),
+  operating([1]),
+  operating([""]),
+  operating(["alice example"]),
+  operating(["a".repeat(321)]),
+  operating(["alice@example.com", "alice@example.com"]),
 ];
 
 describe("schemas/factory.schema.json", () => {
@@ -231,6 +249,14 @@ describe("schemas/factory.schema.json", () => {
       expect(parseFactoryInstance(document).valid).toBe(false);
     },
   );
+});
+
+describe("foreman.operators' distinctness (instance-configuration §The foreman's operators)", () => {
+  test("logins differing only in case: the schema cannot say so, validation refuses them", () => {
+    const document = operating(["alice@example.com", "Alice@Example.com"]);
+    expect(schemaAccepts(document)).toBe(true);
+    expect(parseFactoryInstance(document).valid).toBe(false);
+  });
 });
 
 describe("examples/factory.json (instance-configuration §Document, schema version 2)", () => {

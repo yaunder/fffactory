@@ -428,6 +428,48 @@ describe("the foreman's configuration (foreman §Reading the factory)", () => {
     expect(problem).not.toContain("secret-value");
   });
 
+  const OPERATORS = ["alice@example.com", "Bob@github"];
+
+  test("the foreman's operators follow its public settings, as the projection tells them, and are read back exactly", () => {
+    const operating: ForemanConfiguration = { ...PUBLIC_CONFIGURATION, operators: OPERATORS };
+    const text = foremanConfigurationText(operating);
+    const document = JSON.parse(text);
+    expect(Object.keys(document)).toEqual([
+      "protocol_version",
+      "factory_id",
+      "host_key",
+      "public",
+      "operators",
+      "dispatch",
+      "repositories",
+      "targets",
+    ]);
+    expect(document.operators).toEqual(OPERATORS);
+    expect(parseForemanConfiguration(text)).toEqual({ ok: true, document: operating });
+    const tailnetOnly = { ...CONFIGURATION, operators: OPERATORS };
+    expect(parseForemanConfiguration(foremanConfigurationText(tailnetOnly))).toEqual({
+      ok: true,
+      document: tailnetOnly,
+    });
+    // Without them, the text is what it was: no `operators` at all.
+    expect("operators" in JSON.parse(foremanConfigurationText(CONFIGURATION))).toBe(false);
+  });
+
+  test.each([
+    ["none", []],
+    ["not a list", "secret@example.com"],
+    ["a login with a blank", ["secret example"]],
+    ["a login named twice without case", ["secret@example.com", "SECRET@example.com"]],
+    ["an entry that is no login", [1]],
+  ])("operators %s are invalid, quoting no login", (_, operators) => {
+    const parsed = invalid((d) => (d.operators = operators));
+    expect(parsed).toEqual({
+      ok: false,
+      kind: "invalid",
+      problem: "operators is missing or malformed",
+    });
+  });
+
   test("another protocol version is refused", () => {
     expect(invalid((d) => (d.protocol_version = 3))).toEqual({
       ok: false,

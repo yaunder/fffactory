@@ -86,6 +86,7 @@ earlier document.
 | `foreman.public.allowed_cidrs[]` | Optional; the only source IPv4 CIDR blocks admitted, at least one, each of prefix `/1` or longer and written as its network address. Absent, every source is. |
 | `foreman.public.identity` | Who may sign in. Requires `kind`, exactly `google_workspace`, `hosted_domain`, a domain name as `domain_name` is, and `client_id`, a Google OAuth client ID ending in `.apps.googleusercontent.com`. |
 | `foreman.public.identity.client_secret_secret` | Secret reference to the Google OAuth client's secret ([secrets](secrets.md#the-public-foremans-google-client)). Required for completeness. |
+| `foreman.operators[]` | Optional; the tailnet logins of the callers the foreman serves as operators, at least one, each one token without blanks of at most 320 characters, none twice compared without case. Absent, nobody acts through the foreman. See [The foreman's operators](#the-foremans-operators). |
 | `foreman.dispatch` | Desired dispatch settings: `enabled` (boolean), `interval` (see below), and the launch settings `provider`, `model` and `mode` (non-blank strings). When enabled, every one is required; no runtime default is applied. Any other field is refused as unrecognized, the Paseo schedule's `cron`, `timezone` and `cwd` among them, which schema version 1 had ([#220](https://github.com/yaunder/fffactory/issues/220)). |
 | `foreman.dispatch.interval` | The foreman's tick cadence, a systemd time span written verbatim into its tick timer: one or more `<integer><unit>` components, one space apart, each integer without a leading zero, units `s`, `min` and `h` only (systemd's canonical spellings; `m`, `sec`, `minutes` and the rest are refused), totalling 1min to 24h. For example `15min`, `1h`, `1h 30min`. The JSON Schema's pattern holds the grammar; only validation holds the bounds. |
 
@@ -294,6 +295,46 @@ JSON Schema holds the fields' formats, the pair set together and a public
 foreman's need of both; the certificate's Region and account, an admitted
 block's network address, the zone and the block are validation's alone.
 
+### The foreman's operators
+
+`foreman.operators` names who acts through the foreman: the tailnet logins of
+the callers it serves as operators, every other caller it admits a reader
+([decision 0005](../decisions/0005-foreman-roles.md),
+[foreman §Authorization](foreman.md#authorization)). Only whoever can plan and
+apply against the factory's account names one, in a plan they approve. It is
+optional and kept the schema version: a document without it is valid,
+complete and means what it did, and an earlier release refuses a document that
+sets it as an unrecognized field. `fffactory init` writes none.
+
+```json
+"foreman": {
+  "host": "builder-1",
+  "operators": ["alice@example.com", "bob@github"]
+}
+```
+
+- Each entry is a tailnet login, the action log's login rule (`isLogin`):
+  one token without blanks, at most 320 characters
+  ([foreman §The action log](foreman.md#the-action-log)). An entry that is
+  not is refused by its index, `foreman.operators[N]: must be a tailnet login:
+  one token without blanks, at most 320 characters`, never quoted.
+- Logins compare without case, as the foreman compares a caller's
+  (`roleOf`), so one named twice without case is refused by its index and the
+  index it repeats, `foreman.operators[N]: duplicates foreman.operators[M]:
+  logins compare without case`, quoting neither.
+- An empty list would name nobody, so it is refused, `must list at least one
+  tailnet login`, rather than read as absent: leave it out to name none.
+
+The foreman's host is told them, in their order, only while declared, in its
+projection and its configuration
+([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)):
+every projection of a factory without them is byte for byte what it was, and
+declaring them changes the foreman's host's projection alone, which apply
+installs. `fffactory status` names them, or says none is named and nobody can
+act through the foreman ([status §Foreman](status.md#foreman)). The JSON
+Schema holds the entries' format and exact repeats; repeats without case are
+validation's alone.
+
 ### Secret references
 
 A secret field (`tailscale.auth_key_secret`, `tailscale.admin_client_secret`,
@@ -383,6 +424,8 @@ Validation reports every issue, each with a field path such as `factory_id`,
   IPv4 CIDR block, is one of prefix `/0` or is not written as its network
   address, and a `client_id` not ending in
   `.apps.googleusercontent.com`;
+- an empty `foreman.operators`, an entry that is not a tailnet login, and one
+  that repeats an earlier entry compared without case;
 - a public foreman without both `network.secondary_*` fields, one of them
   without the other, a `network.secondary_availability_zone` equal to
   `network.availability_zone`, and a `network.secondary_public_subnet_cidr`
@@ -553,7 +596,7 @@ pass the same selection and the factory Region.
 
 | Layer | Module | Responsibility |
 | --- | --- | --- |
-| Domain | `src/domain/instance.ts`, `src/domain/validation.ts`, `src/domain/initialization.ts`, `src/domain/resource-naming.ts` | `FactoryInstance`, `FactoryId`, `HostKey`, `Release`, secret references, a public foreman (`PublicForeman`, its `ForemanIdentity`) and the second public subnet's rules, validation rules (`documentIssues` over a schema version's `SchemaRule`, a host's `Lanes` and their rule, version 2's alone, version 1's kept in `src/domain/instance-migration.ts` for `upgrade`'s migration alone), the schema-1 refusal, the delivered-account rule (`deliveredAccounts`), the foreman's placement rule (`dispatchSettingsOf`, [foreman](foreman.md)), the dispatch interval's span rule, completeness report, factory ID generation from injected random bytes, the gap-filling merge, and the log archive's derived bucket name (`archiveBucketName`). Pure. |
+| Domain | `src/domain/instance.ts`, `src/domain/validation.ts`, `src/domain/initialization.ts`, `src/domain/resource-naming.ts` | `FactoryInstance`, `FactoryId`, `HostKey`, `Release`, secret references, a public foreman (`PublicForeman`, its `ForemanIdentity`) and the second public subnet's rules, validation rules (`documentIssues` over a schema version's `SchemaRule`, a host's `Lanes` and their rule, version 2's alone, version 1's kept in `src/domain/instance-migration.ts` for `upgrade`'s migration alone), the schema-1 refusal, the delivered-account rule (`deliveredAccounts`), the foreman's placement rule (`dispatchSettingsOf`, [foreman](foreman.md)), the foreman's operators' rule (`isLogin`, the action log's too, and `readOperators`), the dispatch interval's span rule, completeness report, factory ID generation from injected random bytes, the gap-filling merge, and the log archive's derived bucket name (`archiveBucketName`). Pure. |
 | Application | `src/application/resolve-instance.ts`, `src/application/validate-instance.ts`, `src/application/init-instance.ts`, `src/application/instance-store.ts` | Discovery precedence, reading and validating a document, initialization, the `InstanceStore` port. `describeSource`, each discovery source's words, is published wording: doctor's JSON `summary` embeds it, so it stays here. |
 | CLI adapter | `src/cli/presentation/instance-source.ts` | `instanceLine`, the `Instance: PATH (SOURCE)` line commands print, and `instanceHeader`, the restyled commands' header (`fffactory COMMAND · release R`, then `Instance  PATH (SOURCE)`, a path under home shown from `~`; [plan and apply §Before anything reaches AWS](plan-apply.md#before-anything-reaches-aws)), both in `describeSource`'s words. |
 | Infrastructure | `src/infrastructure/filesystem-instance-store.ts` | Filesystem `InstanceStore`, including the atomic write and the create-only one (`create`, `upgrade`'s schema-1 backup). |
@@ -568,8 +611,12 @@ credential; a public foreman: each field's rule refusing and accepting, no
 message carrying a value, the certificate's and client secret's Region and
 account, the second subnet required, set together, in another zone, inside
 the VPC and clear of the first subnet, and the client secret's completeness
-with its command),
+with its command; the foreman's operators: distinct logins accepted, absent
+meaning what it did, each entry's rule by its index, an empty list, and a
+login repeated without case refused naming the index it repeats, no message
+carrying a login),
 `tests/domain/instance-schema.test.ts` (JSON Schema agrees with the domain,
+the foreman's operators' repeats without case validation's alone,
 and the public foreman's example is `examples/factory.json` with its foreman
 public, valid and complete),
 `tests/domain/instance-migration.test.ts` (schema version 1 refuses
@@ -620,4 +667,5 @@ foreman in place of `hosts[].dispatch`, by
 of a schema-1 document by [#182](https://github.com/yaunder/fffactory/issues/182), its
 lanes by [#188](https://github.com/yaunder/fffactory/issues/188); the public
 foreman and its second subnet by
-[#239](https://github.com/yaunder/fffactory/issues/239).
+[#239](https://github.com/yaunder/fffactory/issues/239); the foreman's
+operators by [#252](https://github.com/yaunder/fffactory/issues/252).

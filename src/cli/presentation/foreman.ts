@@ -2,8 +2,9 @@
  * The foreman as status's human report shows it (`docs/specs/status.md` §Foreman), laid out from
  * the `ForemanStatus` the domain reports: its host, its service and how many workers it reads,
  * its tick (how the last one ended and when, and its timer's next run), then each target it
- * cannot read; unknown, with why, when it was not inspected; then a public foreman's endpoint,
- * whose words apply's Result and Next block share (`docs/specs/plan-apply.md` §What apply prints).
+ * cannot read; unknown, with why, when it was not inspected; then its operators, or that none is
+ * named; then a public foreman's endpoint, whose words apply's Result and Next block share
+ * (`docs/specs/plan-apply.md` §What apply prints).
  */
 import type { ForemanEndpoint } from "../../domain/foreman-endpoint";
 import type { InspectedTick, TickTimer } from "../../domain/foreman-tick";
@@ -97,11 +98,22 @@ function inspectionLines(foreman: ForemanStatus): string[] {
   ];
 }
 
+/** `Operators: …`: the logins factory.json names, or that none is, so nobody can act. */
+function operatorsLine(operators: readonly string[]): string {
+  return operators.length === 0
+    ? "  Operators: none named · nobody can act through the foreman"
+    : `  Operators: ${operators.join(", ")}`;
+}
+
 /**
  * `Foreman: KEY · service STATE · reads N/M workers`, its tick and each unread target under it,
- * then a public foreman's endpoint.
+ * then its operators and a public foreman's endpoint.
  */
 export function foremanLines(foreman: ForemanStatus | null): string[] {
   if (foreman === null) return ["Foreman: none placed"];
-  return [...inspectionLines(foreman), ...endpointLines(foreman.endpoint)];
+  return [
+    ...inspectionLines(foreman),
+    operatorsLine(foreman.operators),
+    ...endpointLines(foreman.endpoint),
+  ];
 }

@@ -300,8 +300,8 @@ function assessRepositories(
 }
 
 /**
- * The foreman as its host's status read it: none without one placed, unknown with why when its
- * host was not asked.
+ * The foreman as its host's status read it, with the operators factory.json names: none without
+ * one placed, unknown with why when its host was not asked.
  */
 function foremanOf(
   instance: FactoryInstance,
@@ -314,6 +314,7 @@ function foremanOf(
   const status = foremanStatus(
     worker,
     foreman ?? { kind: "not_read", reason: foremanUnread(worker) },
+    instance.foreman?.operators ?? [],
   );
   return endpoint === undefined ? status : { ...status, endpoint };
 }

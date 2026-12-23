@@ -51,6 +51,7 @@ import {
   parseHostKey,
   type PublicSettings,
   readDispatchSettings,
+  readOperators,
   readPublicSettings,
   type Repository,
   type SecretReference,
@@ -107,7 +108,8 @@ export interface ConfiguredPublic extends PublicSettings {
 
 /**
  * The foreman's configuration: the factory and the host it is placed on, its public settings while
- * factory.json declares them (`foreman.public` but its certificate), its dispatch settings as
+ * factory.json declares them (`foreman.public` but its certificate), its operators while it names
+ * them (`foreman.operators`), its dispatch settings as
  * factory.json declares them (`foreman.dispatch`, none defaulted), every repository placed on some
  * host, and the host projection's targets, every host the factory declares, the foreman's own
  * among them, each with the keys it places.
@@ -119,6 +121,8 @@ export interface ForemanConfiguration {
   readonly host_key: HostKey;
   /** Absent, the foreman is reached on the tailnet alone. */
   readonly public?: ConfiguredPublic;
+  /** The tailnet logins it serves as operators; absent, it names none and nobody acts. */
+  readonly operators?: readonly string[];
   readonly dispatch: DispatchSettings;
   /** Every repository some host places, in factory.json's `repositories[]` order. */
   readonly repositories: readonly Repository[];
@@ -159,6 +163,10 @@ function readConfiguration(document: Fields): ForemanConfiguration {
   const hostKey = parsed(parseHostKey(asText(document.host_key)), "host_key");
   const settings =
     document.public === undefined ? undefined : readConfiguredPublic(document.public);
+  const operators =
+    document.operators === undefined ? undefined : readOperators(document.operators);
+  if (document.operators !== undefined && operators === undefined)
+    throw new Invalid("operators is missing or malformed");
   const dispatch = readDispatchSettings(document.dispatch);
   if (dispatch === undefined) throw new Invalid("dispatch is missing or malformed");
   const repositories = readForemanRepositories(document.repositories, "repositories");
@@ -183,6 +191,7 @@ function readConfiguration(document: Fields): ForemanConfiguration {
     factory_id: factoryId,
     host_key: hostKey,
     ...(settings === undefined ? {} : { public: settings }),
+    ...(operators === undefined ? {} : { operators }),
     dispatch,
     repositories,
     targets,
@@ -197,17 +206,19 @@ export function parseForemanConfiguration(text: string): DocumentParse<ForemanCo
 }
 
 /**
- * `/etc/fffactory/foreman.json`'s text: its fields in order, the public settings' while it has
- * them and the dispatch settings' in factory.json's (`canonicalPublicSettings`,
- * `canonicalDispatchSettings`), the repositories and the targets canonical, with one final newline.
+ * `/etc/fffactory/foreman.json`'s text: its fields in order, the public settings' and the
+ * operators while it has them and the dispatch settings' in factory.json's
+ * (`canonicalPublicSettings`, `canonicalDispatchSettings`), the repositories and the targets
+ * canonical, with one final newline.
  */
 export function foremanConfigurationText(configuration: ForemanConfiguration): string {
-  const settings = configuration.public;
+  const { public: settings, operators } = configuration;
   const document = {
     protocol_version: HOST_PROTOCOL_VERSION,
     factory_id: configuration.factory_id,
     host_key: configuration.host_key,
     ...(settings === undefined ? {} : { public: canonicalPublicSettings(settings) }),
+    ...(operators === undefined ? {} : { operators: [...operators] }),
     dispatch: canonicalDispatchSettings(configuration.dispatch),
     repositories: configuration.repositories.map(canonicalRepository),
     targets: configuration.targets.map(canonicalForemanTarget),

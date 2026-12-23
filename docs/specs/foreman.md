@@ -173,8 +173,8 @@ them:
 
 Every other host's projection has no `foreman`, and none has it while
 factory.json places no foreman. Everything comes from `repositories[]`,
-`hosts[]`, `foreman.host`, `foreman.dispatch` and `foreman.public`: no
-factory.json field is added for it. Neither `repositories` nor `targets`
+`hosts[]`, `foreman.host`, `foreman.dispatch`, `foreman.public` and
+`foreman.operators`: no factory.json field is added for it. Neither `repositories` nor `targets`
 carries a secret.
 
 While factory.json declares a
@@ -207,10 +207,28 @@ also carries `public`, first, before `dispatch`, as factory.json orders them:
   byte for byte what it was before public foremen, its digest unchanged.
   Declaring it changes the foreman's host's projection alone.
 
+While factory.json names the foreman's
+[operators](instance-configuration.md#the-foremans-operators), its `foreman`
+also carries `operators`, after `public` and before `dispatch`, as
+factory.json orders them:
+
+```json
+"operators": ["alice@example.com", "bob@github"]
+```
+
+- `operators` is factory.json's `foreman.operators` as declared, in its order,
+  read on the worker by factory.json's own rule (`readOperators`): a list
+  that is empty, holds an entry that is not a login, or names one twice
+  without case is refused (`foreman.operators is missing or malformed`),
+  never quoting a login.
+- Without `foreman.operators`, `foreman` has no `operators` and every
+  projection is byte for byte what it was before operators, its digest
+  unchanged. Naming them changes the foreman's host's projection alone.
+
 `foreman` is not part of the projection's control-plane part
 (`controlPlaneProjection`), so adding or removing a host, changing the
-foreman's dispatch settings, declaring it public, or placing a repository
-elsewhere, plans no Paseo change.
+foreman's dispatch settings, declaring it public, naming its operators, or
+placing a repository elsewhere, plans no Paseo change.
 It changes only the foreman's host's projection, every other host's staying
 byte for byte the same: the plan's workers stage installs it as that host's
 configuration, and `status` reports the host's configuration not current until
@@ -223,11 +241,11 @@ foreman reads that configuration
 
 `foremanTargetsOf(instance, factoryId)` in `src/domain/host-projection.ts` is
 the one statement of the target rule, and `projectHost` places its result,
-with the foreman's public settings while declared, its dispatch settings and
-the placed repositories (`projectedForeman`), on the foreman's host alone.
-`tests/domain/host-projection.test.ts` pins the SHA-256 of every host's
-projection of a factory without `foreman.public`, from before public
-foremen, and `tests/host/fixtures/projection-public-foreman.json` is a public
+with the foreman's public settings and operators while declared, its dispatch
+settings and the placed repositories (`projectedForeman`), on the foreman's
+host alone. `tests/domain/host-projection.test.ts` pins the SHA-256 of every
+host's projection of a factory without `foreman.public` or
+`foreman.operators`, from before public foremen, and `tests/host/fixtures/projection-public-foreman.json` is a public
 foreman's host's projection, both sides
 ([host protocol §The host projection](host-protocol.md#the-host-projection)).
 
@@ -293,6 +311,12 @@ holding no secret value.
   without it the file is what it was. With it, the foreman also listens on
   its host's private address and signs accounts in with Google
   ([§The public listener](#the-public-listener)).
+- `operators`, only while factory.json names them and right after `public`,
+  are the host projection's `foreman.operators`, read by factory.json's own
+  rule (`readOperators`), in its order: at least one login, none twice
+  without case. Anything else is `operators is missing or malformed`, quoting
+  no login. It is an added field, so the protocol version is kept, and
+  without it the file is what it was.
 - `dispatch` is `foreman.dispatch` as factory.json declares it, read by
   factory.json's own rule, its fields kept as declared and none defaulted
   (`{}` when factory.json declares none), and written in factory.json's field
@@ -1193,6 +1217,7 @@ naming a malformed field without quoting a value.
 | The removal plan's foreman line | cli | `src/cli/presentation/plan.ts` (`describeRemovalPlan`) |
 | The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host, a public foreman's settings among it | domain (pure) | `src/domain/host-projection.ts` |
 | A public foreman's settings as its host is told them, by factory.json's rules (`PublicSettings`, `canonicalPublicSettings`, `readPublicSettings`) | domain (pure) | `src/domain/instance.ts` |
+| The foreman's operators as its host is told them, by factory.json's rule (`readOperators`, each a login by `isLogin`, the action log's) | domain (pure) | `src/domain/instance.ts` |
 | The foreman's configuration (`ForemanConfiguration`, a public one's settings `ConfiguredPublic`) and the three reads' answers from every target's runs, each run joined to its repository's open pull request (`runPullRequest`) | domain (pure) | `src/domain/foreman.ts` |
 | Blocked work: the last tick's skips joined to the runs holding them (`blockedWork`, `BlockedWork`, `Holder`) | domain (pure) | `src/domain/foreman.ts` |
 | The open pull request list's command and reading, shared with the dispatcher (`openPullRequestList`, `readPullRequests`) | domain (pure) | `src/domain/dispatch-policy.ts` |
@@ -1258,7 +1283,10 @@ public foreman's settings on its host's projection alone, never the
 certificate, in factory.json's order, nothing undeclared defaulted, never the
 control plane's, malformed ones refused without quoting a value; every host's
 projection digest of a factory without one pinned, and declaring one changing
-the foreman's host's alone), `tests/host/protocol-contract.test.ts`,
+the foreman's host's alone; the foreman's operators on its host's projection
+alone, in order, after the public settings, never the control plane's,
+malformed or repeated ones refused without quoting a login, and naming them
+changing the foreman's host's digest alone), `tests/host/protocol-contract.test.ts`,
 `tests/host/fixtures/projection-foreman.json` and
 `projection-public-foreman.json` (the CLI and the worker agree on it,
 `interval` among the dispatch settings; a public foreman's settings, its
@@ -1274,7 +1302,9 @@ and each target's keys carried in order, each missing or malformed field, a
 repository twice, and a target naming one twice or one not carried invalid
 without quoting a value; a public foreman's settings right after the placement,
 read back exactly, one with a certificate, malformed or without its client
-secret's reference invalid; each read's shape,
+secret's reference invalid; its operators right after them, read back
+exactly, none, malformed or repeated without case invalid without quoting a
+login; each read's shape,
 every target listed or unknown with its reason; each run's pull request joined
 by repository and branch, the same branch in two repositories, a hand-started
 agent matched by its project path on a target placing the repository, no
@@ -1436,4 +1466,6 @@ run's open pull request by
 [#233](https://github.com/yaunder/fffactory/issues/233); the action log by
 [#235](https://github.com/yaunder/fffactory/issues/235); the tools that act by
 [#236](https://github.com/yaunder/fffactory/issues/236) (epic
-[#229](https://github.com/yaunder/fffactory/issues/229)).
+[#229](https://github.com/yaunder/fffactory/issues/229)); the operators it is
+told by [#252](https://github.com/yaunder/fffactory/issues/252) (epic
+[#250](https://github.com/yaunder/fffactory/issues/250)).

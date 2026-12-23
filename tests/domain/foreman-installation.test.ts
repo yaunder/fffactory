@@ -370,6 +370,31 @@ describe("the foreman's configuration from the host projection (host protocol §
     expect(rest).toEqual(before.configuration);
   });
 
+  test("carries the foreman's operators as the projection tells them, and without them is what it was", () => {
+    const foreman = PLACED.foreman;
+    if (foreman === undefined) throw new Error("expected the foreman");
+    const operators = ["alice@example.com", "Bob@github"];
+    const [other, projection] = projectHosts(
+      { ...PLACED, foreman: { ...foreman, operators } },
+      FACTORY_ID,
+      RELEASE,
+    );
+    if (other === undefined || projection === undefined) throw new Error("expected projections");
+    expect(foremanConfigurationOf(other)).toEqual({ kind: "absent" });
+    const configured = foremanConfigurationOf(projection);
+    if (configured.kind !== "configured") throw new Error("expected a configuration");
+    expect(configured.configuration.operators).toEqual(operators);
+    expect(parseForemanConfiguration(foremanConfigurationText(configured.configuration))).toEqual({
+      ok: true,
+      document: configured.configuration,
+    });
+    const [, unnamed] = projectHosts(PLACED, FACTORY_ID, RELEASE);
+    const before = unnamed && foremanConfigurationOf(unnamed);
+    if (before?.kind !== "configured") throw new Error("expected a configuration");
+    const { operators: _, ...rest } = configured.configuration;
+    expect(rest).toEqual(before.configuration);
+  });
+
   test("cannot be made from a public identity without its client secret: the foreman could sign no one in", () => {
     const { client_secret_secret: _, ...identity } = PUBLIC.identity;
     const [, projection] = projectHosts(publicly(identity), FACTORY_ID, RELEASE);

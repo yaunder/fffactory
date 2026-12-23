@@ -18,11 +18,13 @@ function foreman(fields: Partial<ForemanStatus>): ForemanStatus {
     reason: null,
     targets: [],
     tick: { last: { state: "none" }, timer: DORMANT },
+    operators: [],
     ...fields,
   };
 }
 
 const NO_TICK_LINE = "  Tick: none yet · timer not enabled, inactive, no next run";
+const NONE_NAMED = "  Operators: none named · nobody can act through the foreman";
 const ticked = (last: InspectedLastTick, timer: TickTimer = ENABLED) =>
   foreman({ targets: [{ key: KEY, state: "readable" }], tick: { last, timer } });
 
@@ -35,6 +37,7 @@ describe("status's foreman lines (status §Foreman)", () => {
     expect(foremanLines(foreman({ targets }))).toEqual([
       "Foreman: builder-1 · service active · reads 2/2 workers",
       NO_TICK_LINE,
+      NONE_NAMED,
     ]);
   });
 
@@ -47,6 +50,7 @@ describe("status's foreman lines (status §Foreman)", () => {
       "Foreman: builder-1 · service failed · reads 1/2 workers",
       NO_TICK_LINE,
       "  builder-2: unknown (Paseo could not be reached)",
+      NONE_NAMED,
     ]);
   });
 
@@ -55,6 +59,7 @@ describe("status's foreman lines (status §Foreman)", () => {
     expect(foremanLines(foreman({ service: "inactive", reason, targets: null }))).toEqual([
       "Foreman: builder-1 · service inactive · reads unknown (/etc/fffactory/foreman.json is missing)",
       NO_TICK_LINE,
+      NONE_NAMED,
     ]);
   });
 
@@ -63,6 +68,7 @@ describe("status's foreman lines (status §Foreman)", () => {
     expect(foremanLines(foreman({ service: "unknown", reason, targets: null }))).toEqual([
       "Foreman: builder-1 · service unknown · reads unknown (/etc/fffactory/foreman.json is missing)",
       NO_TICK_LINE,
+      NONE_NAMED,
     ]);
   });
 
@@ -72,11 +78,45 @@ describe("status's foreman lines (status §Foreman)", () => {
       foremanLines(
         foreman({ state: "unknown", service: "unknown", reason, targets: null, tick: null }),
       ),
-    ).toEqual(["Foreman: builder-1 · unknown (its host is stopped)"]);
+    ).toEqual(["Foreman: builder-1 · unknown (its host is stopped)", NONE_NAMED]);
   });
 
   test("none placed", () => {
     expect(foremanLines(null)).toEqual(["Foreman: none placed"]);
+  });
+});
+
+describe("status's operators line (status §Foreman)", () => {
+  test("the operators factory.json names, in its order, after the targets it cannot read", () => {
+    const named = foreman({
+      targets: [{ key: B2, state: "unknown", reason: "Paseo could not be reached" }],
+      operators: ["alice@example.com", "Bob@github"],
+    });
+    expect(foremanLines(named)).toEqual([
+      "Foreman: builder-1 · service active · reads 0/1 workers",
+      NO_TICK_LINE,
+      "  builder-2: unknown (Paseo could not be reached)",
+      "  Operators: alice@example.com, Bob@github",
+    ]);
+  });
+
+  test("none named: nobody can act through the foreman", () => {
+    expect(foremanLines(foreman({ operators: [] })).at(-1)).toBe(NONE_NAMED);
+  });
+
+  test("shown though the foreman was not inspected: they are factory.json's", () => {
+    const unread = foreman({
+      state: "unknown",
+      service: "unknown",
+      reason: "its host is stopped",
+      targets: null,
+      tick: null,
+      operators: ["alice@example.com"],
+    });
+    expect(foremanLines(unread)).toEqual([
+      "Foreman: builder-1 · unknown (its host is stopped)",
+      "  Operators: alice@example.com",
+    ]);
   });
 });
 
@@ -94,6 +134,7 @@ describe("status's tick line (status §Foreman)", () => {
       expect(foremanLines(ticked(recorded(outcome)))).toEqual([
         "Foreman: builder-1 · service active · reads 1/1 workers",
         `  Tick: last ${outcome}, finished 2026-12-13T10:00:42.000Z · timer enabled, active, next 2026-12-13T10:15:42.000Z`,
+        NONE_NAMED,
       ]);
     },
   );
@@ -128,6 +169,7 @@ describe("status's tick line (status §Foreman)", () => {
       "Foreman: builder-1 · service active · reads 0/1 workers",
       NO_TICK_LINE,
       "  builder-2: unknown (Paseo could not be reached)",
+      NONE_NAMED,
     ]);
   });
 
@@ -135,6 +177,7 @@ describe("status's tick line (status §Foreman)", () => {
     expect(foremanLines(foreman({ targets: [], tick: null }))).toEqual([
       "Foreman: builder-1 · service active · reads 0/0 workers",
       "  Tick: unknown (its inspection does not report the tick)",
+      NONE_NAMED,
     ]);
   });
 
@@ -152,6 +195,7 @@ describe("status's tick line (status §Foreman)", () => {
     ).toEqual([
       "Foreman: builder-1 · service inactive · reads unknown (/etc/fffactory/foreman.json is missing)",
       NO_TICK_LINE,
+      NONE_NAMED,
     ]);
   });
 });
@@ -166,6 +210,7 @@ describe("a public foreman's endpoint under its lines (status §Foreman)", () =>
     expect(foremanLines(foreman({ endpoint }))).toEqual([
       HEAD,
       NO_TICK_LINE,
+      NONE_NAMED,
       `  Public: ${DOMAIN} · CNAME target ${TARGET}`,
       `  Next: Point a CNAME record for ${DOMAIN} at ${TARGET}, unless one already does: fffactory never reads or changes DNS.`,
     ]);
@@ -173,7 +218,7 @@ describe("a public foreman's endpoint under its lines (status §Foreman)", () =>
 
   test("not created yet: apply creates it", () => {
     const endpoint = { domainName: DOMAIN, state: "not_created" } as const;
-    expect(foremanLines(foreman({ endpoint })).slice(2)).toEqual([
+    expect(foremanLines(foreman({ endpoint })).slice(3)).toEqual([
       `  Public: ${DOMAIN} · no load balancer yet`,
       "  Next: Create it with `fffactory apply`, which shows the CNAME target.",
     ]);
@@ -182,7 +227,7 @@ describe("a public foreman's endpoint under its lines (status §Foreman)", () =>
   test("unknown: why, and nothing to do it could name", () => {
     const reason = "Terraform's outputs could not be read: `terraform init` exited with status 1";
     const endpoint = { domainName: DOMAIN, state: "unknown", reason } as const;
-    expect(foremanLines(foreman({ endpoint })).slice(2)).toEqual([
+    expect(foremanLines(foreman({ endpoint })).slice(3)).toEqual([
       `  Public: ${DOMAIN} · CNAME target unknown (${reason})`,
     ]);
   });
@@ -199,6 +244,7 @@ describe("a public foreman's endpoint under its lines (status §Foreman)", () =>
     });
     expect(foremanLines(unread)).toEqual([
       "Foreman: builder-1 · unknown (its host is stopped)",
+      NONE_NAMED,
       `  Public: ${DOMAIN} · CNAME target ${TARGET}`,
       `  Next: Point a CNAME record for ${DOMAIN} at ${TARGET}, unless one already does: fffactory never reads or changes DNS.`,
     ]);

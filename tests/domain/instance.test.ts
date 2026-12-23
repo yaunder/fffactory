@@ -9,6 +9,7 @@ import {
   parseFactoryInstance,
   parseHostKey,
   readDispatchSettings,
+  readOperators,
   readPlacement,
   readRepository,
 } from "../../src/domain/instance";
@@ -1519,5 +1520,101 @@ describe("a public foreman (instance-configuration §Public foreman)", () => {
           "fffactory secret set foreman-google-client",
       },
     });
+  });
+});
+
+describe("the foreman's operators (instance-configuration §The foreman's operators)", () => {
+  /** The complete document with its foreman on builder-1 naming `operators`. */
+  const withOperators = (operators: unknown): Record<string, unknown> => ({
+    ...completeDocument(),
+    foreman: { host: "builder-1", operators, dispatch: DISPATCH },
+  });
+  const LOGIN_MESSAGE = "must be a tailnet login: one token without blanks, at most 320 characters";
+
+  test("a login named twice, without case, is refused as a duplicate, quoting neither", () => {
+    const issues = issuesFor(withOperators(["a@x", "A@X"]));
+    expect(issues).toEqual([
+      {
+        path: "foreman.operators[1]",
+        message: "duplicates foreman.operators[0]: logins compare without case",
+      },
+    ]);
+    expect(JSON.stringify(issues)).not.toContain("@x");
+    expect(JSON.stringify(issues)).not.toContain("@X");
+  });
+
+  test("names distinct tailnet logins, complete, in the order given", () => {
+    const instance = parsed(withOperators(["alice@example.com", "bob@github", "Carol"]));
+    expect(instance.foreman?.operators).toEqual(["alice@example.com", "bob@github", "Carol"]);
+    expect(assessCompleteness(instance).complete).toBe(true);
+  });
+
+  test("absent, the document is valid, complete and means what it did", () => {
+    const instance = parsed(withForeman());
+    expect(instance.foreman?.operators).toBeUndefined();
+    expect(assessCompleteness(instance).complete).toBe(true);
+  });
+
+  test("an empty list is refused: it would name nobody", () => {
+    expect(issuesFor(withOperators([]))).toEqual([
+      { path: "foreman.operators", message: "must list at least one tailnet login" },
+    ]);
+  });
+
+  test("a list of anything but logins is refused", () => {
+    expect(issuesFor(withOperators("alice@example.com"))).toEqual([
+      { path: "foreman.operators", message: "must be an array" },
+    ]);
+  });
+
+  test.each([
+    ["empty", ""],
+    ["with a blank", "alice example"],
+    ["with a tab", "alice\texample"],
+    ["with a newline", "alice\n"],
+    ["over 320 characters", `${"a".repeat(310)}@example.com`],
+  ])("each entry %s is refused by its index, never quoted", (_, login) => {
+    const issues = issuesFor(withOperators(["bob@example.com", login]));
+    expect(issues).toEqual([{ path: "foreman.operators[1]", message: LOGIN_MESSAGE }]);
+    if (login.length > 0) expect(JSON.stringify(issues)).not.toContain(login.slice(0, 5));
+  });
+
+  test("an entry that is not a string is refused by its index", () => {
+    expect(issuesFor(withOperators([1, "bob@example.com"]))).toEqual([
+      { path: "foreman.operators[0]", message: "must be a string" },
+    ]);
+  });
+
+  test("320 characters is the longest login, counted in characters", () => {
+    expect(parseFactoryInstance(withOperators(["a".repeat(320)])).valid).toBe(true);
+    expect(parseFactoryInstance(withOperators(["é".repeat(320)])).valid).toBe(true);
+  });
+
+  test("every duplicate names the first entry it repeats", () => {
+    expect(issuesFor(withOperators(["a@x", "b@x", "B@x", "A@x", "a@X"]))).toEqual([
+      {
+        path: "foreman.operators[2]",
+        message: "duplicates foreman.operators[1]: logins compare without case",
+      },
+      {
+        path: "foreman.operators[3]",
+        message: "duplicates foreman.operators[0]: logins compare without case",
+      },
+      {
+        path: "foreman.operators[4]",
+        message: "duplicates foreman.operators[0]: logins compare without case",
+      },
+    ]);
+  });
+});
+
+describe("readOperators (foreman §Its configuration)", () => {
+  test("logins valid under factory.json's rule are kept, in order", () => {
+    expect(readOperators(["b@x", "a@x"])).toEqual(["b@x", "a@x"]);
+  });
+
+  test("logins factory.json's rule refuses are not read", () => {
+    for (const value of [[], ["a@x", "A@X"], ["a b"], "a@x", [1], null])
+      expect(readOperators(value)).toBeUndefined();
   });
 });

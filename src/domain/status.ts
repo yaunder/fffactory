@@ -144,8 +144,9 @@ export interface StatusReport {
 /**
  * The foreman as status reports it (`docs/specs/status.md` §Foreman), from `host foreman
  * inspect` on its host: its service's state, every target its configuration names, readable
- * or unknown with why, and its tick. Not inspected, or its configuration not read, it has no
- * targets and `reason` says why: unknown, never empty. Reported, never judged, the tick too.
+ * or unknown with why, and its tick; and from factory.json, its operators. Not inspected, or its
+ * configuration not read, it has no targets and `reason` says why: unknown, never empty. Reported,
+ * never judged, the tick and the operators too.
  */
 export interface ForemanStatus {
   readonly key: HostKey;
@@ -160,16 +161,25 @@ export interface ForemanStatus {
   /** Its last tick and its timer; null when not inspected or its inspection does not report it. */
   readonly tick: InspectedTick | null;
   /**
+   * The tailnet logins factory.json names as its operators (`foreman.operators`), in its order,
+   * whether or not the foreman was inspected; none, nobody acts through the foreman.
+   */
+  readonly operators: readonly string[];
+  /**
    * A public foreman's endpoint, read from Terraform's outputs whether or not the foreman was
    * inspected; absent without one. Reported, never judged, like the rest.
    */
   readonly endpoint?: ForemanEndpoint;
 }
 
-/** The foreman on `host` as status reports it, from what its inspection gave. */
+/**
+ * The foreman on `host` as status reports it, from what its inspection gave, with the `operators`
+ * factory.json names.
+ */
 export function foremanStatus(
   host: { readonly key: HostKey; readonly hostname: string },
   read: ForemanRead,
+  operators: readonly string[],
 ): ForemanStatus {
   const { key, hostname } = host;
   if (read.kind === "not_read")
@@ -181,6 +191,7 @@ export function foremanStatus(
       reason: read.reason,
       targets: null,
       tick: null,
+      operators,
     };
   const { service, configuration, targets, tick } = read.inspection;
   return {
@@ -191,6 +202,7 @@ export function foremanStatus(
     reason: configuration.state === "read" ? null : configuration.reason,
     targets: configuration.state === "read" ? (targets ?? []) : null,
     tick: tick ?? null,
+    operators,
   };
 }
 

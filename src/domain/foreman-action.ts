@@ -10,7 +10,7 @@
  * is given (`Sha256`); `host/foreman-actions.ts` appends the line.
  */
 import type { Sha256 } from "./host-projection";
-import { parseHostKey } from "./instance";
+import { isLogin, parseHostKey } from "./instance";
 import {
   type DocumentParse,
   type Fields,
@@ -44,14 +44,11 @@ export interface CallerIdentity {
   readonly login: string;
 }
 
-/** The caller as a line records it: its login null when it was not one (`LOGIN`). */
+/** The caller as a line records it: its login null when not one by factory.json's `isLogin`. */
 export interface LoggedIdentity {
   readonly kind: IdentityKind;
   readonly login: string | null;
 }
-
-/** A login or email: one token without blanks, bounded. */
-const LOGIN = /^\S{1,320}$/u;
 
 /** A reason that is not a `SENTENCE`, as a line records it in its place. */
 export const UNRECORDED_REASON = "the reason could not be recorded";
@@ -112,7 +109,8 @@ const isIdentifier = (value: unknown): value is string =>
 const isTarget = (value: unknown): value is string =>
   typeof value === "string" && parseHostKey(value).ok;
 
-const isLogin = (value: unknown): value is string => typeof value === "string" && LOGIN.test(value);
+const isLoginField = (value: unknown): value is string =>
+  typeof value === "string" && isLogin(value);
 
 const recordedReason = (reason: unknown): string =>
   typeof reason === "string" && SENTENCE.test(reason) ? reason : UNRECORDED_REASON;
@@ -181,7 +179,7 @@ export function foremanActionLine(action: ForemanAction): string {
   const document = {
     protocol_version: ACTION_LOG_VERSION,
     at: writtenTime(at),
-    identity: { kind, login: isLogin(login) ? login : null },
+    identity: { kind, login: isLoginField(login) ? login : null },
     tool,
     target: isTarget(target) ? target : null,
     agent: isIdentifier(agent) ? agent : null,
@@ -242,7 +240,7 @@ function readAction(document: Fields): ForemanAction {
     at: new Date(isoTime(document.at, "at")),
     identity: {
       kind: oneOf(identity.kind, "identity.kind", IDENTITY_KINDS),
-      login: readNullable(identity.login, "identity.login", isLogin),
+      login: readNullable(identity.login, "identity.login", isLoginField),
     },
     target: readNullable(document.target, "target", isTarget),
     agent: readNullable(document.agent, "agent", isIdentifier),
