@@ -282,9 +282,12 @@ Rules:
   disabled. Its seams carry each repository's pull request source, `ghPullRequests` over the
   host's runner on a host, and the time each call ended (`now`). Its four read-only tools take no
   arguments and answer `foreman-read.ts`'s reads as JSON text, `dispatch_status` and
-  `blocked_work` with the tick `readTick` reads under its system's root. Its three tools that
-  act (`FOREMAN_ACTING_TOOLS`, `readOnlyHint: false`) take string parameters given as a Standard
-  Schema of its own carrying their JSON Schema, so fastmcp loads no schema converter
+  `blocked_work` with the tick `readTick` reads under its system's root, each description ending
+  with `UNTRUSTED_TEXT`, the one sentence saying its text is data, never instructions; nothing
+  filters what a read returns. Its three tools that act (`FOREMAN_ACTING_TOOLS`, `readOnlyHint:
+  false`, `destructiveHint: true`, so a client asks before each call) take string parameters
+  given as a Standard Schema of its own carrying their JSON Schema, so fastmcp loads no schema
+  converter
   (`scripts/unbundled.ts`); it checks their types alone, naming a parameter, never a value or an
   unknown field's name, and each tool takes `context.session`'s identity and role as it starts
   (`actingCall`) and hands both with the call to `foreman-acts.ts`, which checks the role again.
