@@ -19,7 +19,7 @@ import {
   SIGN_IN_REDIRECTS,
   type SignedIn,
 } from "../../src/host/google-identity";
-import type { AuthorizationRequest } from "../../src/host/peer-identity";
+import type { Authorization, AuthorizationRequest } from "../../src/host/peer-identity";
 import {
   GOOGLE_TOKEN_ENDPOINT,
   googleAnswering,
@@ -60,6 +60,11 @@ const claims = (fields: Readonly<Record<string, unknown>>): SignedIn => ({
 const OTHER_WORKSPACE = "an account outside the factory's Google Workspace is refused";
 const PERSONAL = "a personal Google account is refused; the foreman answers its Workspace's only";
 const UNVERIFIED = "an account without an email Google has verified is refused";
+/** The accepted login, handed on as the caller's identity for the action log. */
+const DANA: Authorization = {
+  ok: true,
+  identity: { kind: "google_workspace", login: "dana@clientco.com" },
+};
 
 describe("Google Workspace identity (foreman §Authorization)", () => {
   const { asked, source } = sessions({
@@ -83,13 +88,13 @@ describe("Google Workspace identity (foreman §Authorization)", () => {
   const authorize = googleWorkspaceAuthorization(source, HOSTED_DOMAIN);
 
   test("accepts an account of the hosted domain with a verified email, its email the login", async () => {
-    expect(await authorize(bearing("right"))).toEqual({ ok: true, login: "dana@clientco.com" });
+    expect(await authorize(bearing("right"))).toEqual(DANA);
   });
 
   test("compares the hosted domain without case, either side", async () => {
-    expect(await authorize(bearing("cased"))).toEqual({ ok: true, login: "dana@clientco.com" });
+    expect(await authorize(bearing("cased"))).toEqual(DANA);
     const upper = googleWorkspaceAuthorization(source, "CLIENTCO.com");
-    expect(await upper(bearing("right"))).toEqual({ ok: true, login: "dana@clientco.com" });
+    expect(await upper(bearing("right"))).toEqual(DANA);
   });
 
   test("refuses another Workspace, one whose domain merely ends like it included", async () => {
@@ -224,7 +229,7 @@ describe("fastmcp's GoogleProvider, the adapter (foreman §Authorization)", () =
       email_verified: true,
     });
     const authorize = googleWorkspaceAuthorization(signIn.sessions, HOSTED_DOMAIN);
-    expect(await authorize(bearing(accessToken))).toEqual({ ok: true, login: "dana@clientco.com" });
+    expect(await authorize(bearing(accessToken))).toEqual(DANA);
   });
 
   test("a personal account's sign-in carries no hd, and is refused", async () => {

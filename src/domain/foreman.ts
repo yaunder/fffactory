@@ -1,19 +1,29 @@
 /**
  * The foreman's reads of the factory (`docs/specs/foreman.md` §Reading the factory): its
- * configuration, what it is told on its host, and the three answers its tools give from every
- * target's runs: runs across workers, stuck agents and dispatch status. Each answer reports every
- * target, listed or unknown with the reason it could not be read, never an empty answer in an
- * unknown one's place. Then what apply verifies of it (`docs/specs/plan-apply.md` §Verifying the
- * foreman): `host foreman inspect`'s document, each target readable or unknown with its reason,
- * and the rule judging it, under which only a target the tailnet reports online, and EC2 running
- * unless its inventory cannot be read, that the foreman cannot read fails. Pure: the host reads the targets
+ * configuration, what it is told on its host, and the four answers its tools give: runs across
+ * workers, stuck agents and dispatch status from every target's runs, each run of the first two
+ * joined to its repository's open pull request on its branch, and blocked work, the last tick's
+ * skips joined to the runs holding them. Each answer reports every target, listed or unknown with
+ * the reason it could not be read, never an empty answer in an unknown one's place. Then what
+ * apply verifies of it (`docs/specs/plan-apply.md` §Verifying the foreman): `host foreman
+ * inspect`'s document, each target readable or unknown with its reason, and the rule judging it,
+ * under which only a target the tailnet reports online, and EC2 running unless its inventory
+ * cannot be read, that the foreman cannot read fails. Pure: the host reads the targets
  * (`src/host/foreman-read.ts`), the CLI runs the inspection (`src/application/verify-factory.ts`).
  */
-import { busyDispatched, type PerLane, perLane } from "./dispatch-policy";
+import { AGENT_ID } from "./control-plane";
+import {
+  busyDispatched,
+  type PerLane,
+  type PullRequest,
+  perLane,
+  type Skipped,
+} from "./dispatch-policy";
 import {
   type ForemanTick,
   type InspectedTick,
   inspectedTickFields,
+  type LastTickRead,
   readInspectedTick,
 } from "./foreman-tick";
 import {
@@ -58,7 +68,16 @@ import {
   string,
   TOKEN,
 } from "./protocol-fields";
-import type { Lane, LaunchedWork, PendingRequest, Run, WorkerRuns } from "./run";
+import { placedCheckout } from "./repository-registration";
+import {
+  isRequestId,
+  type Lane,
+  type LaunchedWork,
+  type PendingRequest,
+  type Run,
+  type RunWorkspace,
+  type WorkerRuns,
+} from "./run";
 import { machineFacts, type MachineInventory, thenRerunApply } from "./status";
 import { type PeerView, resolveWorker } from "./tailnet";
 
@@ -209,22 +228,113 @@ export interface UnknownTarget {
   readonly reason: string;
 }
 
-/** A run as runs across workers shows it: its ID, state, and the work and lane when reported. */
+/**
+ * An open pull request as the foreman lists it: gh's list without its body, with whether its head
+ * is in another repository when gh said.
+ */
+export type ListedPullRequest = Omit<PullRequest, "body">;
+
+/** An open pull request as the foreman shows it beside a run: one headed in its own repository. */
+export type OpenPullRequest = Omit<ListedPullRequest, "crossRepository">;
+
+/** A repository's open pull requests as the foreman listed them, or why they could not be. */
+export type PullRequestList =
+  | { readonly kind: "listed"; readonly pulls: readonly ListedPullRequest[] }
+  | { readonly kind: "unknown"; readonly reason: string };
+
+/** One configured repository and its open pull requests as listed. */
+export interface RepositoryPulls {
+  readonly repository: Repository;
+  readonly pulls: PullRequestList;
+}
+
+/**
+ * The open pull request a run shows: the one headed by its workspace's branch in its repository,
+ * `none` when it has no workspace, no repository or no such pull request, or `unknown` with the
+ * reason its repository's list could not be had, never `none` in its place.
+ */
+export type RunPullRequest =
+  | ({ readonly kind: "open" } & OpenPullRequest)
+  | { readonly kind: "none" }
+  | { readonly kind: "unknown"; readonly reason: string };
+
+const NO_PULL_REQUEST: RunPullRequest = { kind: "none" };
+
+/**
+ * A run's repository among `pulls`' repositories: the one dispatch launched it for when it reports
+ * its work, else the one placed on `target` whose checkout is its workspace's project; none
+ * otherwise, never a guess.
+ */
+function runRepository(
+  run: Run,
+  target: ConfiguredTarget,
+  pulls: readonly RepositoryPulls[],
+): RepositoryPulls | undefined {
+  if (run.work !== undefined)
+    return pulls.find(({ repository }) => repository.key === run.work?.repository);
+  const project = run.workspace?.project;
+  if (project === undefined) return undefined;
+  const placed = target.repositories ?? [];
+  return pulls.find(
+    ({ repository }) =>
+      placed.includes(repository.key) && placedCheckout(repository.path) === project,
+  );
+}
+
+/**
+ * Whether `pull` is headed by `branch` in its own repository: a fork's branch of the same name is
+ * not the run's, and one gh did not say is the repository's own is never taken for it.
+ */
+const headedBy = (pull: ListedPullRequest, branch: string) =>
+  pull.crossRepository === false && pull.branch === branch;
+
+/**
+ * The open pull request `run` on `target` shows (`docs/specs/foreman.md` §A run's open pull
+ * request): joined by its repository and its workspace's branch, the head branch of a pull request
+ * from that repository itself.
+ */
+export function runPullRequest(
+  run: Run,
+  target: ConfiguredTarget,
+  pulls: readonly RepositoryPulls[],
+): RunPullRequest {
+  const branch = run.workspace?.branch;
+  if (branch === undefined) return NO_PULL_REQUEST;
+  const listed = runRepository(run, target, pulls)?.pulls;
+  if (listed === undefined) return NO_PULL_REQUEST;
+  if (listed.kind === "unknown") return listed;
+  const pull = listed.pulls.find((candidate) => headedBy(candidate, branch));
+  if (pull === undefined) return NO_PULL_REQUEST;
+  const { crossRepository: _, ...shown } = pull;
+  return { kind: "open", ...shown };
+}
+
+/**
+ * A run as runs across workers shows it: its ID, state, the work and lane when reported, where it
+ * works when reported, and its open pull request.
+ */
 export interface RunSeen {
   readonly id: string;
   readonly state: Run["state"];
   readonly work?: LaunchedWork;
   readonly lane?: Lane;
+  readonly workspace?: RunWorkspace;
+  readonly pr: RunPullRequest;
 }
 
 export type TargetRuns =
   | { readonly key: HostKey; readonly kind: "listed"; readonly runs: readonly RunSeen[] }
   | UnknownTarget;
 
-/** An agent waiting on a person: its ID, the work it was launched for, and what it waits on. */
+/**
+ * An agent waiting on a person: its ID, the work it was launched for, where it works, its open
+ * pull request, and what it waits on.
+ */
 export interface StuckAgent {
   readonly id: string;
   readonly work?: LaunchedWork;
+  readonly workspace?: RunWorkspace;
+  readonly pr: RunPullRequest;
   readonly waiting: readonly PendingRequest[];
 }
 
@@ -265,43 +375,65 @@ export interface DispatchStatus {
 /** Each target as `listed` maps its runs, or unknown with its reason. */
 function perTarget<T extends { readonly kind: "listed" }>(
   reads: readonly TargetRead[],
-  listed: (key: HostKey, runs: readonly Run[]) => T,
+  listed: (target: ConfiguredTarget, runs: readonly Run[]) => T,
 ): (T | UnknownTarget)[] {
   return reads.map(({ target, runs }) =>
     runs.kind === "listed"
-      ? listed(target.key, runs.runs)
+      ? listed(target, runs.runs)
       : { key: target.key, kind: "unknown", reason: runs.reason },
   );
 }
 
-/** Runs across workers: every target's runs, with their state, work and lane. */
-export function runsAcrossWorkers(reads: readonly TargetRead[]): TargetRuns[] {
-  return perTarget(reads, (key, runs) => ({
-    key,
+const optional = <K extends string, V>(key: K, value: V | undefined) =>
+  (value === undefined ? {} : { [key]: value }) as Partial<Record<K, V>>;
+
+/** `run` on `target` as runs across workers shows it, its open pull request among `pulls`. */
+function runSeen(run: Run, target: ConfiguredTarget, pulls: readonly RepositoryPulls[]): RunSeen {
+  return {
+    id: run.id,
+    state: run.state,
+    ...optional("work", run.work),
+    ...optional("lane", run.lane),
+    ...optional("workspace", run.workspace),
+    pr: runPullRequest(run, target, pulls),
+  };
+}
+
+/**
+ * Runs across workers: every target's runs, with their state, work and lane, where each works and
+ * its open pull request among `pulls` (`runPullRequest`).
+ */
+export function runsAcrossWorkers(
+  reads: readonly TargetRead[],
+  pulls: readonly RepositoryPulls[],
+): TargetRuns[] {
+  return perTarget(reads, (target, runs) => ({
+    key: target.key,
     kind: "listed" as const,
-    runs: runs.map(({ id, state, work, lane }) => ({
-      id,
-      state,
-      ...(work === undefined ? {} : { work }),
-      ...(lane === undefined ? {} : { lane }),
-    })),
+    runs: runs.map((run) => runSeen(run, target, pulls)),
   }));
 }
 
 /**
- * Stuck agents: every target's agents in `needs_input`, each with what it waits on; one whose
- * requests were not reported waits on none known, and is still listed.
+ * Stuck agents: every target's agents in `needs_input`, each with where it works, its open pull
+ * request and what it waits on; one whose requests were not reported waits on none known, and is
+ * still listed.
  */
-export function stuckAgents(reads: readonly TargetRead[]): TargetStuck[] {
-  return perTarget(reads, (key, runs) => ({
-    key,
+export function stuckAgents(
+  reads: readonly TargetRead[],
+  pulls: readonly RepositoryPulls[],
+): TargetStuck[] {
+  return perTarget(reads, (target, runs) => ({
+    key: target.key,
     kind: "listed" as const,
     agents: runs
       .filter(({ state }) => state === "needs_input")
-      .map(({ id, work, waiting }) => ({
-        id,
-        ...(work === undefined ? {} : { work }),
-        waiting: waiting ?? [],
+      .map((run) => ({
+        id: run.id,
+        ...optional("work", run.work),
+        ...optional("workspace", run.workspace),
+        pr: runPullRequest(run, target, pulls),
+        waiting: run.waiting ?? [],
       })),
   }));
 }
@@ -337,6 +469,254 @@ export function dispatchStatus(
       };
     }),
   };
+}
+
+/**
+ * What holds skipped work as the foreman reads it now (`docs/specs/foreman.md` §Blocked work): a
+ * run on its target, as runs across workers shows it; the run a skip names, its target no longer
+ * listing it; or a target that could not be read, with its reason, which may hold it.
+ */
+export type Holder =
+  | { readonly target: HostKey; readonly kind: "run"; readonly run: RunSeen }
+  | { readonly target: HostKey; readonly kind: "not_listed"; readonly agent_id: string }
+  | { readonly target: HostKey; readonly kind: "unknown"; readonly reason: string };
+
+/** A skip as the last tick recorded it, its work, reason and blocker, and what holds it now. */
+export type BlockedSkip = Skipped & { readonly held_by: readonly Holder[] };
+
+/** A dispatched tick's times and outcome; its skips are listed apart. */
+export interface DispatchedTick {
+  readonly state: "recorded";
+  readonly started: string;
+  readonly finished: string;
+  readonly outcome: "dispatched";
+}
+
+/**
+ * Blocked work: the last tick, dispatched, with each skip it recorded and what holds it; or the
+ * tick as dispatch status reports it when it has no summary (none yet, unreadable, or skipped or
+ * failed whole), never an empty list in its place.
+ */
+export type BlockedWork =
+  | { readonly tick: DispatchedTick; readonly skipped: readonly BlockedSkip[] }
+  | {
+      readonly tick: Exclude<LastTickRead, { readonly outcome: "dispatched" }>;
+      readonly skipped?: never;
+    };
+
+/**
+ * Every run, on any target, whose workspace is on `branch` in `repository` by the run's own
+ * repository (`runRepository`, a run's open pull request's join); a target not read is unknown
+ * with its reason, never taken for holding nothing. A pull request blocker from a fork still lists
+ * a local run on a branch of the same name: the record does not say whose head it is, and each
+ * holder's own `pr` says whether its branch's pull request is the blocker.
+ */
+function onBranch(
+  repository: string,
+  branch: string,
+  reads: readonly TargetRead[],
+  pulls: readonly RepositoryPulls[],
+): Holder[] {
+  return reads.flatMap(({ target, runs }): Holder[] => {
+    if (runs.kind === "unknown")
+      return [{ target: target.key, kind: "unknown", reason: runs.reason }];
+    // TODO(re-evaluate when a factory's repository takes pull requests from forks): leave out
+    // the local runs of a fork's pull request blocker rather than list them by branch name alone.
+    return runs.runs
+      .filter(
+        (run) =>
+          run.workspace?.branch === branch &&
+          runRepository(run, target, pulls)?.repository.key === repository,
+      )
+      .map((run) => ({ target: target.key, kind: "run", run: runSeen(run, target, pulls) }));
+  });
+}
+
+/** The run a skip names, as read now on its target: listed, not listed, or its target unknown. */
+function namedRun(
+  key: HostKey,
+  agent_id: string,
+  reads: readonly TargetRead[],
+  pulls: readonly RepositoryPulls[],
+): Holder {
+  const read = reads.find(({ target }) => target.key === key);
+  if (read?.runs.kind === "unknown")
+    return { target: key, kind: "unknown", reason: read.runs.reason };
+  const run = read?.runs.runs.find(({ id }) => id === agent_id);
+  if (read === undefined || run === undefined) return { target: key, kind: "not_listed", agent_id };
+  return { target: key, kind: "run", run: runSeen(run, read.target, pulls) };
+}
+
+const isText = (value: unknown): value is string => typeof value === "string";
+
+/** A recorded value's own fields when it is an object, else none. */
+const fieldsOf = (value: unknown): Fields =>
+  typeof value === "object" && value !== null ? (value as Fields) : {};
+
+/**
+ * What holds one recorded skip, read as written: by its blocker's kind, none without one. A
+ * malformed blocker is held by none: a branch or pull request one needs its branch and the skip's
+ * repository as text, a run one its target and agent ID, and any other kind holds nothing, so a
+ * missing field never matches a run's missing one.
+ */
+function holdersOf(
+  skip: Fields,
+  reads: readonly TargetRead[],
+  pulls: readonly RepositoryPulls[],
+): Holder[] {
+  const { kind, branch, target, agent_id } = fieldsOf(skip.blocker);
+  if ((kind === "pull_request" || kind === "branch") && isText(branch) && isText(skip.repository))
+    return onBranch(skip.repository, branch, reads, pulls);
+  if (kind === "run" && isText(target) && isText(agent_id))
+    return [namedRun(target as HostKey, agent_id, reads, pulls)];
+  return [];
+}
+
+/**
+ * Blocked work (`docs/specs/foreman.md` §Blocked work): the last tick's skips, each as recorded,
+ * its entries read as written, with what holds it among every target's runs as read now
+ * (`reads`), each shown with its open pull request among `pulls`.
+ */
+export function blockedWork(
+  last: LastTickRead,
+  reads: readonly TargetRead[],
+  pulls: readonly RepositoryPulls[],
+): BlockedWork {
+  if (last.state !== "recorded" || last.outcome !== "dispatched") return { tick: last };
+  const { started, finished, summary } = last;
+  return {
+    tick: { state: "recorded", started, finished, outcome: "dispatched" },
+    skipped: summary.skipped.map((skip) => {
+      const fields = fieldsOf(skip);
+      const held_by = holdersOf(fields, reads, pulls);
+      return Object.fromEntries([...Object.entries(fields), ["held_by", held_by]]) as BlockedSkip;
+    }),
+  };
+}
+
+/**
+ * The largest prompt or denial message an acting tool sends, in UTF-8 bytes: well under the 1 MiB
+ * Paseo's client buffers before it waits for its socket to drain, where a connection closing would
+ * be told apart from a refusal no longer, even escaped as JSON six bytes to one.
+ */
+export const ACT_TEXT_LIMIT = 65_536;
+
+/** A call of a tool that acts, as its parameters gave it, none of it checked yet. */
+export type ActCall =
+  | {
+      readonly tool: "send_prompt";
+      readonly target: string;
+      readonly agent: string;
+      readonly text: string;
+    }
+  | { readonly tool: "stop_agent"; readonly target: string; readonly agent: string }
+  | {
+      readonly tool: "answer_permission";
+      readonly target: string;
+      readonly agent: string;
+      readonly request: string;
+      readonly decision: "allow" | "deny";
+      readonly message?: string;
+    };
+
+/** A call of `answer_permission`. */
+export type AnswerCall = Extract<ActCall, { readonly tool: "answer_permission" }>;
+
+/**
+ * The message an answer carries: none when none was given or it is empty, as a client filling an
+ * optional string gives it, with allow or deny alike.
+ */
+export function answerMessage(call: AnswerCall): string | undefined {
+  return call.message === "" ? undefined : call.message;
+}
+
+/** Whether a call goes on to read its target: the target, or why it is refused. */
+export type ActAdmission =
+  | { readonly ok: true; readonly target: ConfiguredTarget }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Every refusal of a call, in fffactory's words with its next action. Only a target, agent or
+ * request that passed its format check is ever named, and no text the caller gave.
+ */
+const ACT_REFUSALS = {
+  targetMalformed: "the target is not a host key: name a target runs_across_workers lists",
+  undeclared: (target: string) =>
+    `${target} is not a target the foreman reads: name a target runs_across_workers lists`,
+  agentMalformed: "the agent is not an agent ID: name an agent runs_across_workers lists",
+  requestMalformed: "the request is not a request ID: name a request stuck_agents lists",
+  emptyPrompt: "the prompt is empty: give it text",
+  largePrompt: `the prompt is larger than ${ACT_TEXT_LIMIT} bytes: send a shorter one`,
+  largeMessage: `the message is larger than ${ACT_TEXT_LIMIT} bytes: deny with a shorter one`,
+  messageWithAllow: "a message goes only with deny: allow without one, or deny",
+  unreadable: (target: string, reason: string) =>
+    `${target} could not be read: ${reason}; act once runs_across_workers lists it`,
+  notListed: (agent: string, target: string) =>
+    `${agent} is not listed on ${target}: name an agent runs_across_workers lists there`,
+  waiting: (agent: string) =>
+    `${agent} is waiting on a permission: answer it with answer_permission, or stop_agent then send_prompt`,
+  notWaitingOn: (agent: string) =>
+    `${agent} is not waiting on that request: answer one stuck_agents lists for it`,
+} as const;
+
+const overLimit = (text: string): boolean => new TextEncoder().encode(text).length > ACT_TEXT_LIMIT;
+
+/** What is wrong with a prompt, or nothing. */
+function promptProblem(text: string): string | undefined {
+  if (text === "") return ACT_REFUSALS.emptyPrompt;
+  return overLimit(text) ? ACT_REFUSALS.largePrompt : undefined;
+}
+
+/** What is wrong with an answer's request and message, an empty message none, or nothing. */
+function answerProblem(call: AnswerCall): string | undefined {
+  if (!isRequestId(call.request)) return ACT_REFUSALS.requestMalformed;
+  const message = answerMessage(call);
+  if (message === undefined) return undefined;
+  if (call.decision === "allow") return ACT_REFUSALS.messageWithAllow;
+  return overLimit(message) ? ACT_REFUSALS.largeMessage : undefined;
+}
+
+/** What is wrong with a call's own fields, its target apart, or nothing. */
+function callProblem(call: ActCall): string | undefined {
+  if (!AGENT_ID.test(call.agent)) return ACT_REFUSALS.agentMalformed;
+  if (call.tool === "send_prompt") return promptProblem(call.text);
+  return call.tool === "answer_permission" ? answerProblem(call) : undefined;
+}
+
+/**
+ * Whether `call` goes on to read its target, decided before anything is read: its target a host
+ * key the configuration declares, its agent an agent ID (`AGENT_ID`) and its request a request ID
+ * (`isRequestId`), a prompt neither empty nor over `ACT_TEXT_LIMIT`, and a message only with deny
+ * and not over it, an empty one none (`answerMessage`).
+ */
+export function admitAct(configuration: ForemanConfiguration, call: ActCall): ActAdmission {
+  if (!parseHostKey(call.target).ok) return { ok: false, reason: ACT_REFUSALS.targetMalformed };
+  const target = configuration.targets.find(({ key }) => key === call.target);
+  if (target === undefined) return { ok: false, reason: ACT_REFUSALS.undeclared(call.target) };
+  const problem = callProblem(call);
+  return problem === undefined ? { ok: true, target } : { ok: false, reason: problem };
+}
+
+/**
+ * Why `call` may not act on what its target's fresh read shows, or nothing: the target unreadable;
+ * the agent not listed there by its exact ID, never a prefix or a title Paseo would resolve; for
+ * `send_prompt`, the agent waiting on a permission (`needs_input`); for `answer_permission`, the
+ * request not among those the agent waits on, by its exact ID. Any listed agent may be acted on,
+ * dispatched or not. Only for a call `admitAct` admitted, so the agent it names passed its check.
+ */
+export function actRefusal(read: TargetRead, call: ActCall): string | undefined {
+  const { target, runs } = read;
+  if (runs.kind === "unknown") return ACT_REFUSALS.unreadable(target.key, runs.reason);
+  const run = runs.runs.find(({ id }) => id === call.agent);
+  if (run === undefined) return ACT_REFUSALS.notListed(call.agent, target.key);
+  if (call.tool === "send_prompt" && run.state === "needs_input")
+    return ACT_REFUSALS.waiting(call.agent);
+  if (
+    call.tool === "answer_permission" &&
+    !(run.waiting ?? []).some(({ id }) => id === call.request)
+  )
+    return ACT_REFUSALS.notWaitingOn(call.agent);
+  return undefined;
 }
 
 /** The port the foreman's MCP listens on, on its host's tailnet IPv4 address alone. */

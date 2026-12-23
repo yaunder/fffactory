@@ -392,18 +392,30 @@ tick is recorded ([foreman §The tick](foreman.md#the-tick)). In order, it:
    `ffflow-task` issues with their labels, of which only the standalone ones
    count (`standaloneIssue`: no `epic-*` label, compared regardless of case,
    and no `ffflow-epic`; an epic's task is never launched alone); with neither
-   it moves on. Then lists its open pull requests. No checkout is looked at
-   here: the target's preparation checks it.
+   it moves on. Then lists its open pull requests (`gh pr list --state open
+   --limit 1000 --json number,title,body,headRefName,url,author,isDraft`): the
+   title and body name the tasks a pull request holds, the rest the
+   [blocker](#what-blocks-skipped-work) of a skip it causes. The list's
+   command (`openPullRequestList`) and its reading (`readPullRequests`, a list
+   that is not one, or a pull request that is no object or has no number,
+   failing the tick) are the domain's, which the foreman's run reads share
+   with fields of their own
+   ([foreman §A run's open pull request](foreman.md#a-runs-open-pull-request)):
+   the tick does not ask `isCrossRepository`, since it matches pull requests
+   to tasks by `#N`, never by branch.
+   No checkout is looked at here: the target's preparation checks it.
 6. For each epic, by number: it is ready when no
    [pickup comment](#the-pickup-comment) by dispatch's own login holds it
    (`picked up by dispatch`), read first, and it has captured tasks
    (`ffflow-task` and `epic-N`), every one open, none depending on an open
    issue outside the epic (`Depends on: #N` at a line's start in its body or a
    comment; every `#N` on that line counts, as in `Depends on: #3, #4`), none
-   named by an open pull request's title or body (`#N`, the exact number), and
+   named by an open pull request's title or body (`#N`, the exact number;
+   the first such pull request listed holds it, `task #N has open PR #P`), and
    no remote `epic/N` branch exists, asked of the repository's remote by its
    URL (`git ls-remote --heads REMOTE refs/heads/epic/N`), so a foreman's host
-   placing no repository reads it as well.
+   placing no repository reads it as well (`remote branch epic/N already
+   exists`).
    A ready epic's target is chosen by the rules of
    [Choosing a target](#choosing-a-target) (`targetChoice`): a target placing
    its repository that could not be read skips it (`a target placing the
@@ -412,7 +424,9 @@ tick is recorded ([foreman §The tick](foreman.md#the-tick)). In order, it:
    the epic's launch identity (its kind, `epic`, the repository's alias and
    the epic's number) on any target read, finished or not, holds it
    (`existing dispatched agent`): an epic is never launched twice, and a run
-   launched before lanes still holds its epic. Otherwise it asks its
+   launched before lanes still holds its epic. An open pull request, the
+   remote branch and the run each name themselves as the skip's
+   [blocker](#what-blocks-skipped-work). Otherwise it asks its
    candidates, in order, to prepare the checkout through the port
    (`prepare`, the configuration's repository record, each within the port's
    90 seconds to connect and the adapter's 15 minutes in all): the target
@@ -450,7 +464,8 @@ tick is recorded ([foreman §The tick](foreman.md#the-tick)). In order, it:
    holds it (`picked up by dispatch`), read first, no `Depends on: #N` line in
    its body or a comment names an open issue (`externalDependencies` with no
    sibling set: `task #N has open external dependency #D`), and no open pull
-   request names it (`task #N has open PR #P`). Its target is chosen, prepared
+   request names it (`task #N has open PR #P`, that pull request its
+   [blocker](#what-blocks-skipped-work)). Its target is chosen, prepared
    and launched as an epic's is, in the issue lane (`issue lane full` when no
    target placing it has a free slot there, whatever the epic lane holds),
    its launch identity kind `issue` (an epic's run is never an issue's,
@@ -482,7 +497,8 @@ indented by two spaces, the summary across targets
 ([Choosing a target](#choosing-a-target), `targetsDispatchSummary`): `host`,
 `cap`, `running`, `unknown`, `considered` (`repository`, then `epic` for an
 epic or `issue` for a standalone issue, `summaryWork`), `skipped`
-(`repository`, `epic` or `issue` but for an adoption failure, `reason`),
+(`repository`, `epic` or `issue` but for an adoption failure, `reason`, and
+`blocker` only when the skip names one, [below](#what-blocks-skipped-work)),
 `started` (`repository`, `epic` or `issue`, `target`, the key of the target it
 launched on, `agent_id`, and `warning` only when its pickup comment was not
 posted) and `running_after`; exit 0. `cap`, `running` and `running_after` name
@@ -519,10 +535,14 @@ epic's task, an epic, or an issue not `ready` or no `ffflow-task` never
 launched alone; an open dependency, an open pull request, an existing run,
 dispatch's own marker and a full issue lane each holding it, and a full epic
 lane not; issues by number after the epics; a dirty checkout skipping them
-with why), the caller's environment reaching `gh`, a run for another epic or
-another repository's run for the same epic being no duplicate, the lock
-created where none is and the Python dispatcher's taken only while Paseo's home
-is there, the preparation `host dispatch prepare` runs on
+with why), each skip's blocker (an open pull request's, for an epic's task
+and a standalone issue, from gh's fields, a deleted author, a URL left out
+and a draft not `true` among them; the run's on its own or another target;
+the remote branch's; none for a dependency), the caller's
+environment reaching `gh`, a run for another epic or another repository's
+run for the same epic being no duplicate, the lock created where none is
+and the Python dispatcher's taken only while Paseo's home is there, the
+preparation `host dispatch prepare` runs on
 request (each refusal, the same as the tick's target answers for the same
 checkout), and across targets: a ready epic placed only on another worker
 launched there by a foreman on its own worker, and by a foreman on a host
@@ -540,10 +560,33 @@ each gate skipping or failing it, either lock held skipping it, launching with
 the configuration's settings, and every tick recorded.
 `tests/domain/dispatch-policy.test.ts` covers the rules (a standalone issue's
 eligibility, its readiness's dependencies, its branch and invocation, the
-summary's `issue: N`, the preparation and launch skip words),
+summary's `issue: N`, the preparation and launch skip words, the open pull
+request's and the remote branch's skips with their blockers),
 `tests/host/dispatch.test.ts` the root adoption, `tests/cli/host.test.ts` the
 command's output and exit codes, the summary across targets and root refused
 among them, and `host dispatch run` refused as no command.
+
+#### What blocks skipped work
+
+Three skips name what holds the work, as `blocker` beside their `reason`,
+whose words stay as they were ([#231](https://github.com/yaunder/fffactory/issues/231)):
+
+| `reason` | `blocker` |
+| --- | --- |
+| `task #N has open PR #P`, for an epic's task or a standalone issue | `{"kind": "pull_request", "number": P, "branch", "url", "author", "draft"}`: the pull request's head branch (`headRefName`), URL, author's login (`""` for a deleted account) and whether it is a draft (`isDraft`, `true` only when gh says `true`), a text gh left out `""` |
+| `existing dispatched agent` | `{"kind": "run", "target", "agent_id"}`: the first run launched for the work on the first listed target holding one, in `hosts[]` order, and its run ID |
+| `remote branch epic/N already exists` | `{"kind": "branch", "branch": "epic/N"}` |
+
+Every other skip, an adoption failure, a dependency, a full lane, an unknown
+target, the pickup marker, a preparation or a launch that failed among them,
+carries none (`Skip`, `Blocker`, `openPullRequestSkip`, `branchExistsSkip`,
+`src/domain/dispatch-policy.ts`). The blocker is additive: the printed
+summary and `last-tick.json` carry it, whose protocol version stays
+([foreman §The last tick](foreman.md#the-last-tick)), the foreman's
+`dispatch_status` relays it with the rest of the summary, and its
+`blocked_work` joins it to the runs holding it
+([foreman §Blocked work](foreman.md#blocked-work)); `host foreman inspect` and
+`fffactory status` carry no skipped work, blocker or not.
 
 ### The pickup comment
 
@@ -699,7 +742,9 @@ first that applies deciding:
    (`SKIPS.laneFull`), as on one worker today.
 4. A run dispatch launched for the work's launch identity on any listed
    target, placing the repository or not, finished or not, holds it
-   (`launchedFor`): `existing dispatched agent`.
+   (`launchedFor`): `existing dispatched agent`, its blocker the first such
+   run on the first target holding one, in `hosts[]` order (`heldBy`,
+   [What blocks skipped work](#what-blocks-skipped-work)).
 5. Otherwise its candidates are the listed targets placing the repository
    with a free slot in its lane, ordered by most free slots there, ties in
    `hosts[]` order. The dispatcher asks them in that order to prepare the
@@ -725,9 +770,12 @@ order and its ties, slots taken within a tick and only on a listed target, a
 duplicate on another target, finished or not, and another work's run none,
 the unknown skip and an unknown target not placing the repository, a 0-slot
 lane, no candidate in each lane, which rule is said first, a repository
-placed nowhere, the summary's shape, and the words of every candidate failing
-to prepare and of a run not started). `tests/host/dispatcher.test.ts` runs
-them in the tick ([The dispatcher](#the-dispatcher)).
+placed nowhere, the summary's shape, its skips' blockers among it, the
+holding run as the duplicate's blocker, the first by target in `hosts[]`
+order, none for an unknown target or a full lane, and the words of every
+candidate failing to prepare and of a run not started).
+`tests/host/dispatcher.test.ts` runs them in the tick
+([The dispatcher](#the-dispatcher)).
 
 ## The `WorkflowQueue` connector
 
@@ -911,8 +959,8 @@ configuration flag alone.
 | The FFFlow/GitHub adapter over `HostTransport` | infrastructure | `src/infrastructure/ffflow-github-workflow-queue.ts` |
 | The versioned desired and observed dispatch documents, the not-requested projection that stops dispatch and how stopping ended (`DispatchStop`) | domain (pure) | `src/domain/dispatch-projection.ts` |
 | The root endpoint, the retired Python dispatcher's removal, privilege drop, persisted observation, the trigger reconciled and inspected through `DispatchTrigger`, and registering the placed checkouts present on disk after the trigger | host | `src/host/dispatch.ts` |
-| Dispatch policy: the placed repositories, which issues are standalone work (`standaloneIssue`), readiness, each lane's capacity by the busy rule against its configured slots (`capacityReached`), choosing a target among every target read (`tickTargets`, `targetChoice`, `takeSlot`) and the summary across targets (`targetsDispatchSummary`), the launch's names and invocation by kind (`workEpicInvocation`, `workIssueInvocation`, its TODO), the pickup comment and its marker's hold (`pickupComment`, `isPickupMarker`), and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
-| The dispatcher: the foreman's configuration (its factory, repositories and targets), epics and standalone issues (`epicTick`, `issueTick`), GitHub and Git reads as `factory`, dispatch's login and each epic's or issue's comments, the pickup comment posted after a launch, naming its target, its only GitHub write, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check on its own host (also in process from root for `dispatch adoption`), every target's runs read once through the dispatch-target port (`readTargets`, `DispatchTargets`, `hostTargets`), its candidates asked in turn to prepare and the run started on the prepared one, naming no backend's command; and a worker's preparation of a checkout on request (`prepareCheckout`, `host dispatch prepare`'s) | host | `src/host/dispatcher.ts` |
+| Dispatch policy: the placed repositories, which issues are standalone work (`standaloneIssue`), readiness, each lane's capacity by the busy rule against its configured slots (`capacityReached`), choosing a target among every target read (`tickTargets`, `targetChoice`, `takeSlot`) and the summary across targets (`targetsDispatchSummary`), the launch's names and invocation by kind (`workEpicInvocation`, `workIssueInvocation`, its TODO), the pickup comment and its marker's hold (`pickupComment`, `isPickupMarker`), what blocks skipped work (`Blocker`, `Skip`, `openPullRequestSkip`, `branchExistsSkip`, the duplicate's in `targetChoice`), and the summary | domain (pure) | `src/domain/dispatch-policy.ts` |
+| The dispatcher: the foreman's configuration (its factory, repositories and targets), epics and standalone issues (`epicTick`, `issueTick`), GitHub and Git reads as `factory`, dispatch's login and each epic's or issue's comments, the pickup comment posted after a launch, naming its target, its only GitHub write, the lock and, until no worker runs a release from before #142, the Python dispatcher's (`RETIRED_DISPATCH_LOCK`, from the Paseo adapter), the adoption check on its own host (also in process from root for `dispatch adoption`), every target's runs read once through the dispatch-target port (`readTargets`, `DispatchTargets`, `hostTargets`), its candidates asked in turn to prepare and the run started on the prepared one, naming no backend's command, the open pull requests read with the fields a blocker names; and a worker's preparation of a checkout on request (`prepareCheckout`, `host dispatch prepare`'s) | host | `src/host/dispatcher.ts` |
 | The preparation's document and its parser (`preparationJson`, `parsePreparation`) | domain (pure) | `src/domain/dispatch-preparation.ts` |
 | `host foreman tick` and `host dispatch prepare ALIAS --json [--hold]`, refused as root | host (driving) | `src/cli/commands/host.ts` |
 
@@ -948,3 +996,9 @@ to read, `--hold`: [#208](https://github.com/yaunder/fffactory/issues/208).
 Choosing a target: [#209](https://github.com/yaunder/fffactory/issues/209).
 The foreman's tick its one path, `host dispatch run`, the dispatch skill and
 the Paseo schedule removed: [#221](https://github.com/yaunder/fffactory/issues/221).
+What blocks skipped work: [#231](https://github.com/yaunder/fffactory/issues/231);
+the open pull request list's command and reading shared with the foreman's run
+reads: [#232](https://github.com/yaunder/fffactory/issues/232); blocked work
+joining the skips to their holders:
+[#233](https://github.com/yaunder/fffactory/issues/233) (epic
+[#229](https://github.com/yaunder/fffactory/issues/229)).

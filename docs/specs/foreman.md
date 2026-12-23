@@ -18,9 +18,11 @@ Its host is also told which hosts the factory has
 host projection; no bootstrap change comes with either. On its host, the
 foreman can read every target's runs
 ([§Reading the factory](#reading-the-factory)) and serve them to the operator
-as read-only MCP tools ([§The MCP surface](#the-mcp-surface)), to a user's
-device on the tailnet and, for a public foreman, to an account of the client's
-Google Workspace ([§Authorization](#authorization)). Apply
+as read-only MCP tools ([§The MCP surface](#the-mcp-surface)), beside tools
+that act on an agent ([§The tools that act](#the-tools-that-act)), each call
+logged ([§The action log](#the-action-log)), to a user's device on the tailnet
+and, for a public foreman, to an account of the client's Google Workspace
+([§Authorization](#authorization)). Apply
 installs its service on that host
 ([host protocol §The foreman step](host-protocol.md#the-foreman-step)) and
 verifies that it reads every worker
@@ -233,8 +235,10 @@ foreman's host's projection, both sides
 
 On its host, the foreman reads every target's runs through the dispatch-target
 port ([execution backend §A remote target](execution-backend.md#a-remote-target)),
-and answers three reads from them, which its MCP tools serve
-([§The MCP surface](#the-mcp-surface)).
+and answers four reads, which its MCP tools serve
+([§The MCP surface](#the-mcp-surface)): three from those runs
+([§The three reads](#the-three-reads)), and blocked work, the last tick's skips
+joined to them ([§Blocked work](#blocked-work)).
 
 ### Its configuration
 
@@ -347,14 +351,20 @@ the tailnet grant
 
 ### The three reads
 
-`foremanReads(configuration, options)` answers the foreman's three reads:
+`foremanReads(configuration, options, tick)` answers the foreman's reads, these
+three from every target's runs and [blocked work](#blocked-work) beside them:
 
 - **Runs across workers** (`runsAcrossWorkers`): per target its runs, each with
-  its ID, state, and the work it was launched for and its lane when reported;
-  or `unknown` with its reason.
+  its ID, state, the work it was launched for and its lane when reported,
+  where it works (`workspace`: its branch, and its base and project when
+  reported, [execution backend §Reading](execution-backend.md#reading)) when
+  reported, and its open pull request (`pr`,
+  [§A run's open pull request](#a-runs-open-pull-request)); or `unknown` with
+  its reason.
 - **Stuck agents** (`stuckAgents`): per target each agent in `needs_input`,
-  with the work it was launched for when reported and what it waits on
-  (`waiting`, each request's kind, name, title and detail); an agent whose
+  with the work it was launched for when reported, its `workspace` and `pr` as
+  runs across workers shows them, and what it waits on
+  (`waiting`, each request's ID, kind, name, title and detail); an agent whose
   requests were not reported waits on none known and is still listed. An
   unreadable target is `unknown` with its reason, never no stuck agents.
   Plain-text questions are not among them: Paseo reports such an agent
@@ -370,6 +380,135 @@ the tailnet grant
   dispatcher's own, [dispatch §Capacity](dispatch.md#capacity)), so a finished
   run or one launched before lanes takes no slot. An unreadable target shows
   its slots and its reason, its busy runs unknown.
+
+#### A run's open pull request
+
+Runs across workers, stuck agents and blocked work each list every repository
+the configuration carries, one `gh pr list --repo OWNER/REPO --state open
+--limit 1000 --json number,title,url,author,isDraft,headRefName,isCrossRepository`
+per repository (`ghPullRequests`), the dispatcher's own list command
+(`openPullRequestList`) with the foreman's fields, and reading of it
+(`readPullRequests`, [dispatch §The dispatcher](dispatch.md#the-dispatcher)),
+which reads `isCrossRepository` only when gh says a boolean. gh runs as the
+server's account, `factory`, with its existing login
+(`~factory/.config/gh/hosts.yml`), with the home and PATH the tick's service
+gives the tick's gh (`GH_ENVIRONMENT`: `factory`'s home, its PATH with its own
+tools first, `RUNTIME_PATH`, and `LANG=C.UTF-8`), never the server's own
+environment. Every repository is listed afresh at each
+read, concurrently with the target reads, each within the read's budget on the
+same clock (`listPullRequests`): gh's own timeout is the target's 10 seconds,
+and the foreman's wait for it 12. Dispatch status lists none.
+
+A run is joined to the open pull request whose head branch is its workspace's
+branch, exactly, in the same repository (`runPullRequest`); that branch is
+taken for the one its worktree is on now, unverified for a dispatched run
+([execution backend §Reading](execution-backend.md#reading)). A head branch's
+name does not say whose branch it is, so only a pull request gh says is not
+cross-repository (`isCrossRepository` the boolean `false`) is joined: a fork's
+pull request on a branch of the same name (`feat/x`, `main`) is never a run's,
+and one whose `isCrossRepository` gh left out or gave as anything but a boolean
+is not taken for the repository's own, so a run on that branch shows `none`
+rather than a guess. Its repository is the one dispatch launched it for (its
+work's `factory-repository`) when its work is reported; else the configured
+repository placed on that target whose placed checkout
+(`/workspace/repos/PATH`, `placedCheckout`) is its workspace's project path.
+Neither, or a work naming a repository the configuration does not carry, is no
+repository. Its `pr` is:
+
+- `{ "kind": "open", "number", "title", "branch", "url", "author", "draft" }`:
+  the first such pull request in gh's order, a fork's passed over;
+  `author` is the login, empty for a deleted account, and `draft` is `true`
+  only when gh says so;
+- `{ "kind": "none" }`: the run has no workspace, no repository, or no open
+  pull request from its repository headed by its branch;
+- `{ "kind": "unknown", "reason": REASON }`: its repository's list could not
+  be had, never `none` in its place. A run without a workspace or repository
+  needs no list and is `none` whatever the lists did.
+
+Each repository's list is its own: one failing leaves every other's runs their
+pull requests. The reasons are fffactory's words, naming the repository by its
+key, never gh's output or an error's message:
+
+- `listing KEY's open pull requests timed out`: gh outran its timeout, or the
+  foreman's wait for it ended first;
+- `listing KEY's open pull requests failed`: gh exited non-zero (not logged in,
+  the repository not found, GitHub unreachable), could not start or was not
+  found, the source threw or rejected, or the remote names no GitHub
+  repository (which validation never lets a configuration carry);
+- `KEY's open pull requests could not be read`: gh's answer was not JSON, not
+  a list, or held a pull request without a number.
+
+Closed and merged pull requests are never listed, and a pull request's checks
+and review decision are not shown.
+
+### Blocked work
+
+Blocked work (`blockedWork(last, reads, pulls)`) says why the last tick skipped
+work and what holds it now. It reads the last tick as
+[§Reading it](#reading-it) finds it (`readTick`'s `last`), every target
+afresh, and every repository's open pull requests, all concurrently, each as
+the run reads do.
+
+A dispatched tick answers its times and outcome, its summary left out, and
+`skipped`: each of its summary's skipped entries as recorded, in its order,
+its repository, its `epic` or `issue`, `reason`, and `blocker` when the skip
+names one ([dispatch §What blocks skipped work](dispatch.md#what-blocks-skipped-work)),
+with `held_by`, what holds it now, in the configuration's target order:
+
+- a `pull_request` or `branch` blocker: every run, on any target, whose
+  workspace is on the blocker's branch in the skip's repository, by a run's
+  open pull request's join (its work's repository, else the configured
+  repository whose placed checkout on that target is its project;
+  [§A run's open pull request](#a-runs-open-pull-request)), each
+  `{ "target", "kind": "run", "run" }`, the run as runs across workers shows
+  it, its `pr` included; and every target that could not be read,
+  `{ "target", "kind": "unknown", "reason" }`, so a run there is never
+  reported absent;
+- a `run` blocker: that run as read now on its target, whatever its state
+  (`kind: "run"`); `{ "target", "kind": "not_listed", "agent_id" }` when its
+  target lists no run of that ID or is no longer configured; or its target
+  `unknown` with its reason;
+- no blocker (a full lane, a dependency, a repository's own skip, a record
+  from a release before blockers): none.
+
+A malformed blocker is held by none, never by a run whose own field is
+missing too: a `pull_request` or `branch` blocker holds runs only with its
+`branch` and the skip's `repository` as text, a `run` blocker only with its
+`target` and `agent_id` as text, and a blocker of any other kind, or not an
+object, holds nothing. A skipped entry that is not an object has no fields to
+copy: it answers `{ "held_by": [] }`, its value left out.
+
+```json
+{
+  "tick": { "state": "recorded", "started": "2026-12-21T10:00:00.000Z", "finished": "2026-12-21T10:00:42.000Z", "outcome": "dispatched" },
+  "skipped": [
+    {
+      "repository": "product",
+      "epic": 270,
+      "reason": "task #272 has open PR #273",
+      "blocker": { "kind": "pull_request", "number": 273, "branch": "feat/x", "url": "https://github.com/example/product/pull/273", "author": "octocat", "draft": false },
+      "held_by": [
+        { "target": "builder-1", "kind": "run", "run": { "id": "b1", "state": "finished", "work": { "kind": "issue", "repository": "product", "workItem": 272 }, "lane": "issue", "workspace": { "branch": "feat/x", "base": "main" }, "pr": { "kind": "open", "number": 273, "title": "T2", "branch": "feat/x", "url": "https://github.com/example/product/pull/273", "author": "octocat", "draft": false } } },
+        { "target": "spare-1", "kind": "unknown", "reason": "reading the target timed out" }
+      ]
+    }
+  ]
+}
+```
+
+The join is by branch: a run's own `pr` says whether the pull request headed by
+its branch is the blocker's. A pull request blocker from a fork still lists the
+local runs on a branch of the same name, since the record does not say whose
+head it is (`TODO(re-evaluate when a factory's repository takes pull requests
+from forks): leave out the local runs of a fork's pull request blocker rather
+than list them by branch name alone`); each holder's own `pr`, never a fork's
+pull request, says whether its branch's pull request is the blocker. A tick
+without a summary, none yet, its record unreadable, or a tick skipped or failed
+whole, answers `{ "tick": LAST }`, the last tick exactly as `dispatch_status`
+reports it, never an empty `skipped`. Blocked work reports the last tick only
+and never re-runs readiness: a skip whose blocker has gone since still shows
+it, with the runs as read now. The skipped entries are read as written
+([§The last tick](#the-last-tick)) and copied by own entries.
 
 ## Dispatching across targets
 
@@ -484,7 +623,11 @@ unprivileged inspection can read it. Each tick replaces it.
 - `lastTickJson` writes it, one final newline; `parseLastTick` reads it back
   exactly, refusing another protocol version and naming a malformed field
   without quoting a value. It reads the summary's shape (its host, per-target
-  counts and lists), not each entry.
+  counts and lists), not each entry, so a skipped entry's `blocker`
+  ([dispatch §What blocks skipped work](dispatch.md#what-blocks-skipped-work),
+  [#231](https://github.com/yaunder/fffactory/issues/231)) is an addition
+  that keeps the protocol version, and a record without blockers, as a
+  release before it wrote, still reads.
 
 A record it cannot write (`last-tick.json could not be written (CODE)`) never
 undoes the tick: the tick's outcome is still printed, then the reason.
@@ -495,7 +638,9 @@ The MCP's `dispatch_status` ([§The MCP surface](#the-mcp-surface)),
 [`host foreman inspect`](host-protocol.md#foreman-inspect) and, through it,
 [`fffactory status`](status.md#foreman) report the tick as read on the
 foreman's host (`readTick`, `src/host/foreman-read.ts`): the last tick and the
-timer that starts the next. Neither part ever fails the read it belongs to.
+timer that starts the next; `blocked_work` reports its last tick alone
+([§Blocked work](#blocked-work)). Neither part ever fails the read it belongs
+to.
 
 The last tick (`last`, `lastTickOf`) is one of:
 
@@ -507,8 +652,9 @@ The last tick (`last`, `lastTickOf`) is one of:
 
 An unreadable record is never reported as an empty summary or as no tick.
 A `reason`, and a summary's skipped entries, can carry a command's error, so
-only `dispatch_status` carries them; [inspect](host-protocol.md#foreman-inspect)
-and status carry the tick's fffactory words and states alone.
+only the MCP's `dispatch_status` and `blocked_work` carry them, each skip's
+blocker with it; [inspect](host-protocol.md#foreman-inspect) and status carry
+the tick's fffactory words and states alone.
 
 The timer (`timer`, `tickTimer`) is what systemd says of
 `fffactory-foreman-tick.timer`, read-only, each question within 5 s with the
@@ -552,7 +698,8 @@ host, a one-worker factory's too, and `host foreman tick` is the one path
 that dispatches.
 
 Tested in `tests/host/dispatcher.test.ts` (the foreman's tick: dispatching
-with foreman.json's launch settings and recording it; the record whole, 0644
+with foreman.json's launch settings and recording it; a skip's blocker
+recorded as the summary carries it; the record whole, 0644
 and replaced; each lock held skipping it before anything runs, recorded; each
 gate skipping it, launching nothing, recorded; each gate's document unreadable
 or invalid failing it, a protocol-version-1 projection among them, launching
@@ -564,7 +711,8 @@ unreadable or invalid; the tick read: none before the first, a dispatched and a
 failed record, a record unreadable or invalid with why, the timer's exact
 `systemctl` questions, and systemctl exiting non-zero, timing out or throwing
 leaving the timer unknown), `tests/domain/foreman-tick.test.ts` (the record's path, text, field order and
-reader; the record as a reader finds it; the timer from systemctl's answers,
+reader, skips with their blockers read back exactly and a record without them
+still read; the record as a reader finds it; the timer from systemctl's answers,
 each unit file state, an unknown active state and every answer that gives no
 next run), `tests/host/endpoint.test.ts` (the tick wired, skipped without a
 configuration) and `tests/cli/host.test.ts` (its output and exit codes).
@@ -586,18 +734,24 @@ on ADDRESS:6768 (EADDRINUSE)`. Each failure is one line on standard error,
 exit 1. Serving, it prints one line, `fffactory host foreman serve: serving the
 foreman's MCP at http://ADDRESS:6768/mcp`, and runs until it is stopped.
 
-It serves three tools, each read-only (`readOnlyHint`, and no open world),
+It serves four tools, each read-only (`readOnlyHint`, and no open world),
 taking no arguments, and answering its read
-([§The three reads](#the-three-reads)) as indented JSON text, in exactly that
-read's shape, reading every target afresh at each call:
+([§The three reads](#the-three-reads), [§Blocked work](#blocked-work)) as
+indented JSON text, in exactly that read's shape, reading every target afresh
+at each call:
 
 | Tool | Answers |
 | --- | --- |
-| `runs_across_workers` | `runsAcrossWorkers` |
-| `stuck_agents` | `stuckAgents` |
+| `runs_across_workers` | `runsAcrossWorkers`, each run's pull request listed with gh ([§A run's open pull request](#a-runs-open-pull-request)) |
+| `stuck_agents` | `stuckAgents`, likewise |
 | `dispatch_status` | `dispatchStatus`, with the tick read on its host ([§The last tick](#reading-it)) |
+| `blocked_work` | `blockedWork`, the last tick read on its host joined to every target's runs, each with its pull request |
 
-No tool acts: none answers a prompt, launches, pauses or ticks.
+Beside them it serves three tools that act on an agent, each logged
+([§The tools that act](#the-tools-that-act)). No tool launches, pauses or
+ticks. Every tool, read or acting, is served on every listener the foreman
+has, to every caller the seam accepts
+([§Authorization](#authorization)).
 
 Each target is read through the one selection point,
 `dispatchTarget` ([execution backend §A remote target](execution-backend.md#a-remote-target)),
@@ -623,14 +777,16 @@ and is given a logger that logs nothing. Its HTTP transport, mcp-proxy, is not
 given that logger (fastmcp 4.30.18) and writes its own lines, a session's log
 ID (the first 8 hex characters of the SHA-256 of its session ID), a reconnecting
 client's `Last-Event-ID`, and its own errors, which can quote part of a
-malformed request body, to standard output and error, the service's journal
+malformed request body, a prompt's text among them, to standard output and
+error, the service's journal
 (`TODO(re-evaluate when fastmcp hands its logger to mcp-proxy's HTTP server)`).
 No password passes through the server. Cross-origin headers are off and
 mcp-proxy's legacy SSE endpoint is disabled. fastmcp implements MCP revisions
 up to 2025-11-25, so a client negotiates one of those.
 
 Every compiled executable leaves out fastmcp's optional schema converters'
-peers ([release §Targets](release.md#targets)): the tools take no parameters,
+peers ([release §Targets](release.md#targets)): the read-only tools take no
+parameters, and the acting tools give theirs as fffactory's own JSON Schema,
 so they are never loaded.
 
 ### The public listener
@@ -676,7 +832,8 @@ to change), longer than its load balancer's idle timeout,
 `FOREMAN_ENDPOINT_IDLE_TIMEOUT_S`, as AWS requires
 ([provisioning §A public foreman's front door](provisioning.md#a-public-foremans-front-door)).
 
-The public listener serves the same three tools, `/health` and `/ping`, and,
+The public listener serves the same tools, the ones that act included
+([§The tools that act](#the-tools-that-act)), `/health` and `/ping`, and,
 alone, the OAuth routes of fastmcp's `GoogleProvider` (`googleSignIn` in
 `src/host/google-identity.ts`), an OAuth proxy in front of Google:
 
@@ -712,11 +869,132 @@ The tailnet listener serves none of them: each answers `404` there. fastmcp's
 OAuth proxy writes its own warnings through `console`, to the journal: a claim
 it leaves out, by name, never a token or the secret.
 
+## The tools that act
+
+Three tools act on one agent on one target, each `readOnlyHint: false` (and no
+open world), served beside the reads and authorized by the same seam
+([§Authorization](#authorization)):
+
+| Tool | Parameters | Acts through ([execution backend §Acting](execution-backend.md#acting)) |
+| --- | --- | --- |
+| `send_prompt` | `target`, `agent`, `text` | `sendPrompt`: queued behind a running turn, never interrupting or steering it; on an idle agent it starts one |
+| `stop_agent` | `target`, `agent` | `stop`: the turn cancelled; the agent ends `finished` and stays listed, never closed, archived or deleted |
+| `answer_permission` | `target`, `agent`, `request`, `decision` (`allow` or `deny`), `message` (optional) | `answerPermission`: allowed once, or denied with the message if any; never "allow always" |
+
+`target` is a host key and `agent` an agent's ID as `runs_across_workers`
+lists them, and `request` a request's ID as `stuck_agents` lists it. Any agent
+listed on a target may be acted on, dispatched or not: the agent behind an open
+pull request is often one a person started. Nothing launches, pauses or ticks,
+and nothing archives or deletes an agent: dispatch's duplicate check relies on
+it staying listed.
+
+Every parameter is a string. fffactory gives fastmcp each tool's parameters as
+a Standard Schema of its own carrying their JSON Schema (`required`,
+`additionalProperties: false`, and `decision`'s `allow` or `deny`), which
+fastmcp advertises as it is, loading no schema converter
+([release §Targets](release.md#targets)). That schema checks types alone: a
+call missing a parameter, giving one that is not a string, a decision other
+than `allow` or `deny`, or a field the tool does not take is refused by fastmcp
+before the tool runs (`Tool 'NAME' parameter validation failed: PROBLEMS.
+...`), each problem naming its parameter (`text: must be a string`), never a
+value, and an unknown field without its name (`root: a field this tool does
+not take was given`). No tool ran, so it is not logged. Everything else is the
+tool's to check, and every call that reaches a tool is logged.
+
+Each call, in order, stopping at its first refusal:
+
+1. takes, as it starts, who the seam accepted for its own request, which the
+   server sets on its session for each request (`context.session.identity`,
+   `ForemanSession`);
+2. checks what it was given, before anything is read (`admitAct`,
+   `src/domain/foreman.ts`): the target a host key the foreman's configuration
+   declares; the agent an agent ID (`AGENT_ID`) and the request a request ID
+   (`isRequestId`); a prompt not empty; a prompt or message at most 65,536
+   UTF-8 bytes (`ACT_TEXT_LIMIT`); a message only with `deny`, and an empty
+   message counts as none with either decision (`answerMessage`), since a
+   client filling an optional string gives it empty: a deny then sends no
+   message and logs none;
+3. reads its target afresh, as the reads do
+   ([§Reading every target](#reading-every-target)), within the same budget,
+   and checks what it shows (`actRefusal`): the target read, a read answering
+   without it unread, `its read did not answer for it`, never acted on
+   unchecked; the agent listed there by its exact ID, never a prefix or a
+   title, which Paseo would resolve to an agent; for `send_prompt`, the agent
+   not waiting on a permission (`needs_input`); for `answer_permission`, the
+   request among those the agent waits on, by its exact ID;
+4. acts through the target's port (`dispatchTarget`) within the same budget,
+   answering the port's `done`, or its `failed` or `unknown` with its reason; a
+   port that throws is `unknown`, `acting on the target failed before its
+   outcome was had`, and one overrunning the budget `unknown`, `acting on the
+   target timed out`, since the target may have acted;
+5. appends one line to the action log ([§The action log](#the-action-log)),
+   whatever the outcome, `refused` included.
+
+The limit keeps a prompt's frame, escaped as JSON at worst six bytes to one,
+well under the 1 MiB Paseo's client buffers before it waits for its socket to
+drain, where a connection closing while it drained would be told as Paseo
+refusing. An agent can change between the read and the act: Paseo then answers
+the act itself, `failed` for a request it no longer waits on
+([execution backend §Acting](execution-backend.md#acting)). If a listed agent
+vanishes between the read and the act, Paseo resolves the ID itself; a real
+agent ID is a full ID, so another agent is not expected to match it, and the
+act then answers as Paseo does.
+
+A refusal is `refused` with fffactory's reason and its next action, naming only
+a target, agent or request that passed its format check, never a text the
+caller gave or Paseo's words:
+
+| Refused | Reason |
+| --- | --- |
+| a target that is not a host key | `the target is not a host key: name a target runs_across_workers lists` |
+| an undeclared target | `TARGET is not a target the foreman reads: name a target runs_across_workers lists` |
+| an agent that is not an agent ID | `the agent is not an agent ID: name an agent runs_across_workers lists` |
+| a request that is not a request ID | `the request is not a request ID: name a request stuck_agents lists` |
+| an empty prompt | `the prompt is empty: give it text` |
+| a prompt over the limit | `the prompt is larger than 65536 bytes: send a shorter one` |
+| a message over the limit | `the message is larger than 65536 bytes: deny with a shorter one` |
+| a message with `allow`, not empty | `a message goes only with deny: allow without one, or deny` |
+| an unreadable target | `TARGET could not be read: REASON; act once runs_across_workers lists it`, with the read's reason ([§Reading every target](#reading-every-target)) |
+| an agent not listed there | `AGENT is not listed on TARGET: name an agent runs_across_workers lists there` |
+| `send_prompt` to an agent waiting on a permission | `AGENT is waiting on a permission: answer it with answer_permission, or stop_agent then send_prompt` |
+| `answer_permission` for a request the agent is not waiting on | `AGENT is not waiting on that request: answer one stuck_agents lists for it` |
+
+A tool answers indented JSON text: its `outcome`, `done`, `refused`, `failed`
+or `unknown`, its `reason` unless done, and `log`, `{ "written": true }`, or
+`{ "written": false, "reason": REASON }` with the action log's words for a line
+it could not write, which never undoes the act. The result is an MCP error
+(`isError`) unless the act was done.
+
+```json
+{
+  "outcome": "refused",
+  "reason": "a1 is waiting on a permission: answer it with answer_permission, or stop_agent then send_prompt",
+  "log": {
+    "written": true
+  }
+}
+```
+
+Every tool, read or acting, is served on every listener the foreman has: on
+the tailnet listener to every user whose device the tailnet grant lets reach
+port 6768, and on a public foreman's listener
+([§The public listener](#the-public-listener)) to every account its Google
+rule accepts, so any of them may act, until the foreman has roles
+(`TODO(re-evaluate when the foreman has roles): serve the acting tools to an
+operator role alone`). A prompt can tell an agent to run any command on its
+worker with that worker's credentials, so every accepted user can; until roles
+exist, the action log, each line with who acted, is the control.
+
+`@unverified-intent`: proven over fake targets only; the acts' own proof is
+the remote adapter's against the fake daemon
+([execution backend §Acting](execution-backend.md#acting)). Not yet on a
+worker: any act from an MCP client against a real daemon over the tailnet.
+
 ## Authorization
 
-Every MCP request is authorized afresh, before anything is read, by the
-authorization seam (`Authorize` in `src/host/peer-identity.ts`), so a peer
-refused mid-session reads nothing more. The seam is given the whole request
+Every MCP request is authorized afresh, before anything is read or acted on,
+by the authorization seam (`Authorize` in `src/host/peer-identity.ts`), every
+tool's alike, so a peer refused mid-session reads and acts on nothing more. The seam is given the whole request
 (`AuthorizationRequest`): its peer's address, as its connection reports it,
 and its headers. Each listener has exactly one rule, never composed
 ([decision 0004](../decisions/0004-public-foreman.md)): tailnet identity on
@@ -753,12 +1031,21 @@ unless the identity source failed, never tailscaled's output. Which users
 reach port 6768 at all is the operator's tailnet grant; fffactory never
 manages tailnet policy.
 
-The seam is interim and replaceable whole:
-`TODO(re-evaluate when the foreman's MCP gains a tool that acts): replace
-tailnet identity with a proper auth system`. The tailnet listener is to be
-retired ([decision 0004](../decisions/0004-public-foreman.md)):
+An accepted request carries who the seam accepted it as, its identity
+(`CallerIdentity`): `{ "kind": "tailnet", "login": LOGIN }`, the login
+tailscaled names for the device's user. The server keeps it with the MCP
+session (`ForemanSession`) and hands it to every tool's call, so a tool that
+acts records it in each line of the action log
+([§The action log](#the-action-log)). The Google rule hands on its own kind
+through the same identity, `google_workspace` and the Google email
+([§Google Workspace identity](#google-workspace-identity)), with no change to
+the log.
+
+The tailnet listener is interim, and goes whole with its rule:
 `TODO(re-evaluate when operators can sign in on the public listener): remove
-the tailnet listener`.
+the tailnet listener`, as [decision 0004](../decisions/0004-public-foreman.md)
+intends. Each listener's rule decides every tool, the acting ones included,
+until the foreman has roles ([§The tools that act](#the-tools-that-act)).
 
 `@unverified-intent`: that `factory` may ask tailscaled for whois is not yet
 proven on a live host. Both questions, whois and the host's own address, are
@@ -795,7 +1082,9 @@ tailscaled cannot name. In order:
   refused`. An email's suffix is never the check: a personal account can
   carry a client-domain address;
 - its `email_verified` claim must be the boolean `true` and its `email` a
-  string, which is the accepted login: otherwise `an account without an email
+  string, which is the accepted login, handed on as the caller's identity,
+  `{ "kind": "google_workspace", "login": EMAIL }`, as the tailnet rule hands
+  on its own ([§The action log](#the-action-log)): otherwise `an account without an email
   Google has verified is refused`;
 - a source that fails is refused: `the request's sign-in could not be
   checked`.
@@ -817,6 +1106,80 @@ fastmcp copies them is not yet proven on a live factory; it is part of
 the first live factory
 ([machine onboarding §Checks for the first live factory](../../MACHINE_ONBOARDING.md#checks-for-the-first-live-factory)).
 
+## The action log
+
+Each call of a tool that acts is appended, refused calls included, as one JSON
+line to `/home/factory/.local/state/fffactory/foreman-actions.jsonl`
+(`FOREMAN_ACTIONS`, `src/host/foreman-actions.ts`), in `factory`'s state
+directory beside the dispatch lock
+([dispatch §The dispatcher](dispatch.md#the-dispatcher), step 3). The
+foreman's service writes it as `factory`: the directory created 0700 if
+missing, as the tick creates it for its lock, and the file 0600, so no other
+account reads it. Nothing installs it, and nothing rotates, ships or serves it
+(`TODO(re-evaluate when the foreman has roles): rotate the action log and serve
+it to an operator role`). The tools that act
+([§The tools that act](#the-tools-that-act)) are its only writers.
+
+```json
+{"protocol_version":1,"at":"2026-12-22T10:00:00.000Z","identity":{"kind":"tailnet","login":"operator@example.com"},"tool":"send_prompt","target":"builder-1","agent":"0f7d2b1c-9a4e-4c1b-8d3e-2a6f5b7c8d9e","outcome":"done","text":{"length":10,"sha256":"4f3829906cd1d82240168c925d609979e3d0e517e4c15aa8fa309313e02bf534"}}
+```
+
+Its fields, in this order:
+
+- `protocol_version`: the log's own version, 1 (`ACTION_LOG_VERSION`), apart
+  from the host protocol's, so a host protocol change leaves the lines already
+  written readable. Adding a field keeps it.
+- `at`: when the call ended, by the foreman's clock (a `Date`), as
+  `Date.prototype.toISOString` writes it; a time that is not a valid `Date`
+  builds no line, said as one that cannot be written.
+- `identity`: who the seam accepted ([§Authorization](#authorization)), its
+  `kind`, `tailnet` on the tailnet listener or `google_workspace` on a public
+  foreman's, and its
+  `login`, one token without blanks of at most 320 characters; `null`
+  otherwise, never written as given.
+- `tool`: `send_prompt`, `stop_agent` or `answer_permission`.
+- `target` and `agent`: as the caller named them once well-formed, a host key
+  and an agent ID of printable ASCII without blanks, at most 256 characters;
+  `null` otherwise, never free text in their place.
+- `outcome`: `done`, or `refused` (before anything was asked of the target),
+  `failed` or `unknown` ([execution backend §A remote target](execution-backend.md#a-remote-target)),
+  each of those three followed by its `reason`: a sentence of printable
+  ASCII, at most 400 characters, or, for anything else, the fixed `the reason
+  could not be recorded` (`UNRECORDED_REASON`), never written as given.
+- What the tool was given: for `send_prompt`, its `text`; for
+  `answer_permission`, its `request` (`null` unless well-formed, as `agent`),
+  its `decision`, `allow` or `deny`, and its `message` when one was given, not
+  empty; for
+  `stop_agent`, nothing more.
+
+A text is never written: `text` and `message` are its `length`, in UTF-8
+bytes, and the `sha256` of those bytes, lowercase hexadecimal, so an operator
+can check a text against a line (`printf %s TEXT | sha256sum`) while the log
+holds none; the text itself stays in the agent's timeline on its target. A
+digest that is not a byte count and a lowercase SHA-256 builds no line, said as
+one that cannot be written, as a time that is not one. A line
+is built field by field (`foremanActionLine`), so nothing else a call carries
+reaches it, and each field is held to the reader's rule as it is written, so
+every line written reads back. The reader's rule holds `reason` only to
+printable ASCII of at most 400 characters: keeping it to fffactory's own
+words, never quoting caller-supplied text or Paseo's messages apart from IDs
+that passed their format check, is the caller's duty.
+
+A refused call, an agent not listed on its target or one waiting on a
+permission among them, is logged as one that acted. A request the seam refuses,
+and a call whose arguments are not its tool's parameter types, reach no tool
+and are not logged. Each line is one append, flushed to disk. A
+line that cannot be written (`the action log could not be written (CODE)`,
+with the system's code, or `short write` when fewer bytes than the line's
+were written) is said in the tool's answer and never undoes the action. A
+short or interrupted write leaves a partial line the next append joins onto,
+and until that is settled a reader may skip it
+(`TODO(re-evaluate when the action log is read): truncate back to the
+length before the append, or have the reader skip and count each line it
+cannot read`).
+`parseForemanAction` reads a line back exactly, refusing another version and
+naming a malformed field without quoting a value.
+
 ## Layer mapping
 
 | Concern | Layer | Where |
@@ -830,8 +1193,10 @@ the first live factory
 | The removal plan's foreman line | cli | `src/cli/presentation/plan.ts` (`describeRemovalPlan`) |
 | The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host, a public foreman's settings among it | domain (pure) | `src/domain/host-projection.ts` |
 | A public foreman's settings as its host is told them, by factory.json's rules (`PublicSettings`, `canonicalPublicSettings`, `readPublicSettings`) | domain (pure) | `src/domain/instance.ts` |
-| The foreman's configuration (`ForemanConfiguration`, a public one's settings `ConfiguredPublic`) and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
-| Reading the configuration and every target within its budget (`readForemanConfiguration`, `readTargets`, `foremanReads`) | host | `src/host/foreman-read.ts` |
+| The foreman's configuration (`ForemanConfiguration`, a public one's settings `ConfiguredPublic`) and the three reads' answers from every target's runs, each run joined to its repository's open pull request (`runPullRequest`) | domain (pure) | `src/domain/foreman.ts` |
+| Blocked work: the last tick's skips joined to the runs holding them (`blockedWork`, `BlockedWork`, `Holder`) | domain (pure) | `src/domain/foreman.ts` |
+| The open pull request list's command and reading, shared with the dispatcher (`openPullRequestList`, `readPullRequests`) | domain (pure) | `src/domain/dispatch-policy.ts` |
+| Reading the configuration, every target and every repository's open pull requests within its budget (`readForemanConfiguration`, `readTargets`, `ghPullRequests`, `listPullRequests`, `foremanReads`) | host | `src/host/foreman-read.ts` |
 | The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`), run by `host foreman tick` (`runForemanTick`: its gates skipping, the lock without waiting, its record) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher), [§The tick](#the-tick)) |
 | The last tick's record, its path, text and reader (`LAST_TICK`, `lastTickJson`, `parseLastTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
 | The tick as read: the record as a reader finds it, the timer from systemctl's answers, and the tick as the inspection carries it (`lastTickOf`, `NO_TICK`, `tickTimer`, `ForemanTick`, `inspectedTick`, `inspectedTickFields`, `readInspectedTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
@@ -839,8 +1204,13 @@ the first live factory
 | `host foreman tick` | cli | `src/cli/commands/host.ts` |
 | Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`), and a public foreman's port 6769 (`FOREMAN_PUBLIC_PORT`) on the one private IPv4 address (`privateListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
 | The MCP server, its tools, health, refusals and a listener's sign-in routes and challenge (`startForemanServer`), and `host foreman serve`'s composition, on both listeners or neither for a public foreman (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
-| The authorization seam (`Authorize` over an `AuthorizationRequest`, a refusal `unauthenticated` when no identity is presented) and its tailnet rule (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts` |
+| The acting tools' parameters, their JSON Schema and type check, and each call's identity from its session (`FOREMAN_ACTING_TOOLS`) | host (driving adapter) | `src/host/foreman-server.ts` |
+| An acting call's refusals, before its target is read and after (`ActCall`, `admitAct`, `actRefusal`, `ACT_TEXT_LIMIT`) | domain (pure) | `src/domain/foreman.ts` |
+| An acting call checked, its target read afresh, acted on within the budget and logged (`foremanActs`, `ForemanActs`, `ActAnswer`) | host | `src/host/foreman-acts.ts` |
+| The authorization seam (`Authorize` over an `AuthorizationRequest`, a refusal `unauthenticated` when no identity is presented), the caller's identity it hands on, kept with the session (`ForemanSession`), and its tailnet rule (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts`, `src/host/foreman-server.ts` |
 | The Google Workspace rule over the sign-ins held (`GoogleSessions`, `googleWorkspaceAuthorization`), and its adapter, fastmcp's `GoogleProvider` (`googleSignIn`, `SIGN_IN_REDIRECTS`) | host | `src/host/google-identity.ts` |
+| The action log's line: the caller's identity, a text's digest, the line's text and its reader (`CallerIdentity`, `LoggedIdentity`, `ForemanAction`, `textDigest`, `foremanActionLine`, `parseForemanAction`, `ACTION_LOG_VERSION`, `UNRECORDED_REASON`) | domain (pure) | `src/domain/foreman-action.ts` |
+| Appending the action log as `factory` (`FOREMAN_ACTIONS`, `appendForemanAction`, `actionTextDigest`) | host | `src/host/foreman-actions.ts` |
 | tailscaled: a peer's identity and the host's tailnet address | host (driven adapter) | `src/host/tailscaled.ts` |
 | Instance metadata: the host's private address (`instanceMetadata`) | host (driven adapter) | `src/host/instance-metadata.ts` |
 | A target's adapter chosen in one place (`dispatchTarget`), and on a host with its password's reader and each call's budget (`hostTargets`) | host | `src/host/dispatch-target.ts` |
@@ -905,18 +1275,37 @@ repository twice, and a target naming one twice or one not carried invalid
 without quoting a value; a public foreman's settings right after the placement,
 read back exactly, one with a certificate, malformed or without its client
 secret's reference invalid; each read's shape,
-every target listed or unknown with its reason; lane occupancy by the busy
+every target listed or unknown with its reason; each run's pull request joined
+by repository and branch, the same branch in two repositories, a hand-started
+agent matched by its project path on a target placing the repository, no
+workspace, no repository or no pull request `none`, and a failed list
+`unknown`, never `none`; lane occupancy by the busy
 rule against the configured slots; dispatch status's `interval` and its tick as
-read, none, unreadable or failed, never an empty summary) and `tests/host/foreman-read.test.ts` (the
+read, none, unreadable or failed, never an empty summary; blocked work:
+task #272's PR #273 on `feat/x` held by builder-1's run on it, only a run on that
+branch in that repository holding it, on any target, a hand-started agent by
+its placed checkout, an epic's branch held by the run on it, a run blocker's
+run as read now, not listed, or its target unknown, an unreadable target
+unknown and never holding nothing, a skip without a blocker or a repository's
+held by none, and no tick, an unreadable record or a tick skipped or failed
+whole answered as the tick, never an empty list) and
+`tests/host/foreman-read.test.ts` (the
 configuration read under the worker's root, missing, unreadable or invalid an
 error; every target read concurrently over fake ports, one slow, one failing,
 one unknown, the others answered, each within its own budget on a fake clock
 and the system's; each read reading every target afresh, dispatch status the
-tick too),
+tick too, blocked work the tick, every target and every repository; gh's
+arguments, environment and timeout exactly, gh failing,
+timing out, not found, throwing or answering invalid JSON each `unknown` for its
+repository in fffactory's words, one repository's failure leaving the others,
+every repository listed concurrently with the targets within its budget, and
+dispatch status listing none),
+`tests/domain/dispatch-policy.test.ts` (the list's command and its reading,
+shared with the dispatcher),
 `tests/domain/foreman.test.ts` (port 6768; the one tailnet IPv4 address, never
 every address, loopback, IPv6, another range or several),
 `tests/host/foreman-server.test.ts` (through the MCP SDK's client, on loopback
-and a free port: the three tools listed, read-only, each answering its read's
+and a free port: the four tools listed, read-only, each answering its read's
 shape afresh; a user accepted, a tagged node and an unresolved peer refused
 with 403 before anything is read, a peer refused mid-session reading nothing
 more, a browser page refused asking nothing, the seam given the request's
@@ -930,22 +1319,51 @@ asking nothing, a Workspace account signing in over its routes (Google's token
 endpoint answered in the test) and reading the tools with no secret or token
 written to `console`, another Workspace's account signed in yet refused with
 403;
-`host foreman serve`'s composition over fake seams, `dispatch_status` reading
+`host foreman serve`'s composition over fake seams, `runs_across_workers`
+showing a run's pull request listed through the seams, `blocked_work` joining
+the last tick under its root to the runs read through the seams, `dispatch_status` reading
 the last tick under its root and the timer from a scripted `systemctl`, its configuration missing
 or invalid and no tailnet address each listening nowhere; a public foreman
 listening on both addresses, each listener asking its own rule and never the
 other's, its OAuth metadata on the public one alone, both closed on stop, and
 no private address, a client secret unreadable or empty, or its port taken
 each listening nowhere, without `public` nothing of it asked; the production
-seams' port, tailscaled call and the password's read as `factory` with the
-instance role alone, and a public foreman's port, instance metadata's calls
-and the client secret's read the same way; and the server compiled as
-`scripts/build.ts` compiles, `tests/support/foreman-server-main.ts`,
-answering there, its public listener's metadata too),
+seams' port, tailscaled call, the password's read as `factory` with the
+instance role alone and gh's in the tick's environment, and a public foreman's
+port, instance metadata's calls and the client secret's read the same way; and
+the server compiled as `scripts/build.ts` compiles,
+`tests/support/foreman-server-main.ts`, answering there, its public listener's
+metadata too),
+`tests/domain/foreman.test.ts` (each acting call's refusal before its target
+is read, a prompt and message limit counted in UTF-8 bytes and met exactly,
+an empty message none with `allow` or `deny`, and after its read: an
+unreadable target, an agent not listed by its exact ID, never a prefix, `send_prompt` to an agent waiting on a permission, a request
+the agent is not waiting on; any listed agent acted on, dispatched or not),
+`tests/host/foreman-acts.test.ts` (each call's target read afresh, a call
+refused by its own fields reading nothing, a read overrunning its budget or
+answering without the target refused, an act overrunning it or a port
+throwing `unknown` in fffactory's words, a denial without a message, an empty
+message with `allow` or `deny` sending and logging none, each call logged
+once),
+`tests/host/foreman-server.test.ts` (the three acting tools listed with
+`readOnlyHint: false` beside the unchanged reads, their parameters'
+JSON Schema; each tool acting through a fake port over `host foreman serve`'s
+composition and logging one line under its root with the seam's identity and
+a text's digest, never the text; `send_prompt` to an agent waiting on a
+permission refused with its next action, sending nothing; each refusal, an
+unreadable target, an oversized prompt, and a target's `failed` or `unknown`
+answered and logged; a log it cannot write said, the act done; an empty
+message with `allow` or `deny` sending and logging none; arguments not
+of the parameters' types refused before the tool runs, naming no value; a peer
+refused mid-session acting on nothing; the public listener serving them too,
+an account signed in there acting as its `google_workspace` email; and the
+compiled server advertising the parameters and acting there),
 `tests/host/peer-identity.test.ts` (the authorization rule over a fake identity
 source, never an error's words, deciding by the address whatever headers the
-request carries), `tests/host/google-identity.test.ts` (the Google rule over a
-fake sign-in source: the hosted domain accepted, either side's case; another
+request carries, a user's device accepted as its `tailnet` login),
+`tests/host/google-identity.test.ts` (the Google rule over a
+fake sign-in source: the hosted domain accepted, either side's case, as its
+`google_workspace` email; another
 Workspace, one merely ending like it, a personal account, an email not
 verified, false, missing or not the boolean, and a failing source refused; no
 sign-in unauthenticated; no reason naming the domain, a claim or a token; and
@@ -957,7 +1375,20 @@ alone, a token it did not issue no sign-in, and registration open to loopback
 redirects alone), `tests/host/instance-metadata.test.ts` (IMDSv2 over a
 scripted runner: each command, environment and timeout, the token on curl's
 standard input and never an argument, and each failure in fffactory's words),
-`tests/host/tailscaled.test.ts` (whois and
+`tests/domain/foreman-action.test.ts` (each tool's line, its fields in
+order, a refused call's reason, each text its UTF-8 length and SHA-256 and
+never the text, no other field a call carries reaching the line, a malformed
+target, agent, request or login `null`, a reason that is not a sentence the
+fixed words, a time that is not a valid `Date` or a text digest that is not a
+byte count and a lowercase SHA-256 building no line, a
+`google_workspace` identity, and each line read back exactly,
+every line written from hostile fields read back and written again the same,
+another version and a malformed field refused),
+`tests/host/foreman-actions.test.ts` (its path, a line appended per call under
+the worker's root and read back, a log already there kept, the file created
+0600 and its directory 0700, a text's real SHA-256, and a line it cannot write
+said with the system's code, or a short write, or a time that is not one
+writing nothing, never thrown), `tests/host/tailscaled.test.ts` (whois and
 `ip -4` over a scripted runner: each command, environment and timeout, a tagged
 node, a user, each unresolved reason, an address that is not IPv4 asking
 nothing), `tests/host/endpoint.test.ts` (`serveForeman` wired) and
@@ -996,4 +1427,13 @@ dispatch path by [#221](https://github.com/yaunder/fffactory/issues/221)
 settings told to its host by [#240](https://github.com/yaunder/fffactory/issues/240),
 and its public listener and Google Workspace identity by
 [#241](https://github.com/yaunder/fffactory/issues/241)
-([plan](../roadmap/foreman-google-auth/plan.md)).
+([plan](../roadmap/foreman-google-auth/plan.md)); each request's ID
+among what a stuck agent waits on by
+[#230](https://github.com/yaunder/fffactory/issues/230); a skip's blocker in
+the last tick by [#231](https://github.com/yaunder/fffactory/issues/231); a
+run's open pull request by
+[#232](https://github.com/yaunder/fffactory/issues/232); blocked work by
+[#233](https://github.com/yaunder/fffactory/issues/233); the action log by
+[#235](https://github.com/yaunder/fffactory/issues/235); the tools that act by
+[#236](https://github.com/yaunder/fffactory/issues/236) (epic
+[#229](https://github.com/yaunder/fffactory/issues/229)).

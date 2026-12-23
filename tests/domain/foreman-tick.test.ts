@@ -98,6 +98,69 @@ describe("the last tick's document (foreman §The tick)", () => {
     expect(parseLastTick(lastTickJson(tick))).toEqual({ ok: true, document: tick });
   });
 
+  test("a summary whose skips carry their blockers is read back exactly", () => {
+    const tick: LastTick = {
+      ...DISPATCHED,
+      summary: {
+        ...SUMMARY,
+        skipped: [
+          {
+            repository: "product",
+            epic: 270,
+            reason: "task #272 has open PR #273",
+            blocker: {
+              kind: "pull_request",
+              number: 273,
+              branch: "task/foreman-acting-tools/task-3",
+              url: "https://github.com/acme/product/pull/273",
+              author: "ngallardo",
+              draft: false,
+            },
+          },
+          {
+            repository: "product",
+            issue: 7,
+            reason: "existing dispatched agent",
+            blocker: { kind: "run", target: "builder-1" as HostKey, agent_id: "agent-1" },
+          },
+          {
+            repository: "product",
+            epic: 101,
+            reason: "remote branch epic/101 already exists",
+            blocker: { kind: "branch", branch: "epic/101" },
+          },
+          { repository: "product", issue: 8, reason: "issue lane full" },
+          { repository: "tools", reason: "FFFlow adoption check failed: x" },
+        ],
+      },
+    };
+    expect(parseLastTick(lastTickJson(tick))).toEqual({ ok: true, document: tick });
+  });
+
+  test("a record the previous release wrote, its skips without blockers, still reads", () => {
+    const text = `{
+  "protocol_version": 2,
+  "started": "2026-12-13T10:00:00.000Z",
+  "finished": "2026-12-13T10:00:42.000Z",
+  "outcome": "dispatched",
+  "summary": {
+    "host": "fff-aaaa1111-builder-1",
+    "cap": { "builder-1": { "epic": 1, "issue": 1 } },
+    "running": { "builder-1": { "epic": 0, "issue": 0 } },
+    "unknown": [],
+    "considered": [{ "repository": "product", "epic": 270 }],
+    "skipped": [{ "repository": "product", "epic": 270, "reason": "task #272 has open PR #273" }],
+    "started": [],
+    "running_after": { "builder-1": { "epic": 0, "issue": 0 } }
+  }
+}
+`;
+    const parsed = parseLastTick(text);
+    expect(
+      parsed.ok && parsed.document.outcome === "dispatched" && parsed.document.summary.skipped,
+    ).toEqual([{ repository: "product", epic: 270, reason: "task #272 has open PR #273" }]);
+  });
+
   test("ignores fields it does not know", () => {
     const text = JSON.stringify({ ...JSON.parse(lastTickJson(SKIPPED)), later: true });
     expect(parseLastTick(text)).toEqual({ ok: true, document: SKIPPED });

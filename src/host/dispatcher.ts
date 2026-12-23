@@ -22,6 +22,8 @@ import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
   type AdoptionReport,
+  authorLogin,
+  branchExistsSkip,
   type DispatchRepository,
   dispatchBranch,
   dispatchRepositories,
@@ -33,12 +35,15 @@ import {
   isClosed,
   isOpen,
   isPickupMarker,
+  openPullRequestList,
+  openPullRequestSkip,
   type PreparationFailure,
   type PullRequest,
   pickupComment,
   pickupCommentFailed,
-  pullRequestFor,
+  readPullRequests,
   SKIPS,
+  type Skip,
   type Skipped,
   type SummaryWork,
   standaloneIssue,
@@ -79,7 +84,7 @@ import { readForemanConfiguration, readTargets } from "./foreman-read";
 import type { HeldLock } from "./install-lock";
 import { RETIRED_DISPATCH_LOCK } from "./paseo-backend";
 import { writeReadableFile } from "./readable-files";
-import { FACTORY_HOME } from "./runtime-account";
+import { FACTORY_HOME, FACTORY_STATE } from "./runtime-account";
 
 /**
  * Each command's timeout, and a target's for a launch. The Python dispatcher waited on its
@@ -99,7 +104,7 @@ const ADOPTION_TIMEOUT_MS = 15 * 60_000;
  * The lock a tick holds from before it reads the targets to its end, so overlapping ticks never
  * both run: in the `factory` account's own state directory, whatever the backend.
  */
-export const DISPATCH_LOCK = `${FACTORY_HOME}/.local/state/fffactory/dispatch.lock`;
+export const DISPATCH_LOCK = `${FACTORY_STATE}/dispatch.lock`;
 /** Root's environment for `runuser`, and `factory`'s clean one for the adoption checks. */
 const ROOT_ENV = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" };
 const FACTORY_ENV = [`HOME=${FACTORY_HOME}`, `PATH=${RUNTIME_PATH}`, "LANG=C.UTF-8"] as const;
@@ -458,12 +463,6 @@ async function pickedUp(tick: Tick, repo: string, work: LaunchedWork): Promise<b
   });
 }
 
-/** A comment's author's login; none for a deleted account's, which GitHub reports as null. */
-const authorLogin = (author: unknown) =>
-  typeof author === "object" && author !== null
-    ? textOf((author as { login?: unknown }).login)
-    : "";
-
 /**
  * Posts the pickup comment on the launched work's issue, its body on standard input; why not,
  * or undefined once posted. A failed post never undoes the launch.
@@ -522,41 +521,52 @@ async function dependencyClosed(tick: Tick, reads: RepositoryReads, dependency: 
   return isClosed(state);
 }
 
+/** A skip whose reason names no blocker. */
+const skip = (reason: string): Skip => ({ reason });
+
 /**
  * Why the open task holds its epic, or a standalone issue (a task with no siblings) itself, or
- * undefined.
+ * undefined: an open pull request naming it is its skip's blocker.
  */
-async function taskBlocker(tick: Tick, reads: RepositoryReads, task: number, tasks: Set<number>) {
+async function taskBlocker(
+  tick: Tick,
+  reads: RepositoryReads,
+  task: number,
+  tasks: Set<number>,
+): Promise<Skip | undefined> {
   const view = ["gh", "issue", "view", String(task), "--repo", reads.repo];
   const issue = issueOf(await json(tick.run, [...view, "--json", "number,state,body,comments"]));
   for (const dependency of externalDependencies(issue, tasks))
     if (!(await dependencyClosed(tick, reads, dependency)))
-      return SKIPS.openDependency(task, dependency);
-  const pr = pullRequestFor(task, reads.prs);
-  return pr === undefined ? undefined : SKIPS.openPullRequest(task, pr.number);
+      return skip(SKIPS.openDependency(task, dependency));
+  return openPullRequestSkip(task, reads.prs);
 }
 
 /** Why the epic is not ready, or undefined when it is. */
-async function epicReadiness(tick: Tick, reads: RepositoryReads, work: LaunchedWork) {
+async function epicReadiness(
+  tick: Tick,
+  reads: RepositoryReads,
+  work: LaunchedWork,
+): Promise<Skip | undefined> {
   const epic = work.workItem;
-  if (await pickedUp(tick, reads.repo, work)) return SKIPS.pickedUp;
+  if (await pickedUp(tick, reads.repo, work)) return skip(SKIPS.pickedUp);
   const list = ["gh", "issue", "list", "--repo", reads.repo, "--state", "all"];
   const labels = ["--label", "ffflow-task", "--label", `epic-${epic}`, "--limit", "1000"];
   const tasks = listOf(
     await json(tick.run, [...list, ...labels, "--json", "number,title,state,body"]),
     "the task list",
   ).map((task) => ({ number: numberOf(fieldsOf(task, "a task").number, "a task"), task }));
-  if (tasks.length === 0) return SKIPS.noTasks;
+  if (tasks.length === 0) return skip(SKIPS.noTasks);
   const numbers = new Set(tasks.map(({ number }) => number));
   for (const { number, task } of tasks) {
-    if (!isOpen(stateOf(task, "a task"))) return SKIPS.taskNotOpen(number);
+    if (!isOpen(stateOf(task, "a task"))) return skip(SKIPS.taskNotOpen(number));
     const blocker = await taskBlocker(tick, reads, number, numbers);
     if (blocker !== undefined) return blocker;
   }
   const branch = `refs/heads/${epicBranch(epic)}`;
   const remote = reads.repository.remote;
   if (await tick.run(["git", "ls-remote", "--heads", remote, branch]))
-    return SKIPS.branchExists(epic);
+    return branchExistsSkip(epic);
   return undefined;
 }
 
@@ -564,8 +574,12 @@ async function epicReadiness(tick: Tick, reads: RepositoryReads, work: LaunchedW
  * Why the standalone issue is not ready, or undefined when it is: dispatch's own marker, then an
  * open issue it depends on or an open pull request naming it, as for an epic's task.
  */
-async function issueReadiness(tick: Tick, reads: RepositoryReads, work: LaunchedWork) {
-  if (await pickedUp(tick, reads.repo, work)) return SKIPS.pickedUp;
+async function issueReadiness(
+  tick: Tick,
+  reads: RepositoryReads,
+  work: LaunchedWork,
+): Promise<Skip | undefined> {
+  if (await pickedUp(tick, reads.repo, work)) return skip(SKIPS.pickedUp);
   return taskBlocker(tick, reads, work.workItem, new Set());
 }
 
@@ -582,7 +596,7 @@ async function launchedOn(
   work: LaunchedWork,
   key: HostKey,
   prepared: { readonly checkout: string; readonly base: string },
-) {
+): Promise<Skip | undefined> {
   const launchedAt = tick.system.now();
   const attempt = dispatchStamp(launchedAt);
   const { provider, model, mode } = tick.launch;
@@ -596,7 +610,7 @@ async function launchedOn(
     agent: { provider, model, mode },
   });
   tick.targets = takeSlot(tick.targets, key, laneOf(work));
-  if (start.kind !== "started") return SKIPS.notStarted(work.kind, key, start.reason);
+  if (start.kind !== "started") return skip(SKIPS.notStarted(work.kind, key, start.reason));
   const agentId = start.handle.id;
   const warning = await postPickup(tick, reads.repo, work, { worker: key, agentId, launchedAt });
   tick.started.push({
@@ -613,9 +627,14 @@ async function launchedOn(
  * (`targetChoice`), each candidate in turn asked to prepare the checkout until one has, and the
  * run started there; every candidate failing named with its reason.
  */
-async function launched(tick: Tick, reads: RepositoryReads, work: LaunchedWork) {
+async function launched(
+  tick: Tick,
+  reads: RepositoryReads,
+  work: LaunchedWork,
+): Promise<Skip | undefined> {
   const choice = targetChoice(tick.targets, work);
-  if (choice.kind === "skipped") return choice.reason;
+  if (choice.kind === "skipped")
+    return { reason: choice.reason, ...(choice.blocker && { blocker: choice.blocker }) };
   // Never here: a repository no target places is passed over before its work is read.
   if (choice.kind === "unplaced") return undefined;
   const { alias: key, remote, path, branch } = reads.repository;
@@ -625,15 +644,15 @@ async function launched(tick: Tick, reads: RepositoryReads, work: LaunchedWork) 
     if (preparation.kind === "prepared") return launchedOn(tick, reads, work, target, preparation);
     failures.push({ key: target, kind: preparation.kind, reason: preparation.reason });
   }
-  return SKIPS.unprepared(failures);
+  return skip(SKIPS.unprepared(failures));
 }
 
-/** Why a work item is not ready, or undefined when it is. */
+/** Why a work item is not ready, with what blocks it when its skip names one, or undefined. */
 type Readiness = (
   tick: Tick,
   reads: RepositoryReads,
   work: LaunchedWork,
-) => Promise<string | undefined>;
+) => Promise<Skip | undefined>;
 
 /** Each kind of work's readiness. */
 const READINESS: Readonly<Record<WorkKind, Readiness>> = {
@@ -641,13 +660,16 @@ const READINESS: Readonly<Record<WorkKind, Readiness>> = {
   issue: issueReadiness,
 };
 
-/** Considers one work item: launched once ready and its lane has a slot, or skipped with why. */
+/**
+ * Considers one work item: launched once ready and its lane has a slot, or skipped with why and,
+ * when its skip names one, what blocks it.
+ */
 async function workTick(tick: Tick, reads: RepositoryReads, work: LaunchedWork) {
   const entry = summaryWork(work);
   tick.considered.push(entry);
-  const reason =
+  const skipped =
     (await READINESS[work.kind](tick, reads, work)) ?? (await launched(tick, reads, work));
-  if (reason !== undefined) tick.skipped.push({ ...entry, reason });
+  if (skipped !== undefined) tick.skipped.push({ ...entry, ...skipped });
 }
 
 const epicTick = (tick: Tick, reads: RepositoryReads, epic: number) =>
@@ -693,16 +715,8 @@ async function readyWork(run: Run, repo: string) {
   return { epics, issues };
 }
 
-function pullRequests(value: unknown): readonly PullRequest[] {
-  return listOf(value, "the pull request list").map((pr) => {
-    const fields = fieldsOf(pr, "a pull request");
-    return {
-      number: numberOf(fields.number, "a pull request"),
-      title: textOf(fields.title),
-      body: textOf(fields.body),
-    };
-  });
-}
+/** The PR list's fields: those naming a task, then those a skip's blocker names. */
+const PULL_REQUEST_FIELDS = "number,title,body,headRefName,url,author,isDraft";
 
 const ascending = (numbers: readonly number[]) => [...numbers].sort((a, b) => a - b);
 
@@ -722,8 +736,7 @@ async function repositoryTick(tick: Tick, repository: DispatchRepository) {
   const repo = slug(repository.remote);
   const work = await readyWork(run, repo);
   if (work.epics.length === 0 && work.issues.length === 0) return;
-  const prList = ["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", "1000"];
-  const prs = pullRequests(await json(run, [...prList, "--json", "number,title,body,headRefName"]));
+  const prs = readPullRequests(await json(run, openPullRequestList(repo, PULL_REQUEST_FIELDS)));
   const reads = { repository, repo, prs, dependencies: new Map<number, string>() };
   for (const epic of ascending(work.epics)) await epicTick(tick, reads, epic);
   for (const issue of ascending(work.issues)) await issueTick(tick, reads, issue);

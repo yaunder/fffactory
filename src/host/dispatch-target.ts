@@ -2,13 +2,20 @@
  * One dispatch target as the foreman reaches it over the tailnet (`docs/specs/execution-backend.md`
  * §A remote target): a narrow driven port the foreman owns, beside the worker-local
  * `ExecutionBackend`, not an `application/` port, since the foreman runs on a host as `fffactory
- * host foreman …`. It reads the target's runs, prepares a repository's checkout there and starts
- * a run there. Its answers are in fffactory's states and words, never the backend's own.
+ * host foreman …`. It reads the target's runs, prepares a repository's checkout there, starts a
+ * run there, and acts on a run there: a prompt sent, its turn stopped, or what it waits on
+ * answered. Its answers are in fffactory's states and words, never the backend's own.
  */
 import type { TargetPreparation } from "../domain/dispatch-preparation";
 import type { ForemanTarget } from "../domain/host-projection";
 import type { Repository } from "../domain/instance";
-import type { RunRequest, RunStart, WorkerRuns } from "../domain/run";
+import type {
+  PermissionAnswer,
+  RunActOutcome,
+  RunRequest,
+  RunStart,
+  WorkerRuns,
+} from "../domain/run";
 import type { ProcessRunner } from "../infrastructure/local-tool-probe";
 import { paseoRemote, type RemoteOptions } from "./paseo-remote";
 import { INSTANCE_ROLE_AWS_ENV, readSecretValue } from "./secret-value";
@@ -34,6 +41,27 @@ export interface DispatchTarget {
    * its alias reaches the command. It ends within the adapter's preparation budget.
    */
   prepare(repository: Repository): Promise<TargetPreparation>;
+  /**
+   * Sends `text` to the run `agentId` names as a prompt, queued behind its running turn if it has
+   * one, never interrupting or steering it. `done`, or `failed` or `unknown` with fffactory's
+   * reason; the text never reaches either. It ends within the adapter's budget.
+   */
+  sendPrompt(agentId: string, text: string): Promise<RunActOutcome>;
+  /**
+   * Cancels the turn of the run `agentId` names. It never closes, archives or deletes the run,
+   * which stays listed. Answered and bounded as `sendPrompt`.
+   */
+  stop(agentId: string): Promise<RunActOutcome>;
+  /**
+   * Answers the request `requestId` the run `agentId` waits on: allowed once, or denied with the
+   * answer's message if any, never "allow always". Answered and bounded as `sendPrompt`; the
+   * message never reaches the answer.
+   */
+  answerPermission(
+    agentId: string,
+    requestId: string,
+    answer: PermissionAnswer,
+  ): Promise<RunActOutcome>;
 }
 
 /** What a dispatch target's adapter is given: its budget, and how to read its password. */

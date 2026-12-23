@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENT_STATES, parseActivityDocument } from "../../src/domain/control-plane";
 import {
+  branchExistsSkip,
   busyDispatched,
   capacityReached,
   dispatchBranch,
@@ -22,10 +23,14 @@ import {
   isOpen,
   isPickupMarker,
   issueBranch,
+  openPullRequestList,
+  openPullRequestSkip,
   type Pickup,
+  type PullRequest,
   pickupComment,
   pickupCommentFailed,
   pullRequestFor,
+  readPullRequests,
   SKIPS,
   standaloneIssue,
   summaryWork,
@@ -208,7 +213,11 @@ describe("choosing a target (dispatch §Choosing a target)", () => {
     const held: Run[] = [{ id: "old", state: "finished", dispatched: true, work: epic }];
     expect(
       choose([listed("a", { epic: 1, issue: 1 }), listed("b", { epic: 1, issue: 1 }, held, [])]),
-    ).toEqual({ kind: "skipped", reason: "existing dispatched agent" });
+    ).toEqual({
+      kind: "skipped",
+      reason: "existing dispatched agent",
+      blocker: { kind: "run", target: key("b"), agent_id: "old" },
+    });
     const elsewhere: Run[] = [
       { id: "o1", state: "working", dispatched: true, work: { ...epic, workItem: 102 } },
       { id: "o2", state: "working", dispatched: true, work: { ...epic, repository: "other" } },
@@ -221,6 +230,26 @@ describe("choosing a target (dispatch §Choosing a target)", () => {
         listed("b", { epic: 1, issue: 1 }, elsewhere, []),
       ]),
     ).toEqual({ kind: "candidates", targets: [key("a")] });
+  });
+
+  test("the run holding the work is its blocker: the first, by target in hosts[] order", () => {
+    const run = (id: string): Run => ({ id, state: "finished", dispatched: true, work: epic });
+    const choice = choose([
+      listed("a", { epic: 1, issue: 1 }, [{ ...run("other"), work: { ...epic, workItem: 9 } }]),
+      listed("b", { epic: 1, issue: 1 }, [run("first"), run("second")], []),
+      listed("c", { epic: 1, issue: 1 }, [run("third")]),
+    ]);
+    expect(choice).toEqual({
+      kind: "skipped",
+      reason: SKIPS.dispatched,
+      blocker: { kind: "run", target: key("b"), agent_id: "first" },
+    });
+  });
+
+  test("an unknown target or a full lane names no blocker", () => {
+    const full = [listed("a", { epic: 0, issue: 0 })];
+    expect(choose(full)).not.toHaveProperty("blocker");
+    expect(choose([unknown("a")])).not.toHaveProperty("blocker");
   });
 
   test("an unknown target placing the repository skips its work, never a slot or no duplicate", () => {
@@ -314,7 +343,15 @@ describe("choosing a target (dispatch §Choosing a target)", () => {
     const after = takeSlot(takeSlot(start, key("a"), "epic"), key("c"), "issue");
     const summary = targetsDispatchSummary("foreman-host", after, {
       considered: [{ repository: "product", epic: 101 }],
-      skipped: [{ repository: "product", issue: 8, reason: "issue lane full" }],
+      skipped: [
+        { repository: "product", issue: 8, reason: "issue lane full" },
+        {
+          repository: "product",
+          epic: 103,
+          reason: "remote branch epic/103 already exists",
+          blocker: { kind: "branch", branch: "epic/103" },
+        },
+      ],
       started: [{ repository: "product", epic: 101, agent_id: "agent-1", target: key("a") }],
     });
     expect(JSON.parse(dispatchSummaryJson(summary))).toEqual({
@@ -323,7 +360,15 @@ describe("choosing a target (dispatch §Choosing a target)", () => {
       running: { a: { epic: 0, issue: 1 }, c: { epic: 1, issue: 0 } },
       unknown: [{ key: "b", reason: "the target's Paseo daemon could not be reached" }],
       considered: [{ repository: "product", epic: 101 }],
-      skipped: [{ repository: "product", issue: 8, reason: "issue lane full" }],
+      skipped: [
+        { repository: "product", issue: 8, reason: "issue lane full" },
+        {
+          repository: "product",
+          epic: 103,
+          reason: "remote branch epic/103 already exists",
+          blocker: { kind: "branch", branch: "epic/103" },
+        },
+      ],
       started: [{ repository: "product", epic: 101, agent_id: "agent-1", target: "a" }],
       running_after: { a: { epic: 1, issue: 1 }, c: { epic: 1, issue: 1 } },
     });
@@ -423,6 +468,70 @@ describe("GitHub remotes", () => {
   });
 });
 
+describe("the open pull request list (dispatch §The dispatcher, foreman §The reads)", () => {
+  test("gh lists a repository's open pull requests, up to 1000, with the fields asked", () => {
+    expect(openPullRequestList("acme/product", "number,headRefName")).toEqual([
+      ...["gh", "pr", "list", "--repo", "acme/product", "--state", "open", "--limit", "1000"],
+      ...["--json", "number,headRefName"],
+    ]);
+  });
+
+  test("each pull request reads with what gh gave: a text missing as none, a draft only when true", () => {
+    expect(
+      readPullRequests([
+        {
+          number: 273,
+          title: "T3",
+          body: "Closes #232",
+          headRefName: "feat/x",
+          url: "https://github.com/acme/product/pull/273",
+          author: { login: "octocat" },
+          isDraft: true,
+        },
+        { number: 274, author: null, isDraft: "yes" },
+      ]),
+    ).toEqual([
+      {
+        number: 273,
+        title: "T3",
+        body: "Closes #232",
+        branch: "feat/x",
+        url: "https://github.com/acme/product/pull/273",
+        author: "octocat",
+        draft: true,
+      },
+      { number: 274, title: "", body: "", branch: "", url: "", author: "", draft: false },
+    ]);
+  });
+
+  test("whether a pull request's head is in another repository reads only when gh says a boolean", () => {
+    expect(
+      readPullRequests([
+        { number: 1, isCrossRepository: false },
+        { number: 2, isCrossRepository: true },
+        { number: 3, isCrossRepository: "false" },
+        { number: 4 },
+      ]).map(({ number, crossRepository }) => ({ number, crossRepository })),
+    ).toEqual([
+      { number: 1, crossRepository: false },
+      { number: 2, crossRepository: true },
+      { number: 3, crossRepository: undefined },
+      { number: 4, crossRepository: undefined },
+    ]);
+    expect(Object.keys(readPullRequests([{ number: 4 }])[0] ?? {})).not.toContain(
+      "crossRepository",
+    );
+  });
+
+  test.each([
+    [{ number: 1 }, "the pull request list is not a list"],
+    [["secret-looking"], "a pull request is not an object"],
+    [[{ title: "secret-looking" }], "a pull request has no number"],
+  ])("a malformed list is invalid, naming what and quoting nothing", (value, problem) => {
+    expect(() => readPullRequests(value)).toThrow(problem);
+  });
+});
+
 describe("an epic's readiness", () => {
   const issue = (body: string, ...comments: string[]) => ({ body, comments });
 
@@ -460,14 +569,53 @@ describe("an epic's readiness", () => {
     expect(externalDependencies(issue("Depends on: #7."), new Set())).toEqual([7]);
   });
 
+  /** An open pull request as the tick lists it, its fields beside those given made up. */
+  const pr = (number: number, title: string, body = ""): PullRequest => ({
+    number,
+    title,
+    body,
+    branch: `task/${number}`,
+    url: `https://github.com/acme/product/pull/${number}`,
+    author: "someone",
+    draft: false,
+  });
+
   test("an open pull request naming the task holds it, by its exact number", () => {
-    const prs = [
-      { number: 7, title: "Fix #1020", body: "" },
-      { number: 8, title: "Fix", body: "Closes #102" },
-    ];
+    const prs = [pr(7, "Fix #1020"), pr(8, "Fix", "Closes #102")];
     expect(pullRequestFor(102, prs)?.number).toBe(8);
     expect(pullRequestFor(10, prs)).toBeUndefined();
-    expect(pullRequestFor(1, [{ number: 9, title: "x#1", body: "" }])?.number).toBe(9);
+    expect(pullRequestFor(1, [pr(9, "x#1")])?.number).toBe(9);
+  });
+
+  test("an open pull request naming the task is its skip's blocker: number, branch, URL, author, draft", () => {
+    const held = {
+      number: 273,
+      title: "T3: runs show their PR",
+      body: "Closes #272",
+      branch: "task/foreman-acting-tools/task-3",
+      url: "https://github.com/acme/product/pull/273",
+      author: "ngallardo",
+      draft: true,
+    };
+    expect(openPullRequestSkip(272, [pr(270, "Epic #2720"), held])).toEqual({
+      reason: "task #272 has open PR #273",
+      blocker: {
+        kind: "pull_request",
+        number: 273,
+        branch: "task/foreman-acting-tools/task-3",
+        url: "https://github.com/acme/product/pull/273",
+        author: "ngallardo",
+        draft: true,
+      },
+    });
+    expect(openPullRequestSkip(271, [held])).toBeUndefined();
+  });
+
+  test("an existing remote epic branch is its skip's blocker", () => {
+    expect(branchExistsSkip(101)).toEqual({
+      reason: "remote branch epic/101 already exists",
+      blocker: { kind: "branch", branch: "epic/101" },
+    });
   });
 
   test("states are read regardless of case", () => {

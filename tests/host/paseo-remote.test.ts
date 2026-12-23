@@ -4,15 +4,17 @@
  * `@getpaseo/client` itself: the agents it lists in fffactory's states, what a waiting one waits
  * on, every failure unknown with fffactory's reason and never an empty list; a launch's two
  * requests, the local adapter's `paseo run` launch's field for field, its handle checked and
- * every failure in fffactory's words; the password read by its reference at each call and never
- * shown, and the client bundled into a compiled executable.
+ * every failure in fffactory's words; each act's one request, a prompt queued, a stop that only
+ * cancels the turn and an answer allowing once or denying, never "allow always", its failures
+ * `failed` or `unknown` in fffactory's words, no prompt or message in them; the password read by
+ * its reference at each call and never shown, and the client bundled into a compiled executable.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPaseoClient } from "@getpaseo/client";
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { DaemonClient, DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import {
   type Preparation,
   parsePreparation,
@@ -21,7 +23,13 @@ import {
 } from "../../src/domain/dispatch-preparation";
 import type { ForemanTarget } from "../../src/domain/host-projection";
 import type { HostKey, Repository, SecretReference } from "../../src/domain/instance";
-import type { RunRequest, RunStart, WorkerRuns } from "../../src/domain/run";
+import type {
+  PermissionAnswer,
+  RunActOutcome,
+  RunRequest,
+  RunStart,
+  WorkerRuns,
+} from "../../src/domain/run";
 import { SecretMaterial } from "../../src/domain/secrets";
 import type { Clock } from "../../src/host/clock";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
@@ -43,6 +51,7 @@ import {
   LAUNCHED_WORKSPACE,
   REFUSAL,
   WORKTREE_DIRECTORY,
+  workspaceDescriptor,
 } from "../support/fake-paseo-daemon";
 import { eventually } from "../support/processes";
 
@@ -145,6 +154,8 @@ const ASK = {
     ],
   },
 };
+/** An agent asking a question. */
+const ASK_WAITING = { id: "asker1", status: "running", pendingPermissions: [ASK] };
 const DISPATCHED_EPIC = {
   "factory-dispatch": "true",
   "factory-repository": "product",
@@ -181,6 +192,12 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
       page: { limit: 200 },
     });
     expect(at.requests[0]?.scope).toBeUndefined();
+    expect(at.workspaceRequests).toHaveLength(1);
+    expect(at.workspaceRequests[0]).toMatchObject({
+      type: "fetch_workspaces_request",
+      filter: { includeBackground: true },
+      page: { limit: 200 },
+    });
     expect(await settled(at)).toBe(0);
   });
 
@@ -280,7 +297,12 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
           work: { kind: "epic", repository: "product", workItem: 101 },
           lane: "epic",
           waiting: [
-            { kind: "tool", name: "Bash", detail: "touch probe-bash-ok.txt && echo created" },
+            {
+              id: "permission-12f606a2",
+              kind: "tool",
+              name: "Bash",
+              detail: "touch probe-bash-ok.txt && echo created",
+            },
           ],
         },
       ],
@@ -300,6 +322,7 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
           dispatched: false,
           waiting: [
             {
+              id: "permission-06032159",
               kind: "question",
               name: "AskUserQuestion",
               title: "Which colour do you prefer?",
@@ -341,6 +364,7 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
           dispatched: false,
           waiting: [
             {
+              id: "p",
               kind: "tool",
               name: "Edit",
               title: "Edit a.ts",
@@ -364,7 +388,7 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
           id: "a1",
           state: "needs_input",
           dispatched: false,
-          waiting: [{ kind: "tool", name: "ExitPlanMode", title: "Plan" }],
+          waiting: [{ id: "p", kind: "tool", name: "ExitPlanMode", title: "Plan" }],
         },
       ],
     });
@@ -378,6 +402,7 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
     const runs = await remote(at).runs();
     expect(runs.kind === "listed" && runs.runs[0]?.waiting).toEqual([
       {
+        id: "permission-06032159",
         kind: "question",
         name: "AskUserQuestion",
         title: "Which colour do you prefer?",
@@ -416,6 +441,122 @@ describe("a remote target's runs in fffactory's states (§Reading)", () => {
     ]);
   });
 
+  test("a run in a worktree carries its workspace: the branch, its base and the project", async () => {
+    const at = daemon({
+      agents: [
+        agentSnapshot({
+          id: "e1",
+          status: "running",
+          labels: { ...DISPATCHED_EPIC, "factory-epic": "270" },
+          workspaceId: "workspace-270",
+        }),
+      ],
+      workspaces: [
+        workspaceDescriptor({ id: "workspace-other", branch: "epic/9", baseBranch: "main" }),
+        workspaceDescriptor({
+          id: "workspace-270",
+          branch: "epic/270",
+          baseBranch: "origin/main",
+          projectRootPath: "/workspace/repos/product",
+        }),
+      ],
+    });
+    expect(await remote(at).runs()).toEqual({
+      kind: "listed",
+      runs: [
+        {
+          id: "e1",
+          state: "working",
+          dispatched: true,
+          work: { kind: "epic", repository: "product", workItem: 270 },
+          lane: "epic",
+          workspace: {
+            branch: "epic/270",
+            base: "origin/main",
+            project: "/workspace/repos/product",
+          },
+        },
+      ],
+    });
+  });
+
+  test("a run without a workspace, in one not listed, or in one on no branch carries none", async () => {
+    const at = daemon({
+      agents: [
+        agentSnapshot({ id: "none", status: "idle" }),
+        agentSnapshot({ id: "gone", status: "idle", workspaceId: "workspace-archived" }),
+        agentSnapshot({ id: "nobranch", status: "idle", workspaceId: "workspace-dir" }),
+        agentSnapshot({ id: "nullbranch", status: "idle", workspaceId: "workspace-null" }),
+        agentSnapshot({ id: "unprintable", status: "idle", workspaceId: "workspace-odd" }),
+      ],
+      workspaces: [
+        workspaceDescriptor({ id: "workspace-dir", workspaceKind: "directory" }),
+        workspaceDescriptor({ id: "workspace-null", branch: null, baseBranch: "main" }),
+        workspaceDescriptor({ id: "workspace-odd", branch: "épic/1", baseBranch: "main" }),
+      ],
+    });
+    expect(await remote(at).runs()).toEqual({
+      kind: "listed",
+      runs: ["none", "gone", "nobranch", "nullbranch", "unprintable"].map((id) => ({
+        id,
+        state: "finished",
+        dispatched: false,
+      })),
+    });
+  });
+
+  test("a workspace on a branch with no base reported carries the branch and project", async () => {
+    const at = daemon({
+      agents: [agentSnapshot({ id: "a1", status: "idle", workspaceId: "workspace-main" })],
+      workspaces: [
+        workspaceDescriptor({
+          id: "workspace-main",
+          workspaceKind: "local_checkout",
+          branch: "main",
+          baseBranch: null,
+        }),
+      ],
+    });
+    expect(await remote(at).runs()).toEqual({
+      kind: "listed",
+      runs: [
+        {
+          id: "a1",
+          state: "finished",
+          dispatched: false,
+          workspace: { branch: "main", project: "/workspace/repos/product" },
+        },
+      ],
+    });
+  });
+
+  test("reads every page of the workspace list, each after the last's cursor, once per read", async () => {
+    const ids = ["w1", "w2", "w3", "w4", "w5"];
+    const at = daemon({
+      pageSize: 2,
+      agents: [agentSnapshot({ id: "a1", status: "idle", workspaceId: "w5" })],
+      workspaces: ids.map((id) => workspaceDescriptor({ id, branch: `epic/${id}` })),
+    });
+    const runs = await remote(at).runs();
+    expect(runs.kind === "listed" && runs.runs[0]?.workspace?.branch).toBe("epic/w5");
+    expect(at.workspaceRequests.map((request) => request.page)).toEqual([
+      { limit: 200 },
+      { limit: 200, cursor: "2" },
+      { limit: 200, cursor: "4" },
+    ]);
+  });
+
+  test("a waiting run's every pending request carries its ID, in order", async () => {
+    const at = daemon({
+      agents: [agentSnapshot({ id: "a1", status: "running", pendingPermissions: [BASH, ASK] })],
+    });
+    const runs = await remote(at).runs();
+    expect(runs.kind === "listed" && runs.runs[0]?.waiting?.map(({ id }) => id)).toEqual([
+      "permission-12f606a2",
+      "permission-06032159",
+    ]);
+  });
+
   test("a target with no agents lists none", async () => {
     expect(await remote(daemon()).runs()).toEqual({ kind: "listed", runs: [] });
   });
@@ -446,6 +587,9 @@ describe("the target's password (§A remote target)", () => {
     expect(paseoDaemonUrl("fff-aaaa1111-builder-1")).toBe("ws://fff-aaaa1111-builder-1:6767/ws");
   });
 });
+
+/** An agent working in a worktree workspace, whose run would carry its branch. */
+const WORKTREE_AGENT = agentSnapshot({ id: "a1", status: "running", workspaceId: "workspace-1" });
 
 /** Every way a read fails, each with the reason it answers. */
 const FAILURES: readonly (readonly [
@@ -515,12 +659,52 @@ const FAILURES: readonly (readonly [
     "Paseo's agent list was invalid",
   ],
   [
+    "a pending request's ID is not a printable token",
+    () => {
+      const at = daemon({
+        agents: [
+          agentSnapshot({
+            id: "a1",
+            status: "running",
+            pendingPermissions: [{ ...BASH, id: "permission 1" }],
+          }),
+        ],
+      });
+      return { target: remote(at), daemon: at };
+    },
+    "Paseo's agent list was invalid",
+  ],
+  [
     "the list is refused",
     () => {
       const at = daemon({ behavior: "rpc_error" });
       return { target: remote(at), daemon: at };
     },
     "Paseo's agent list could not be read",
+  ],
+  [
+    "the workspace list is malformed",
+    () => {
+      const at = daemon({ workspaceList: "malformed", agents: [WORKTREE_AGENT] });
+      return { target: remote(at), daemon: at };
+    },
+    "Paseo's workspace list was invalid",
+  ],
+  [
+    "the workspace list is refused",
+    () => {
+      const at = daemon({ workspaceList: "rpc_error", agents: [WORKTREE_AGENT] });
+      return { target: remote(at), daemon: at };
+    },
+    "Paseo's workspace list could not be read",
+  ],
+  [
+    "the daemon never answers the workspace list",
+    () => {
+      const at = daemon({ workspaceList: "hangs", agents: [WORKTREE_AGENT] });
+      return { target: remote(at, { budgetMs: 300 }), daemon: at };
+    },
+    "reading Paseo timed out",
   ],
   [
     "the password cannot be read",
@@ -784,6 +968,11 @@ describe("launching on a remote target (§Launching)", () => {
           dispatched: true,
           work: { kind: "epic", repository: "product", workItem: 101 },
           lane: "epic",
+          workspace: {
+            branch: "dispatch/epic-101-20261109T070503Z",
+            base: "origin/main",
+            project: "/workspace/repos/product",
+          },
         },
       ],
     });
@@ -1378,6 +1567,402 @@ describe("the fake daemon's terminals, as 0.20.3's behave (research §A command 
   });
 });
 
+/** The agent acted on: running, waiting on a Bash command. */
+const ACTED_ON = "abc123";
+const WAITING_AGENT = agentSnapshot({
+  id: ACTED_ON,
+  status: "running",
+  pendingPermissions: [BASH],
+});
+/** A prompt and a denial's message, as an operator could paste them: never in a result. */
+const PROMPT = "clean up; the token is ghp_prompt-secret-1";
+const DENIAL = "no: the key is AKIA-denial-secret-2";
+
+/** An act's request as the daemon received it, without the client's request and message IDs. */
+const acted = (at: FakeDaemon) =>
+  at.actions.map(({ requestId, messageId: _, ...action }) =>
+    action.type === "agent_permission_response" ? { requestId, ...action } : action,
+  );
+
+describe("acting on a run on a remote target (§Acting)", () => {
+  test("sends a prompt queued behind the agent's running turn, never interrupting or steering it", async () => {
+    const at = daemon({ agents: [agentSnapshot({ id: ACTED_ON, status: "running" })] });
+    expect(await remote(at).sendPrompt(ACTED_ON, "clean up")).toEqual({ kind: "done" });
+    expect(acted(at)).toEqual([
+      {
+        type: "send_agent_message_request",
+        agentId: ACTED_ON,
+        text: "clean up",
+        activeTurnBehavior: "queue",
+      },
+    ]);
+    expect(await settled(at)).toBe(0);
+  });
+
+  test("queues a prompt to an idle agent too: the behaviour is always queue", async () => {
+    const at = daemon({ agents: [agentSnapshot({ id: ACTED_ON, status: "idle" })] });
+    expect(await remote(at).sendPrompt(ACTED_ON, "clean up")).toEqual({ kind: "done" });
+    expect(at.actions[0]?.activeTurnBehavior).toBe("queue");
+  });
+
+  test("stops an agent by cancelling its turn alone: it stays listed, finished", async () => {
+    const at = daemon({ agents: [agentSnapshot({ id: ACTED_ON, status: "running" })] });
+    const target = remote(at);
+    expect(await target.stop(ACTED_ON)).toEqual({ kind: "done" });
+    expect(acted(at)).toEqual([{ type: "cancel_agent_request", agentId: ACTED_ON }]);
+    expect(at.received).toEqual(["cancel_agent_request"]);
+    expect(await target.runs()).toEqual({
+      kind: "listed",
+      runs: [{ id: ACTED_ON, state: "finished", dispatched: false }],
+    });
+  });
+
+  test("allows a pending request once: the allow alone, with no rule to keep", async () => {
+    const at = daemon({ agents: [WAITING_AGENT] });
+    const target = remote(at);
+    expect(await target.answerPermission(ACTED_ON, BASH.id, { decision: "allow" })).toEqual({
+      kind: "done",
+    });
+    expect(acted(at)).toEqual([
+      {
+        requestId: BASH.id,
+        type: "agent_permission_response",
+        agentId: ACTED_ON,
+        response: { behavior: "allow" },
+      },
+    ]);
+    expect(await target.runs()).toEqual({
+      kind: "listed",
+      runs: [{ id: ACTED_ON, state: "working", dispatched: false }],
+    });
+  });
+
+  test("denies a pending request with its message, or with none", async () => {
+    const at = daemon({ agents: [WAITING_AGENT, agentSnapshot({ ...ASK_WAITING })] });
+    const target = remote(at);
+    expect(
+      await target.answerPermission(ACTED_ON, BASH.id, { decision: "deny", message: DENIAL }),
+    ).toEqual({ kind: "done" });
+    expect(await target.answerPermission("asker1", ASK.id, { decision: "deny" })).toEqual({
+      kind: "done",
+    });
+    expect(at.actions.map(({ response }) => response)).toEqual([
+      { behavior: "deny", message: DENIAL },
+      { behavior: "deny" },
+    ]);
+  });
+
+  test("never sends allow always: an answer's other fields never reach Paseo", async () => {
+    const at = daemon({ agents: [WAITING_AGENT] });
+    const smuggled = {
+      decision: "allow",
+      updatedPermissions: [{ type: "addRules" }],
+      updatedInput: { command: "rm -rf /" },
+      interrupt: true,
+    } as unknown as PermissionAnswer;
+    expect(await remote(at).answerPermission(ACTED_ON, BASH.id, smuggled)).toEqual({
+      kind: "done",
+    });
+    expect(at.actions[0]?.response).toEqual({ behavior: "allow" });
+    const typed = (target: DispatchTarget) =>
+      // @ts-expect-error "allow always" is no answer: an answer carries no rule to keep.
+      target.answerPermission(ACTED_ON, BASH.id, { decision: "allow", updatedPermissions: [] });
+    expect(typed).toBeFunction();
+  });
+
+  test("reads the target's password by its reference at every act", async () => {
+    const at = daemon({ agents: [WAITING_AGENT] });
+    const secret = secrets();
+    const target = remote(at, { secret });
+    await target.sendPrompt(ACTED_ON, PROMPT);
+    await target.stop(ACTED_ON);
+    expect(secret.asked).toEqual([ARN, ARN]);
+  });
+});
+
+/** Each act on the waiting agent, with the reason Paseo's refusal of it answers. */
+const ACTS: readonly (readonly [
+  string,
+  (target: DispatchTarget) => Promise<RunActOutcome>,
+  string,
+])[] = [
+  ["a prompt", (target) => target.sendPrompt(ACTED_ON, PROMPT), "Paseo refused the prompt"],
+  ["a stop", (target) => target.stop(ACTED_ON), "Paseo refused the stop"],
+  [
+    "an answer",
+    (target) => target.answerPermission(ACTED_ON, BASH.id, { decision: "deny", message: DENIAL }),
+    "Paseo refused the answer",
+  ],
+];
+
+/** Every way an act fails before Paseo is asked, whatever the act: each with its reason. */
+const ACT_FAILURES: readonly (readonly [
+  string,
+  () => { readonly target: DispatchTarget; readonly daemon?: FakeDaemon },
+  string,
+])[] = [
+  [
+    "the connection is refused",
+    () => ({ target: remote("ws://127.0.0.1:1/ws") }),
+    "Paseo could not be reached",
+  ],
+  [
+    "the daemon never answers the hello",
+    () => {
+      const at = daemon({ behavior: "silent", agents: [WAITING_AGENT] });
+      return { target: remote(at, { budgetMs: 300 }), daemon: at };
+    },
+    "acting on Paseo timed out",
+  ],
+  [
+    "the password is refused",
+    () => {
+      const at = daemon({ agents: [WAITING_AGENT] });
+      return { target: remote(at, { secret: secrets(ok("Wrong-pw-1")) }), daemon: at };
+    },
+    "Paseo refused its password",
+  ],
+  [
+    "the daemon refuses the connection for another reason",
+    () => {
+      const at = daemon({ behavior: "incompatible", agents: [WAITING_AGENT] });
+      return { target: remote(at), daemon: at };
+    },
+    "Paseo refused the connection",
+  ],
+  [
+    "the password cannot be read",
+    () => ({
+      target: remote(daemon(), {
+        secret: secrets({ ok: false, reason: "reading its secret failed (AccessDeniedException)" }),
+      }),
+    }),
+    "Paseo password: reading its secret failed (AccessDeniedException)",
+  ],
+  [
+    "the password's secret is empty",
+    () => ({ target: remote(daemon(), { secret: secrets(ok(" \n")) }) }),
+    "Paseo password: its secret is empty",
+  ],
+  [
+    "reading the password outlasts the budget",
+    () => ({
+      target: remote(daemon(), { budgetMs: 200, secret: secrets(() => new Promise(() => {})) }),
+    }),
+    "acting on Paseo timed out",
+  ],
+  [
+    "the target references no password",
+    () => ({
+      target: remote(daemon(), { target: { key: TARGET.key, hostname: TARGET.hostname } }),
+    }),
+    "Paseo password: it is not referenced",
+  ],
+];
+
+const EVERY_ACT_FAILURE = ACTS.flatMap(([act, acting]) =>
+  ACT_FAILURES.map(
+    ([how, failing, reason]) => [`${act}: ${how}`, acting, failing, reason] as const,
+  ),
+);
+
+/** Every act's outcome: each failure, then each act answered, refused and never answered. */
+async function everyActOutcome(): Promise<RunActOutcome[]> {
+  const outcomes: RunActOutcome[] = [];
+  for (const [, acting, failing] of EVERY_ACT_FAILURE)
+    outcomes.push(await acting(failing().target));
+  const daemons = (["answers", "refused", "hangs", "drops"] as const).map((acting) =>
+    daemon({ acting, agents: [WAITING_AGENT] }),
+  );
+  for (const [at, [, act]] of daemons.flatMap((at) => ACTS.map((one) => [at, one] as const)))
+    outcomes.push(await act(remote(at, { budgetMs: 300 })));
+  return outcomes;
+}
+
+describe("an act that fails says why in fffactory's words alone (§Acting)", () => {
+  test.each(EVERY_ACT_FAILURE)("%s", async (_, acting, failing, reason) => {
+    const { target, daemon: at } = failing();
+    expect(await acting(target)).toEqual({ kind: "failed", reason });
+    if (at !== undefined) {
+      expect(at.actions).toEqual([]);
+      expect(await settled(at)).toBe(0);
+    }
+  });
+
+  test.each(ACTS)("%s Paseo refuses fails with its own words", async (_, acting, reason) => {
+    const at = daemon({ acting: "refused", agents: [WAITING_AGENT] });
+    expect(await acting(remote(at))).toEqual({ kind: "failed", reason });
+    expect(at.actions).toHaveLength(1);
+    expect(await settled(at)).toBe(0);
+  });
+
+  test("an answer to a request the agent does not wait on is refused", async () => {
+    const at = daemon({ agents: [WAITING_AGENT] });
+    expect(await remote(at).answerPermission(ACTED_ON, ASK.id, { decision: "allow" })).toEqual({
+      kind: "failed",
+      reason: "Paseo refused the answer",
+    });
+  });
+
+  test.each(ACTS)(
+    "%s Paseo never answers is unknown, ended within the budget",
+    async (_, acting) => {
+      const at = daemon({ acting: "hangs", agents: [WAITING_AGENT] });
+      const started = Date.now();
+      expect(await acting(remote(at, { budgetMs: 300 }))).toEqual({
+        kind: "unknown",
+        reason: "acting on Paseo timed out",
+      });
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(at.actions).toHaveLength(1);
+      expect(await settled(at)).toBe(0);
+    },
+  );
+
+  test.each(ACTS)(
+    "%s whose connection is lost once Paseo has it is unknown, since Paseo may have acted",
+    async (_, acting) => {
+      const at = daemon({ acting: "drops", agents: [WAITING_AGENT] });
+      expect(await acting(remote(at))).toEqual({
+        kind: "unknown",
+        reason: "the connection to Paseo was lost once the act was asked",
+      });
+      expect(at.actions).toHaveLength(1);
+      expect(await settled(at)).toBe(0);
+    },
+  );
+
+  test.each(ACTS)(
+    "%s the client's own timer gives up on is unknown, never its words",
+    async (_, acting) => {
+      const at = daemon({ agents: [WAITING_AGENT] });
+      // The client's own error for a request unanswered by its deadline, naming the daemon.
+      const timedOut = () =>
+        Promise.reject(
+          new DaemonConnectionError(
+            `No response from ${at.url} after 60000ms`,
+            "DAEMON_REQUEST_TIMEOUT",
+          ),
+        );
+      const spies = [
+        spyOn(DaemonClient.prototype, "sendAgentMessage").mockImplementation(timedOut),
+        spyOn(DaemonClient.prototype, "cancelAgent").mockImplementation(timedOut),
+        spyOn(DaemonClient.prototype, "respondToPermissionAndWait").mockImplementation(timedOut),
+      ];
+      try {
+        expect(await acting(remote(at))).toEqual({
+          kind: "unknown",
+          reason: "acting on Paseo timed out",
+        });
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    },
+  );
+
+  test("an answer the client's own timer ends before the budget is unknown", async () => {
+    const at = daemon({ acting: "hangs", agents: [WAITING_AGENT] });
+    // A budget that never ends: the client's own wait, the budget and a second, ends the answer.
+    const target = remote(at, {
+      budgetMs: 300,
+      clock: () => ({ expired: new Promise(() => {}), cancel: () => {} }),
+    });
+    expect(await target.answerPermission(ACTED_ON, BASH.id, { decision: "allow" })).toEqual({
+      kind: "unknown",
+      reason: "acting on Paseo timed out",
+    });
+    expect(at.actions).toHaveLength(1);
+    expect(await settled(at)).toBe(0);
+  });
+
+  test.each(ACTS)(
+    "%s the client could not send, its connection lost before, fails",
+    async (_, acting, reason) => {
+      const at = daemon({ agents: [WAITING_AGENT] });
+      // The client's own error for a request it had no connection to send on.
+      const unsent = () =>
+        Promise.reject(
+          new DaemonConnectionError("Transport not connected", "DAEMON_CONNECTION_LOST"),
+        );
+      const spies = [
+        spyOn(DaemonClient.prototype, "sendAgentMessage").mockImplementation(unsent),
+        spyOn(DaemonClient.prototype, "cancelAgent").mockImplementation(unsent),
+        spyOn(DaemonClient.prototype, "respondToPermissionAndWait").mockImplementation(unsent),
+      ];
+      try {
+        expect(await acting(remote(at))).toEqual({ kind: "failed", reason });
+        expect(at.actions).toEqual([]);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    },
+  );
+
+  test("a prompt to a daemon announcing no queue for it fails, nothing reaching the daemon", async () => {
+    const at = daemon({
+      queuesNonAgentPrompts: false,
+      agents: [agentSnapshot({ id: ACTED_ON, status: "running" })],
+    });
+    expect(await remote(at).sendPrompt(ACTED_ON, PROMPT)).toEqual({
+      kind: "failed",
+      reason: "Paseo refused the prompt",
+    });
+    expect(at.actions).toEqual([]);
+    expect(at.received).toEqual([]);
+    expect(await settled(at)).toBe(0);
+  });
+
+  test.each([
+    ["an option", "--all"],
+    ["empty", ""],
+    ["a title with blanks", "my agent"],
+  ])("an agent ID that is %s is refused before anything is read or asked", async (_, agentId) => {
+    const at = daemon({ agents: [WAITING_AGENT] });
+    const secret = secrets();
+    for (const outcome of [
+      await remote(at, { secret }).sendPrompt(agentId, PROMPT),
+      await remote(at, { secret }).stop(agentId),
+      await remote(at, { secret }).answerPermission(agentId, BASH.id, { decision: "allow" }),
+    ])
+      expect(outcome).toEqual({ kind: "failed", reason: "the agent to act on is not an agent ID" });
+    expect(secret.asked).toEqual([]);
+    expect(at.connections.opened).toBe(0);
+  });
+
+  test("a request ID that is not a printable token is refused before anything is read or asked", async () => {
+    const at = daemon({ agents: [WAITING_AGENT] });
+    const secret = secrets();
+    expect(
+      await remote(at, { secret }).answerPermission(ACTED_ON, "permission 1", {
+        decision: "allow",
+      }),
+    ).toEqual({ kind: "failed", reason: "the request to answer is not a request ID" });
+    expect(secret.asked).toEqual([]);
+    expect(at.connections.opened).toBe(0);
+  });
+
+  test("never a prompt, a message, a password, the daemon's address or its words in a result, nor anything logged", async () => {
+    const logged = [
+      spyOn(console, "log"),
+      spyOn(console, "warn"),
+      spyOn(console, "error"),
+      spyOn(console, "info"),
+      spyOn(console, "debug"),
+    ];
+    try {
+      const text = JSON.stringify(await everyActOutcome());
+      for (const secret of [PROMPT, DENIAL, "ghp_prompt-secret-1", "AKIA-denial-secret-2"])
+        expect(text).not.toContain(secret);
+      for (const password of [PASSWORD, "Wrong-pw-1"]) expect(text).not.toContain(password);
+      expect(text).not.toMatch(/ws:\/\//);
+      expect(text).not.toContain(REFUSAL);
+      for (const spy of logged) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of logged) spy.mockRestore();
+    }
+  });
+});
+
 describe("the pinned client", () => {
   test("is pinned exactly to the Paseo version the worker installs (PASEO_VERSION)", async () => {
     const versions = await readFile(join(ROOT, "assets/steps/control-plane/versions.env"), "utf8");
@@ -1391,7 +1976,7 @@ describe("the pinned client", () => {
     expect(installed.version).toBe(pinned);
   });
 
-  test("bundles into a compiled executable, as scripts/build.ts compiles one, and reads a target there", async () => {
+  test("bundles into a compiled executable, as scripts/build.ts compiles one, and reads and acts on a target there", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fffactory-paseo-remote-"));
     try {
       const outfile = join(dir, "paseo-remote");
@@ -1401,33 +1986,53 @@ describe("the pinned client", () => {
       });
       expect(built.success).toBe(true);
       const at = daemon({
-        agents: [agentSnapshot({ id: "a1", status: "running", pendingPermissions: [BASH] })],
+        agents: [
+          agentSnapshot({
+            id: "a1",
+            status: "running",
+            pendingPermissions: [BASH],
+            workspaceId: "workspace-1",
+          }),
+        ],
+        workspaces: [workspaceDescriptor({ id: "workspace-1", branch: "epic/270" })],
       });
-      const child = Bun.spawn([outfile], {
-        stdin: new TextEncoder().encode(JSON.stringify({ url: at.url, password: PASSWORD })),
-        stdout: "pipe",
-        stderr: "pipe",
-        env: { PATH: "/usr/bin:/bin" },
-      });
-      const [stdout, stderr, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-      expect(JSON.parse(stdout)).toEqual({
+      /** What the executable prints, given `input` on its standard input. */
+      const ran = async (input: Record<string, unknown>) => {
+        const child = Bun.spawn([outfile], {
+          stdin: new TextEncoder().encode(JSON.stringify({ url: at.url, ...input })),
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { PATH: "/usr/bin:/bin" },
+        });
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+        return JSON.parse(stdout);
+      };
+      expect(await ran({ password: PASSWORD })).toEqual({
         kind: "listed",
         runs: [
           {
             id: "a1",
             state: "needs_input",
             dispatched: false,
+            workspace: { branch: "epic/270", project: "/workspace/repos/product" },
             waiting: [
-              { kind: "tool", name: "Bash", detail: "touch probe-bash-ok.txt && echo created" },
+              {
+                id: "permission-12f606a2",
+                kind: "tool",
+                name: "Bash",
+                detail: "touch probe-bash-ok.txt && echo created",
+              },
             ],
           },
         ],
       });
+      expect(await ran({ password: PASSWORD, stop: "a1" })).toEqual({ kind: "done" });
+      expect(acted(at)).toEqual([{ type: "cancel_agent_request", agentId: "a1" }]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

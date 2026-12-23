@@ -20,9 +20,12 @@ Rules:
   (`dispatcher.ts`), which runs `gh`, `git` and the release's repository programs in the
   environment it was started with (`DispatchCaller`, that environment alone: no directory since
   the dispatch settings lost `cwd`), as the Python dispatcher did; its skip reasons carry a
-  command's error, as that one's did.
+  command's error, as that one's did. The foreman's `gh` (`ghPullRequests`) is found on its fixed
+  environment's PATH (`GH_ENVIRONMENT`, `RUNTIME_PATH`), as the tick's is on its service's, so
+  both run the same `gh`; its output never reaches an answer.
 - `factory`'s PATH with its own tools first, as Paseo's agents have it, is
   `domain/readiness.ts`'s `RUNTIME_PATH` wherever a command or unit is given it (`AS_FACTORY`,
+  the foreman's `gh` (`GH_ENVIRONMENT`),
   the dispatcher's, Paseo's adapters', the foreman's tick service), never a copy; the shell
   assets that cannot import it (`paseo.service`, `harness.sh`, `setup-host.sh`) are held equal to
   it by `tests/assets/steps/steps.test.ts`.
@@ -77,9 +80,13 @@ Rules:
   never a slot and never failing the tick; it runs each repository's adoption check on its own
   host and reads GitHub and the remote there (the `epic/N` branch by `git ls-remote` of the
   remote's URL), so a host placing nothing ticks too, and passes over a repository no target
-  places. Epics and standalone issues share one path (`workTick`, `epicTick` and `issueTick`
-  beside it): the same readiness reads, never-twice rule, target choice and pickup comment, each
-  kind with its own readiness (`READINESS`); a repository's issues are one `gh issue list`
+  places. Its open pull request list asks gh for the fields a skip's blocker names
+  (`PULL_REQUEST_FIELDS`), by the domain's command and reading (`openPullRequestList`,
+  `readPullRequests`), which the foreman's run reads share, and each readiness answers a `Skip`,
+  its reason with the blocker the domain gives it, which the summary's entry carries. Epics and
+  standalone issues share one path (`workTick`, `epicTick` and `issueTick` beside it): the same
+  readiness reads, never-twice rule, target choice and pickup comment, each kind with its own
+  readiness (`READINESS`); a repository's issues are one `gh issue list`
   beside its epics', kept by `standaloneIssue`. A ready item's target is `targetChoice`'s; its
   candidates are asked in turn to `prepare` the configuration's repository record (a refusal or
   unknown tries the next, every one failing `SKIPS.unprepared`), and the run started with
@@ -178,7 +185,11 @@ Rules:
   a `RunRequest` (`domain/run.ts`) started on the target, `started` with its handle or
   `failed` with fffactory's reason; and `prepare(repository)`, the foreman configuration's
   repository record prepared by the target's own `host dispatch prepare`, its `prepared` or
-  `refused`, or `unknown` with fffactory's reason (`TargetPreparation`).
+  `refused`, or `unknown` with fffactory's reason (`TargetPreparation`); and the acts on a run,
+  `sendPrompt(agentId, text)`, `stop(agentId)` and `answerPermission(agentId, requestId,
+  answer)` (a `PermissionAnswer`: allow once, or deny with an optional message), each `done`, or
+  `failed` (never asked, or refused) or `unknown` (asked, its answer not had) with fffactory's
+  reason (`RunActOutcome`).
 - `paseo-remote.ts`, its Paseo adapter (`paseoRemote(target, options)`), is the only code naming
   Paseo's client package: `@getpaseo/client`, pinned exactly to `PASEO_VERSION`
   (`tests/host/paseo-remote.test.ts` fails otherwise) and imported at a read's start, so a command
@@ -187,7 +198,9 @@ Rules:
   foreman reads is the one apply's grant names (`ControlPlane.tailnetPort`). Each read, within the budget it was made with, reads the
   target's password by its reference through the reader it is given, holds it only in memory for
   its one connection to `ws://<hostname>:6767/ws`, lists every agent's page, background ones
-  included, and closes; the client never reconnects and logs nothing. It translates statuses
+  included, then every workspace's page once, joining each agent to its workspace's branch, base
+  and project by `domain/run.ts`'s `runWorkspace` (a workspace list failing or invalid makes the
+  read unknown), and closes; the client never reconnects and logs nothing. It translates statuses
   only through `paseoAgentState` and reads a launch's labels by `paseo-backend.ts`'s names
   (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`), never its own copy. Each launch, within the same budget and
   over one such connection, makes `paseo run`'s own two requests, never one of its own design: a
@@ -206,16 +219,38 @@ Rules:
   the alias asked, answers no result document once the terminal leaves the list without it, and
   kills the terminal in every case within its own bound. Its deadlines and polls are on the
   `Clock` and sleep it is given (`clock.ts`'s `systemClock` and a timer unless a test gives its
-  own). Its reasons are fffactory's words, never the client's or the daemon's message, which can
-  name the daemon's address, never the password, and never what a terminal showed but the
+  own). Each act, within the adapter's budget over one such connection, checks the agent ID
+  (`AGENT_ID`) and an answer's request ID (`isRequestId`) before anything is read or asked, since
+  Paseo resolves a prefix or a title to an agent; a short token can still be a unique prefix or a
+  hyphenated title, so the caller must match an exact listed agent ID before acting. It acts
+  through the client's `DaemonClient`
+  (`@getpaseo/client/internal/daemon-client`), as the Paseo CLI's `send`, `stop` and `permit` do:
+  `sendAgentMessage` with `activeTurnBehavior: "queue"` alone, `cancelAgent`, which never closes,
+  archives or deletes the agent, and `respondToPermissionAndWait` with a response built field by
+  field, `{ behavior: "allow" }` or `{ behavior: "deny" }` with the message if any, never
+  `updatedPermissions` or anything else an answer carries. A failure to connect or a timeout
+  before asking is `failed`, and so is a request the client could not send; once asked, a
+  timeout, the budget's or the client's own (`DAEMON_REQUEST_TIMEOUT`), or a connection lost once
+  it was sent (a `DaemonConnectionError` with `outcome: "unknown"`) is `unknown`, told by the
+  client error's name, code and outcome, never its message. Its reasons are fffactory's words,
+  never the client's or the daemon's message, which can name the daemon's address, never the
+  password, never a prompt's text or a denial's message, and never what a terminal showed but the
   document.
 - `foreman-read.ts` is the foreman's reads of the factory (`docs/specs/foreman.md` §Reading the
   factory): `readForemanConfiguration` reads `/etc/fffactory/foreman.json` under the
   `WorkerSystem`'s root, missing, unreadable or invalid an error in fffactory's words, never a
   default; `readTargets` reads every target through `DispatchTarget` concurrently, each within its
   own budget on the injected `Clock` (`clock.ts`), never waiting past it, a port that throws or rejects unknown
-  in its own words, never the error's; `foremanReads` answers the three reads, each reading every
-  target afresh, by `domain/foreman.ts`'s rules, dispatch status also the tick it is given.
+  in its own words, never the error's; `ghPullRequests` lists one repository's open pull
+  requests with `gh` (`domain/dispatch-policy.ts`'s `openPullRequestList` and
+  `readPullRequests`, the dispatcher's own, never a copy) through the injected runner as the
+  process's account, `factory`, in `GH_ENVIRONMENT` (its home and `RUNTIME_PATH`), never its
+  output or error in an answer, and `listPullRequests` lists every repository concurrently, each
+  within its own budget on the same clock, a slow or failing one unknown for that repository
+  alone; `foremanReads` answers the four reads, each reading every target afresh, runs across
+  workers, stuck agents and blocked work also every repository's open pull requests,
+  concurrently, by `domain/foreman.ts`'s rules (`runPullRequest`, `blockedWork`), dispatch status
+  and blocked work also the tick it is given, blocked work its last tick alone.
   `readTick` is the foreman's tick as read on its host (`docs/specs/foreman.md` §The last tick):
   `LAST_TICK` under the root, none without it, unreadable with the system's code or the
   reader's problem, and the tick's timer asked of `systemctl show` and `list-timers` with
@@ -244,9 +279,16 @@ Rules:
   only it serves the OAuth routes and metadata; a refusal `unauthenticated` is answered 401 with
   the challenge, any other 403. fastmcp is imported only once a server
   starts and given a silent logger; cross-origin headers are off and the legacy SSE endpoint
-  disabled. Its tools are read-only, take no arguments and answer `foreman-read.ts`'s reads as
-  JSON text, `dispatch_status` with the tick `readTick` reads under its system's root; add no
-  tool that acts without replacing the authorization seam (its TODO).
+  disabled. Its seams carry each repository's pull request source, `ghPullRequests` over the
+  host's runner on a host, and the time each act ended (`now`). Its four read-only tools take no
+  arguments and answer `foreman-read.ts`'s reads as JSON text, `dispatch_status` and
+  `blocked_work` with the tick `readTick` reads under its system's root. Its three tools that
+  act (`FOREMAN_ACTING_TOOLS`, `readOnlyHint: false`) take string parameters given as a Standard
+  Schema of its own carrying their JSON Schema, so fastmcp loads no schema converter
+  (`scripts/unbundled.ts`); it checks their types alone, naming a parameter, never a value or an
+  unknown field's name, and each tool takes `context.session.identity` as it starts and hands
+  the call to `foreman-acts.ts`. Every tool is served on every listener, to every caller the
+  seam accepts, until the foreman has roles (its TODO); a new listener registers them all.
   `foremanSeams` is a host's wiring: tailscaled, `hostTargets` (`dispatchTarget`, each
   target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`,
   `secret-value.ts`, never `AWS_ENV`, whose home is root's), `systemClock`, and for a public
@@ -261,20 +303,34 @@ Rules:
   the tick (`readTick`) without the last tick's summary or reason, which can carry a command's
   output (`inspectedTick`). It reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`),
   never by the tick.
+- `foreman-acts.ts` is the foreman's tools that act as its host runs them (`docs/specs/foreman.md`
+  §The tools that act): `foremanActs` checks each call by `domain/foreman.ts`'s `admitAct` before
+  anything is read, reads its one target afresh through `foreman-read.ts`'s `readTargets` and
+  checks it by `actRefusal` (an agent matched by its exact listed ID, a request by its exact
+  pending ID; a read answering without the target refused as unreadable), acts through the
+  `DispatchTarget` port within the same budget (`foreman-read.ts`'s `within`: a port that throws
+  or overruns `unknown` in its own words), and appends one action log line per call, refused ones
+  included, with the caller's identity and any text as its digest alone; a line not written is
+  said in the answer (`ActAnswer`'s `log`) and never undoes the act. Its reasons are the rules',
+  the port's or its own, never the caller's text.
 - `peer-identity.ts` is the foreman's authorization seam (`docs/specs/foreman.md`
   §Authorization): `Authorize`, asked for every request and given it whole
   (`AuthorizationRequest`: the peer's address and the headers). `tailnetAuthorization`, its rule
   over the `PeerIdentities` port, decides by the address alone, never a header, and accepts a
-  user's device and refuses a tagged node, an unresolved peer and a failing source, in
-  fffactory's words, never an error's. The server refuses a browser page (an `Origin`
-  header) before asking it, on either listener. A refusal is `unauthenticated` only when the
-  request presents no identity at all, which the tailnet rule never answers. Replace a rule
-  whole, never branch inside it, and never compose two (its TODOs: a tool that acts replaces it;
-  operators signing in on the public listener retire the tailnet listener).
+  user's device, handing on who it accepted as (`CallerIdentity`, `tailnet` and the device's
+  user's login), and refuses a tagged node, an unresolved peer and a failing source, in
+  fffactory's words, never an error's. The server refuses a browser page (an `Origin` header)
+  before asking it, on either listener, and keeps the accepted identity with the session
+  (`ForemanSession`), every tool's `context.session`. Each listener's rule decides every tool,
+  the acting ones included. A refusal is `unauthenticated` only when the request presents no
+  identity at all, which the tailnet rule never answers. Replace a rule whole, never branch
+  inside it, and never compose two (its TODO: operators signing in on the public listener retire
+  the tailnet listener); a replacement hands on its own identity kind.
 - `google-identity.ts` is the public listener's rule, `googleWorkspaceAuthorization`, over the
   `GoogleSessions` port (the sign-ins the foreman holds): no sign-in `unauthenticated`; then the
   `hd` claim equal to the hosted domain, compared without case, none a personal account; then
-  `email_verified` the boolean `true` and `email`, the login; a failing source refused. Its
+  `email_verified` the boolean `true` and `email`, the login, handed on as a `google_workspace`
+  identity; a failing source refused. Its
   reasons name no domain, claim or token. `googleSignIn` is its adapter, the only code naming
   fastmcp's `GoogleProvider`, imported only then: base URL `https://<domain_name>`, redirects
   `SIGN_IN_REDIRECTS` (loopback alone), PKCE by S256 alone, tokens and keys in memory (its TODO),
@@ -287,6 +343,16 @@ Rules:
   injected runner with a fixed environment, no proxy and `INSTANCE_METADATA_TIMEOUT_MS`, the token
   on curl's standard input, never an argument; neither the token nor curl's output reaches a
   reason. The foreman asks it as `factory`, its install step as root.
+- `foreman-actions.ts` appends the foreman's action log (`docs/specs/foreman.md` §The action
+  log): `domain/foreman-action.ts`'s line for each acting tool's call, refused ones included, to
+  `FOREMAN_ACTIONS` under the worker's root, in `factory`'s state directory (`FACTORY_STATE`,
+  `runtime-account.ts`, the dispatch lock's too), the directory created 0700 and the file 0600,
+  one append each, flushed. A line it cannot write answers `the action log could not be written
+  (CODE)`, and one written short `(short write)`, never thrown, for the tool's answer; it never
+  undoes the call; a time that is not a valid `Date`, or a text digest the reader would refuse,
+  builds no line and answers the same way.
+  A prompt or message reaches it only as `actionTextDigest`'s length and SHA-256, never as
+  text. `openLog`, opening the file for one append, is a test seam alone.
 - `tailscaled.ts` is the host's tailscaled as the foreman asks it: `tailscale whois --json` for a
   peer (IPv4 addresses only, anything else unresolved without running anything) and `tailscale
   ip -4` for the host's address, `/usr/bin/tailscale` through the injected runner with a fixed

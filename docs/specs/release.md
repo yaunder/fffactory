@@ -35,8 +35,10 @@ Every compilation leaves out the modules `scripts/unbundled.ts` lists
 (`UNBUNDLED`): the optional peers of fastmcp's schema converter
 (`@valibot/to-json-schema`, `effect`, `sury`), which are not installed and are
 loaded only to convert a tool's parameters written in those libraries' schemas.
-The foreman's tools take none, so none is ever loaded
-([foreman §The MCP surface](foreman.md#the-mcp-surface)). Code outside
+The foreman's read-only tools take none, and its acting tools give theirs as a
+Standard Schema of fffactory's own carrying its JSON Schema, which fastmcp
+reads as it is, so none is ever loaded
+([foreman §The tools that act](foreman.md#the-tools-that-act)). Code outside
 `scripts/build.ts` compiles the CLI too (the bootstrap container tests'
 fixtures, the foreman server's test); `tests/scripts/unbundled.test.ts` fails
 for any compilation of `src/cli/main.ts` that does not leave them out.

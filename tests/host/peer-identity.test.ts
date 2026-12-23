@@ -42,10 +42,10 @@ describe("tailnet identity (foreman §Authorization)", () => {
   });
   const authorize = tailnetAuthorization(source);
 
-  test("accepts a user's device", async () => {
+  test("accepts a user's device, handing on its tailnet login as the caller's identity", async () => {
     expect(await authorize(from("100.64.0.1"))).toEqual({
       ok: true,
-      login: "operator@example.com",
+      identity: { kind: "tailnet", login: "operator@example.com" },
     });
   });
 

@@ -66,18 +66,19 @@ adapter's. Its workspace layout reaches fffactory only as data
 | Operation | The caller supplies | The backend returns | Status |
 | --- | --- | --- | --- |
 | Start | a launch identity (work kind, repository alias, work item, attempt stamp; its lane the kind's), the checkout and base branch, the branch to create, the workflow invocation, and agent settings (provider, model, mode) | a run handle (the backend's run ID), or a failure in fffactory's words | implemented on a dispatch target: `DispatchTarget.startRun` |
-| Inspect | nothing | the runs it holds in fffactory's [agent states](control-plane.md#agent-states), each with whether dispatch launched it, and from a dispatch target the work and lane it was launched for; unreadable is unknown, never a guess | implemented: `ExecutionBackend.runs`, `DispatchTarget.runs` |
+| Inspect | nothing | the runs it holds in fffactory's [agent states](control-plane.md#agent-states), each with whether dispatch launched it, and from a dispatch target the work and lane it was launched for and the workspace branch it works on; unreadable is unknown, never a guess | implemented: `ExecutionBackend.runs`, `DispatchTarget.runs` |
 | Connect | a run | an authorized way to observe and intervene in that same run | not on the interface: Paseo's own clients serve it ([§Connect](#connect)) |
-| Stop | a run | the run stopped, its workspace and history kept | not implemented |
+| Stop | a run | the run stopped, its workspace and history kept | implemented on a dispatch target as cancelling its turn: `DispatchTarget.stop` ([§Acting](#acting)) |
 
 A run is started only on a dispatch target, through `DispatchTarget`
 ([§A remote target](#a-remote-target)): the worker's own `ExecutionBackend`
 starts none.
 
 `TODO(re-evaluate when a second backend or a stop command needs them)`: add
-connect and stop to `ExecutionBackend`. Nothing calls them today, and
-`src/CLAUDE.md` allows no speculative ports, so they are named here and
-nowhere in the code.
+connect and stop to `ExecutionBackend`. Nothing calls them on a worker today,
+and `src/CLAUDE.md` allows no speculative ports, so they are named here and
+nowhere in its code; a dispatch target's runs are stopped, sent a prompt or
+answered through `DispatchTarget` ([§Acting](#acting)).
 
 The types are `src/domain/run.ts`'s: `RunRequest`, `RunHandle` and `RunStart`;
 `Run`, an agent (its ID, fffactory state and `dispatched`) with the work dispatch
@@ -91,13 +92,18 @@ their attempts (`sameWork`), and the runs launched for a work are the
 dispatched ones a target reports for it, in any state (`launchedFor`): the
 duplicate check's rule. A lane's runs are the dispatched ones a target
 reports in it, in any state (`inLane`); a run launched before lanes is in
-none. A run read from a remote target in `needs_input` also says what it
-waits on (`waiting`): each `PendingRequest`, its kind (`PendingKind`, `tool`
-or `question`, `PENDING_KINDS`), name, and its title and detail when it has
-them ([§Reading](#reading)); the worker's own
-backend leaves it out, with the work and lane. A worker's runs read as its agents (`workerAgents`) are
-each run's ID, state and `dispatched`, nothing else. The handle carries the backend's run ID
-alone: nothing reads a started run's workspace yet
+none. A run read from a remote target also says where it works when the target
+reports a branch (`workspace`, a `RunWorkspace`: its branch, and its base and
+project when reported, by `runWorkspace`), and in `needs_input` what it waits
+on (`waiting`): each `PendingRequest`, its ID (`isRequestId`), kind
+(`PendingKind`, `tool` or `question`, `PENDING_KINDS`), name, and its title
+and detail when it has them ([§Reading](#reading)); the worker's own backend
+leaves both out, with the work and lane. A worker's runs read as its agents (`workerAgents`) are
+each run's ID, state and `dispatched`, nothing else. An act on a run answers a
+`RunActOutcome`, `done`, or `failed` or `unknown` with fffactory's reason, and
+an answer to what a run waits on is a `PermissionAnswer`, allow once or deny
+with an optional message ([§Acting](#acting)). The handle carries the backend's run ID
+alone: nothing reads the workspace from a started run's handle yet
 (`TODO(re-evaluate when a caller reads a started run's workspace)`).
 
 ### Start
@@ -298,7 +304,9 @@ restart; the budget; the layout, which runs nothing; and the password reaches
 no argument, environment, setup input or result),
 `tests/domain/run.test.ts` (the launch identity's equality, its kind
 included, its lane, `launchedFor`, `inLane`, `workerAgents`, which leaves out
-what a run waits on, and the pending kinds), and `tests/host/control-plane.test.ts`, the endpoint over a
+where a run works and what it waits on, the pending kinds, a request ID's
+rule, and `runWorkspace`: a branch with its base and project, none without a
+printable branch, and a base or project left out unless printable), and `tests/host/control-plane.test.ts`, the endpoint over a
 fake backend (`tests/support/fake-execution-backend.ts`): privilege, the projection, the password read, the
 budgets it chooses with, and the backend's answers passed on, runs read as
 agents. The layout's rules are tested in `tests/domain/work-inspection.test.ts`
@@ -314,18 +322,20 @@ repository root, and Paseo's not searched for it) and
 The foreman reaches each dispatch target, every host factory.json declares
 ([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)),
 over the tailnet: it reads what runs there and what its waiting runs wait on,
-prepares a repository's checkout there, and starts a run there. It does so
-through a narrow port of its own, `DispatchTarget`
+prepares a repository's checkout there, starts a run there, and acts on a run
+there. It does so through a narrow port of its own, `DispatchTarget`
 (`src/host/dispatch-target.ts`), beside `ExecutionBackend` and not on it, whose
 layout, registration and maintenance mean nothing remotely: `runs()` answers
 the target's runs as `WorkerRuns`, or `unknown` with fffactory's reason, never
-an empty list in its place ([§Reading](#reading)); `startRun(request)` takes
-a `RunRequest` and answers a `RunStart`
-([§Launching](#launching)); `prepare(repository)` takes the foreman
-configuration's repository record and answers a `TargetPreparation`: the
-target's own `prepared` or `refused`, or `unknown` with fffactory's reason
-([§Preparing](#preparing)). The port
-is a host-side seam, as `ExecutionBackend` is: the foreman runs on a host as
+an empty list in its place ([§Reading](#reading)); `startRun(request)` takes a
+`RunRequest` and answers a `RunStart` ([§Launching](#launching));
+`prepare(repository)` takes the foreman configuration's repository record and
+answers a `TargetPreparation`: the target's own `prepared` or `refused`, or
+`unknown` with fffactory's reason ([§Preparing](#preparing));
+`sendPrompt(agentId, text)`, `stop(agentId)` and `answerPermission(agentId,
+requestId, answer)` each answer a `RunActOutcome`: `done`, or `failed` or
+`unknown` with fffactory's reason ([§Acting](#acting)). The port is a
+host-side seam, as `ExecutionBackend` is: the foreman runs on a host as
 `fffactory host foreman …`, and host code never imports `application/`.
 
 `dispatchTarget(target, options)` in the same file is the one place a
@@ -360,7 +370,10 @@ Each `runs()`:
 3. lists every agent as `paseo ls --global --background` does: background
    workspaces' included, newest first, in pages of 200, each after the last's
    cursor, until the daemon names no next one;
-4. closes the connection.
+4. lists every workspace once, background ones included, as the client's own
+   `findWorkspace` asks (`fetch_workspaces_request` with `includeBackground`),
+   in pages of 200 the same way;
+5. closes the connection.
 
 The whole read, the password's included, falls within the budget the adapter
 was made with, from when it starts. Each agent is a `Run`: its ID, its state
@@ -373,11 +386,60 @@ labels name it, `factory-repository` and exactly one of `factory-epic` and
 did not launch has neither. It reads the labels from each agent, which
 0.20.3's snapshot carries, so one list answers every run.
 
+A run carries its workspace, `workspace`, when Paseo reports one with a
+branch: the agent snapshot's `workspaceId` joined to the workspace list's
+descriptor of that ID, as `runWorkspace` (`src/domain/run.ts`) reads it:
+
+| Field | From the workspace descriptor |
+| --- | --- |
+| `branch` | `branch`: printable ASCII without blanks, at most 200 characters (`printableBranch`) |
+| `base` | `baseBranch`, the ref a worktree was made from, by the same rule; absent when Paseo reports none, as for a checkout's own workspace |
+| `project` | `projectRootPath`, the registered checkout: an absolute path of printable ASCII (`printablePath`); absent otherwise |
+
+An agent with no `workspaceId`, one whose workspace the list does not hold,
+and one whose workspace has no branch, or one that is not printable, carries no
+workspace: never a guess. A base or project that is not printable is left out
+and the branch kept. A launched run reads back on the branch its launch named,
+off its base ([§Launching](#launching)). The workspace list is read only once
+the agent list was, within the same budget; the client gives it no timeout of
+its own but its 60-second default, so a list hanging past that under a longer
+budget is `could not be read` rather than `timed out`. A workspace list that
+fails or is invalid makes the whole read `unknown`, never runs without their
+workspaces.
+
+`@unverified-intent`: a workspace's `branch` is taken for the branch its
+worktree is on now, not the one it was created on. A dispatched run's worktree
+starts on `dispatch/KIND-N-STAMP` and its agent creates `epic/N` or `issue/N`
+there ([dispatch §The dispatcher](dispatch.md#the-dispatcher)), whose pull
+request is headed by that branch, so the foreman's join of a run to its pull
+request and blocked work's holders
+([foreman §A run's open pull request](foreman.md#a-runs-open-pull-request))
+hold only if it is. Not verified for 0.20.3. Its protocol's descriptor
+carries `branch` beside `gitRuntime.currentBranch` and defines neither; the
+pinned client's descriptors for a daemon without workspace lists set
+`gitRuntime.currentBranch` alone, from the checkout's current branch
+(`@getpaseo/client` `connection/legacy-workspaces.js`); the research probed no
+worktree launch ([research §Verdict](../research/paseo-0.20.x.md#verdict))
+and read only a checkout's own workspace, on `main`
+([§A command in a terminal](../research/paseo-0.20.x.md#a-command-in-a-terminal-for-remote-preparation)).
+A 0.13.2 daemon, not the pinned release, keeps a workspace's recorded `branch`
+the worktree's current one, reconciled at start and at a five-minute rescan
+(`workspace-registry-model.js` `reconcileWorkspacePlacement`): a worktree it
+created on its own branch, switched by its agent to `epic/229`, was recorded
+`epic/229` on 2026-12-22. Its descriptor carries no `branch` at all, so this
+says nothing of 0.20.3's. Not yet: a 0.20.3 worktree workspace's `branch` read
+after its agent switched branches.
+
+The pinned client asks the daemon for its workspace list only when the daemon
+announces `workspaceMultiplicity`, as every daemon since 0.1.97 does;
+otherwise it makes one of agents in its place, on no branch.
+
 A run in `needs_input` says what it waits on, `waiting`, each pending
 permission of the daemon's snapshot in order as a `PendingRequest`:
 
 | Field | From the pending permission |
 | --- | --- |
+| `id` | its ID, so a later answer can name it: printable ASCII without blanks, at most 256 characters (`isRequestId`), or the list is invalid |
 | `kind` | `question` for a question; `tool` for anything else Paseo asks to approve (a tool, a plan, a mode) |
 | `name` | its name: the tool's (`Bash`), or the tool asking the question (`AskUserQuestion`) |
 | `title` | its title, when it has one |
@@ -398,8 +460,10 @@ empty list and never the client's message, which names the daemon's address:
 | the connection was refused, or failed | `Paseo could not be reached` |
 | the daemon refused the password, at the upgrade or in its hello | `Paseo refused its password` |
 | the daemon refused the connection for another reason | `Paseo refused the connection` |
-| the list's answer failed validation, or an agent's ID is not a short token | `Paseo's agent list was invalid` |
+| the list's answer failed validation, an agent's ID is not a short token, or a pending request's ID is not a printable token | `Paseo's agent list was invalid` |
 | the daemon refused the list | `Paseo's agent list could not be read` |
+| the workspace list's answer failed validation | `Paseo's workspace list was invalid` |
+| the daemon refused the workspace list, or it outlasted the client's own 60 seconds | `Paseo's workspace list could not be read` |
 | a status the pinned client accepts that `paseoAgentState` does not know (none in 0.20.3, whose five statuses it validates) | `Paseo reported an agent status fffactory does not know` |
 | anything, the password's read included, outlasted the budget | `reading Paseo timed out` |
 
@@ -574,16 +638,95 @@ in the daemon's terminal, in the daemon's own environment and the checkout's
 directory, as `factory` with its GitHub credential, within the budget; and its
 document read back, and its kill answered, over the tailnet.
 
+### Acting
+
+Each act on a run, `sendPrompt`, `stop` or `answerPermission`, reads the
+password and connects as a read does (steps 1 and 2 of [§Reading](#reading)),
+makes one request, and closes the connection, the whole within the budget the
+adapter was made with, from when it starts, the password's read included. It
+acts through the pinned client's `DaemonClient`
+(`@getpaseo/client/internal/daemon-client`), as the Paseo CLI's `send`, `stop`
+and `permit` do: the SDK's agent handle has no stop, and answers a permission
+without waiting to hear it resolved.
+
+| Method | Paseo request | As |
+| --- | --- | --- |
+| `sendPrompt(agentId, text)` | `sendAgentMessage(agentId, text, { activeTurnBehavior: "queue" })` | `paseo send --behavior queue`: the text waits behind a running turn, and starts one on an idle agent; never `interrupt`, Paseo's default for a person, nor `steer` |
+| `stop(agentId)` | `cancelAgent(agentId)` | `paseo stop`: the running turn is cancelled and the agent ends `finished`, still listed; it is never closed, archived or deleted, so dispatch's duplicate check keeps seeing it |
+| `answerPermission(agentId, requestId, answer)` | `respondToPermissionAndWait(agentId, requestId, response)`, the response `{ behavior: "allow" }` or `{ behavior: "deny" }` with the answer's `message` if any | `paseo permit allow` or `deny`: answered, then heard resolved (`agent_permission_resolved`) |
+
+`answer` is a `PermissionAnswer` (`src/domain/run.ts`): `{ decision: "allow" }`,
+allowed once, or `{ decision: "deny", message? }`. No answer is "allow
+always", which writes a rule into the checkout
+([research §How an answer is sent](../research/paseo-0.20.x.md#how-an-answer-is-sent)):
+the type has no field for it, and the adapter builds the response field by
+field, so nothing else an answer carries, `updatedPermissions`,
+`updatedInput`, `interrupt` or `selectedActionId`, ever reaches Paseo. The
+pinned client queues a prompt from no agent only on a daemon announcing
+`nonAgentMessageQueue`, as every daemon since 0.18.2 does, and refuses to send
+it otherwise.
+
+Paseo resolves the agent an act names from a full ID, a unique prefix or an
+exact title, so an `agentId` that is not a short token (`AGENT_ID`), and a
+`requestId` that is not a printable token (`isRequestId`), is refused before
+anything is read or asked. A short token can still be a unique prefix of
+another agent's ID or a hyphenated title, which Paseo resolves to that agent,
+so the caller must match an exact agent ID the target listed before it acts.
+Whether the agent is listed on the target, and whether it waits on that
+request, is the caller's to check: the foreman's tools that act check both on
+the target's fresh read, by exact ID
+([foreman §The tools that act](foreman.md#the-tools-that-act)).
+
+Each answers a `RunActOutcome`: `done` once Paseo answered the act; `failed`
+when Paseo did not act, never asked or refusing; `unknown` when the act was
+asked and its answer not had, within the budget or the client's own deadline,
+or its connection was lost once it was sent, since Paseo may have acted. The
+adapter tells these apart by the client's own error, its name, `code` and
+`outcome`, never its message:
+
+| What happened | Outcome | Reason |
+| --- | --- | --- |
+| the agent ID is not a short token | `failed` | `the agent to act on is not an agent ID` |
+| the request ID is not a printable token | `failed` | `the request to answer is not a request ID` |
+| the password could not be had, or the connection failed or was refused | `failed` | the read's reason for it ([§Reading](#reading)) |
+| anything before the act was asked, the password's read and the hello included, outlasted the budget | `failed` | `acting on Paseo timed out` |
+| Paseo refused the prompt (`accepted: false`, or an RPC error), or the client refused to send it, to a daemon not announcing `nonAgentMessageQueue` or with no connection to send it on | `failed` | `Paseo refused the prompt` |
+| Paseo answered the stop with an error, as for an agent it does not hold, or the client had no connection to send it on | `failed` | `Paseo refused the stop` |
+| Paseo's session failed the answer, as for a request the agent does not wait on, with an RPC error under the request's ID, or the client had no connection to send it on | `failed` | `Paseo refused the answer` |
+| the act was asked and Paseo's answer outlasted the budget, or the client's own deadline (`DAEMON_REQUEST_TIMEOUT`: `cancelAgent`'s 60 s can be shorter than the budget) | `unknown` | `acting on Paseo timed out` |
+| the connection was lost once the act was sent (the client's `DaemonConnectionError` with `outcome: "unknown"`), as when the daemon stops or the tailnet drops | `unknown` | `the connection to Paseo was lost once the act was asked` |
+
+A prompt's text and a denial's message go to Paseo alone, as the password
+does: never to a result, a log, an argument or an error, and no reason quotes
+Paseo's or the client's message.
+
+`@unverified-intent`: proven against the fake daemon only. The requests are
+the pinned client's own; the 0.20.3 daemon's answers the fake gives (a send
+accepted, and queued behind a running turn; a cancel answered with the agent,
+or an error; an answer resolved to a modern client, or failed as an RPC error)
+are read from the client's protocol schemas, the Paseo server's session
+source and [research §How an answer is sent](../research/paseo-0.20.x.md#how-an-answer-is-sent),
+which observed `send` and `permit` on 0.20.x. The server source read was
+0.13.2's, the copy on hand; 0.20.3's was not read. There the server can resolve
+a permission and then fail its follow-up turn, also returned as an
+`rpc_error`, which this adapter would report as `failed` though the answer took
+effect; whether 0.20.3 does the same is unverified. Not
+yet on a worker: any act against a real daemon over the tailnet.
+
 ### Tests
 
 Tested in `tests/host/paseo-remote.test.ts`, through the pinned client against
 a loopback fake of a 0.20.3 daemon (`tests/support/fake-paseo-daemon.ts`):
 
-- **Reading.** Every status's state, background agents asked for, the
-  request's filter, order and page; a dispatched run's work and lane from its
-  labels, and labels naming none; a run waiting on a tool, on a question, on a
-  plan, each tool detail, and a question without its input; only
-  `needs_input` saying what it waits on; every page read after the last's
+- **Reading.** Every status's state, background agents and workspaces asked
+  for, each request's filter, order and page; a dispatched run's work and lane
+  from its labels, and labels naming none; a run in a worktree on its branch,
+  base and project (`epic/270`), one on a branch with no base, and none for an
+  agent without a workspace, one not listed, one on no branch and one on a
+  branch that is not printable; a launched run read back on its branch; a run
+  waiting on a tool, on a question, on a plan, each tool detail, and a question
+  without its input; every pending request's ID, in order; only `needs_input`
+  saying what it waits on; every page of either list read after the last's
   cursor; no agents; a password sent only in the hello; the password read by
   its reference at every call; the daemon's address; each unknown reason,
   every connection closed; no password, address or logged line across them
@@ -612,10 +755,28 @@ a loopback fake of a 0.20.3 daemon (`tests/support/fake-paseo-daemon.ts`):
   logged line across them all. The fake keeps to 0.20.3's terminals: a
   document cut at 80 columns without a size, and an ended command's terminal
   gone from the list, its capture empty.
+- **Acting.** Each act's exact request: a prompt queued, to a running agent
+  and an idle one alike; a stop that cancels the turn and asks nothing else,
+  the agent read back listed and `finished`; an allow with nothing else, the
+  agent read back no longer waiting; a deny with its message and without one;
+  an answer smuggling `updatedPermissions`, `updatedInput` and `interrupt`
+  sending the allow alone, and "allow always" refused by type
+  (`@ts-expect-error`); the password read by its reference at every act; each
+  act's failures before asking `failed` with the read's reasons and nothing
+  asked, every connection closed; each refused by Paseo, an answer to a request
+  not waited on among them; a prompt to a daemon not announcing
+  `nonAgentMessageQueue` refused with nothing reaching it; each the client
+  could not send, its connection lost before, `failed`; each never answered
+  `unknown` within the budget, and within the client's own deadline (an
+  answer's for real, each act's by the client's own error); each whose
+  connection the daemon closes once it has the act `unknown`;
+  an agent ID or request ID that is no token refused with nothing read or
+  asked; no prompt, message, password, address, daemon message or logged line
+  across them all.
 - **The client.** Its version equal to `PASEO_VERSION`, and the adapter
   compiled into an executable with `Bun.build` as `scripts/build.ts` compiles
   one (`tests/support/paseo-remote-main.ts`, the password on standard input),
-  reading the fake daemon there.
+  reading the fake daemon there and stopping an agent's turn on it.
 
 ## The boundary
 
@@ -703,15 +864,15 @@ in another, and stale entries.
 | --- | --- | --- |
 | The registration result, its document and reader; the backend's name | domain (pure) | `src/domain/repository-registration.ts` |
 | fffactory's agent states and the busy rule | domain (pure) | `src/domain/control-plane.ts` |
-| A run's request, handle and state, the work's kind and lane, the launch identity and its equality, what a waiting run waits on (`PendingRequest`, `waiting`), runs read as agents | domain (pure) | `src/domain/run.ts` |
+| A run's request, handle and state, an act's outcome (`RunActOutcome`) and an answer to what a run waits on (`PermissionAnswer`), the work's kind and lane, the launch identity and its equality, where a run works (`RunWorkspace`, `runWorkspace`), what a waiting run waits on (`PendingRequest`, its ID, `waiting`), runs read as agents | domain (pure) | `src/domain/run.ts` |
 | The roots the work inspection searches, the repository root then the backend's workspace roots (`workRoots`), and the collector's never-read list, `factory`'s credential stores then the backend's private files (`collectorInaccessible`, `collectorServiceUnit`): rules taking the layout as input, naming no backend's path | domain (pure) | `src/domain/work-inspection.ts`, `src/domain/collector-installation.ts` |
 | The `ExecutionBackend` seam (layout, registration, runs, maintenance), `BackendLayout`, and its one selection point | host | `src/host/execution-backend.ts` |
 | The Paseo adapter: its layout, the Paseo CLI as `factory` (`paseoCli`), projects, the run adapter (`paseoRuns`), the one mapping of Paseo's statuses both Paseo adapters call (`paseoAgentState`, `pendingDecides`), the launch labels' names the remote one reads (`LAUNCH_LABEL`, `WORK_ITEM_LABEL`) and a launch's labels it launches with (`launchLabels`), setup with the bcrypt hash, reload and the unit's restart; the Python dispatcher's lock in Paseo's home (`RETIRED_DISPATCH_LOCK`), which the dispatcher also takes until no worker runs a release from before #142; the legacy dispatch schedule found and removed for the dispatch trigger's cutover (`paseoLegacySchedule`) | host | `src/host/paseo-backend.ts` |
 | The worker endpoints calling the seam: the control-plane actions and `host agents`, dispatch reconcile's registration, `host work inspect`'s workspace roots, and the `collector` step's private files | host | `src/host/control-plane.ts`, `src/host/dispatch.ts`, `src/host/work.ts`, `src/host/apply.ts` with `src/host/collector-step.ts`, `src/host/endpoint.ts` |
 | The foreman's tick's calls, through `DispatchTarget` for every target: `runs` for each target's capacity and the duplicate check, `prepare`, and `startRun` for the launch | host | `src/host/dispatcher.ts` |
 | The command a target prepares with (`preparationCommand`), its hold (`PREPARATION_HOLD_MS`), its document's parser and what a target answers (`TargetPreparation`) | domain (pure) | `src/domain/dispatch-preparation.ts` |
-| The foreman's port to one dispatch target, `DispatchTarget` (`runs`, `startRun`, `prepare`), and the one place its adapter is chosen (`dispatchTarget`, hardwired to Paseo's) | host | `src/host/dispatch-target.ts` |
-| The remote Paseo adapter: the target's password read by reference at each call, `@getpaseo/client` over the tailnet (`paseoDaemonUrl`), every page of agents, their labels and pending permissions as runs, every failure unknown in fffactory's words; the launch as `paseo run` makes it, a worktree workspace then its agent, labelled by `paseo-backend.ts`'s `launchLabels`, its failures in fffactory's words; a preparation in a terminal in the registered checkout's workspace, read from its screen and always killed, every failure unknown in fffactory's words | host (driven adapter) | `src/host/paseo-remote.ts` |
+| The foreman's port to one dispatch target, `DispatchTarget` (`runs`, `startRun`, `prepare`, `sendPrompt`, `stop`, `answerPermission`), and the one place its adapter is chosen (`dispatchTarget`, hardwired to Paseo's) | host | `src/host/dispatch-target.ts` |
+| The remote Paseo adapter: the target's password read by reference at each call, `@getpaseo/client` over the tailnet (`paseoDaemonUrl`), every page of agents, their labels and pending permissions as runs, every failure unknown in fffactory's words; the launch as `paseo run` makes it, a worktree workspace then its agent, labelled by `paseo-backend.ts`'s `launchLabels`, its failures in fffactory's words; a preparation in a terminal in the registered checkout's workspace, read from its screen and always killed, every failure unknown in fffactory's words; an act as `paseo send --behavior queue`, `stop` and `permit` make it, through the client's `DaemonClient`, its IDs checked before anything is asked, never "allow always", its failures in fffactory's words | host (driven adapter) | `src/host/paseo-remote.ts` |
 | The boundary | check | `tests/execution-backend-boundary.test.ts` |
 
 The trigger's seam and its systemd adapter (`src/host/dispatch-trigger.ts`,
@@ -743,6 +904,11 @@ remote target, `startRun` on the port, as `paseo run` launches:
 [#208](https://github.com/yaunder/fffactory/issues/208) (epic
 [#204](https://github.com/yaunder/fffactory/issues/204)); the local `startRun`
 and runs by work or lane removed with the old dispatch path:
-[#221](https://github.com/yaunder/fffactory/issues/221).
+[#221](https://github.com/yaunder/fffactory/issues/221); a remote run's
+workspace and what it waits on by ID:
+[#230](https://github.com/yaunder/fffactory/issues/230), and acting on a run on
+a remote target, `sendPrompt`, `stop` and `answerPermission` on the port:
+[#234](https://github.com/yaunder/fffactory/issues/234) (epic
+[#229](https://github.com/yaunder/fffactory/issues/229)).
 The `ExecutionBackend` contract:
 [#133](https://github.com/yaunder/fffactory/issues/133).

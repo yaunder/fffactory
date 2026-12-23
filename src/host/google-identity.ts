@@ -3,8 +3,9 @@
  * behind the authorization seam (`Authorize`, `peer-identity.ts`): the request's sign-in, as the
  * foreman holds it (`GoogleSessions`; fastmcp's `GoogleProvider` on a host, a fake in tests), must
  * carry the `hd` claim of Google's ID token equal to the factory's hosted domain, compared without
- * case, and a verified email, which is the accepted login. A personal account has no `hd`; an
- * email suffix is never the check, since a personal account can carry a client-domain address.
+ * case, and a verified email, which is the accepted login, handed on as a `google_workspace`
+ * identity (`CallerIdentity`) for the action log. A personal account has no `hd`; an email suffix
+ * is never the check, since a personal account can carry a client-domain address.
  * Reasons are fffactory's words, never Google's, a claim's or an error's, and name no domain.
  *
  * `googleSignIn` is the adapter: fastmcp's `GoogleProvider`, an OAuth proxy in front of Google,
@@ -40,7 +41,7 @@ function verdictOf({ claims }: SignedIn, domain: string): Authorization {
     return refused("an account outside the factory's Google Workspace is refused");
   if (email_verified !== true || typeof email !== "string" || email === "")
     return refused("an account without an email Google has verified is refused");
-  return { ok: true, login: email };
+  return { ok: true, identity: { kind: "google_workspace", login: email } };
 }
 
 /**

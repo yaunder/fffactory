@@ -1,6 +1,6 @@
 /**
  * The foreman's MCP server (`docs/specs/foreman.md` §The MCP surface, §Authorization), bound to
- * loopback on a free port, never a tailnet or port 6768: an MCP client lists its three read-only
+ * loopback on a free port, never a tailnet or port 6768: an MCP client lists its four read-only
  * tools and calls each against fake reads; every request is authorized through a fake identity
  * source (a user accepted, a tagged node and an unresolved peer refused, a browser page refused),
  * the seam given the whole request, its peer's address and headers;
@@ -15,7 +15,7 @@
  * scripted runner. The server is also compiled, as `scripts/build.ts` compiles, and answers there.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -23,6 +23,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UNBUNDLED } from "../../scripts/unbundled";
 import {
+  ACT_TEXT_LIMIT,
+  type ActCall,
+  type BlockedWork,
   type ConfiguredPublic,
   type ConfiguredTarget,
   type DispatchStatus,
@@ -33,6 +36,11 @@ import {
   type TargetRuns,
   type TargetStuck,
 } from "../../src/domain/foreman";
+import {
+  type CallerIdentity,
+  type ForemanAction,
+  parseForemanAction,
+} from "../../src/domain/foreman-action";
 import { LAST_TICK, lastTickJson } from "../../src/domain/foreman-tick";
 import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
 import type { Release } from "../../src/domain/instance";
@@ -40,8 +48,11 @@ import type { WorkerRuns } from "../../src/domain/run";
 import { SecretMaterial } from "../../src/domain/secrets";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
 import { systemClock } from "../../src/host/clock";
-import type { ForemanReads } from "../../src/host/foreman-read";
+import type { ForemanActs } from "../../src/host/foreman-acts";
+import { actionTextDigest, FOREMAN_ACTIONS } from "../../src/host/foreman-actions";
+import { type ForemanReads, GH_ENVIRONMENT } from "../../src/host/foreman-read";
 import {
+  FOREMAN_ACTING_TOOLS,
   FOREMAN_TOOLS,
   type ForemanSeams,
   type ForemanServing,
@@ -63,7 +74,7 @@ import {
 } from "../../src/host/peer-identity";
 import { INSTANCE_ROLE_AWS_ENV } from "../../src/host/secret-value";
 import type { ProcessOptions, ProcessOutcome } from "../../src/infrastructure/local-tool-probe";
-import { readTarget } from "../support/fake-dispatch-target";
+import { actingTarget, readTarget } from "../support/fake-dispatch-target";
 import { googleAnswering, pkce, WORKSPACE_CLAIMS } from "../support/google-sign-in";
 import { systemctl } from "./worker-scenarios";
 
@@ -71,6 +82,16 @@ const RELEASE = "0.0.12" as Release;
 const FACTORY = "fff-aaaa1111" as FactoryId;
 const BUILDER = "builder-1" as HostKey;
 const SPARE = "spare-1" as HostKey;
+
+const PR_273 = {
+  kind: "open",
+  number: 273,
+  title: "Runs show their open PR",
+  url: "https://github.com/example/product/pull/273",
+  author: "octocat",
+  draft: false,
+  branch: "feat/x",
+} as const;
 
 const RUNS: TargetRuns[] = [
   {
@@ -82,7 +103,10 @@ const RUNS: TargetRuns[] = [
         state: "needs_input",
         work: { kind: "epic", repository: "product", workItem: 101 },
         lane: "epic",
+        workspace: { branch: "feat/x", base: "main" },
+        pr: PR_273,
       },
+      { id: "a2", state: "finished", pr: { kind: "none" } },
     ],
   },
   { key: SPARE, kind: "unknown", reason: "Paseo could not be reached" },
@@ -96,7 +120,9 @@ const STUCK: TargetStuck[] = [
       {
         id: "a1",
         work: { kind: "epic", repository: "product", workItem: 101 },
-        waiting: [{ kind: "tool", name: "Bash", detail: "bun test" }],
+        workspace: { branch: "feat/x", base: "main" },
+        pr: { kind: "unknown", reason: "listing product's open pull requests timed out" },
+        waiting: [{ id: "permission-1", kind: "tool", name: "Bash", detail: "bun test" }],
       },
     ],
   },
@@ -136,6 +162,50 @@ const STATUS: DispatchStatus = {
   ],
 };
 
+/** Epic #270 skipped for task #272's open PR #273, held by builder-1's run on its branch. */
+const SKIP_270 = {
+  repository: "product",
+  epic: 270,
+  reason: "task #272 has open PR #273",
+  blocker: {
+    kind: "pull_request",
+    number: 273,
+    branch: "feat/x",
+    url: PR_273.url,
+    author: "octocat",
+    draft: false,
+  },
+} as const;
+
+const BLOCKED: BlockedWork = {
+  tick: {
+    state: "recorded",
+    started: "2026-12-21T10:00:00.000Z",
+    finished: "2026-12-21T10:00:42.000Z",
+    outcome: "dispatched",
+  },
+  skipped: [
+    {
+      ...SKIP_270,
+      held_by: [
+        {
+          target: BUILDER,
+          kind: "run",
+          run: {
+            id: "b1",
+            state: "finished",
+            work: { kind: "issue", repository: "product", workItem: 272 },
+            lane: "issue",
+            workspace: { branch: "feat/x", base: "main" },
+            pr: PR_273,
+          },
+        },
+        { target: SPARE, kind: "unknown", reason: "Paseo could not be reached" },
+      ],
+    },
+  ],
+};
+
 /** Fake reads, counting how often each was asked. */
 function fakeReads() {
   const asked: string[] = [];
@@ -152,8 +222,24 @@ function fakeReads() {
       asked.push("status");
       return STATUS;
     },
+    blockedWork: async () => {
+      asked.push("blocked");
+      return BLOCKED;
+    },
   };
   return { asked, reads };
+}
+
+/** Fake acts, recording each call with the identity it was made by, and answering it done. */
+function fakeActs() {
+  const calls: { identity: CallerIdentity; call: ActCall }[] = [];
+  const acts: ForemanActs = {
+    act: async (identity, call) => {
+      calls.push({ identity, call });
+      return { outcome: "done", log: { written: true } };
+    },
+  };
+  return { calls, acts };
 }
 
 /** An identity source answering as a test sets it, recording each address asked. */
@@ -193,10 +279,12 @@ afterEach(async () => {
 
 async function serving(identity: PeerIdentity = USER) {
   const { asked, reads } = fakeReads();
+  const { calls, acts } = fakeActs();
   const identities = fakeIdentities(identity);
   const port = await freePort();
   const started = await startForemanServer({
     reads,
+    acts,
     authorize: tailnetAuthorization(identities.source),
     host: "127.0.0.1",
     port,
@@ -204,7 +292,7 @@ async function serving(identity: PeerIdentity = USER) {
   });
   if (!started.ok) throw new Error(started.reason);
   stops.push(() => started.server.stop());
-  return { url: started.server.url, port, asked, identities };
+  return { url: started.server.url, port, asked, identities, calls };
 }
 
 async function connected(url: string): Promise<Client> {
@@ -245,25 +333,77 @@ const textOf = (result: unknown): unknown => {
 };
 
 describe("the MCP tools (foreman §The MCP surface)", () => {
-  test("an MCP client lists the three read-only tools", async () => {
+  test("an MCP client lists the four read-only tools, unchanged, and the three that act", async () => {
     const { url } = await serving();
     const client = await connected(url);
     const { tools } = await client.listTools();
     expect(tools.map(({ name }) => name).sort()).toEqual(
-      ["dispatch_status", "runs_across_workers", "stuck_agents"].sort(),
+      [
+        "answer_permission",
+        "blocked_work",
+        "dispatch_status",
+        "runs_across_workers",
+        "send_prompt",
+        "stop_agent",
+        "stuck_agents",
+      ].sort(),
     );
-    expect(Object.keys(FOREMAN_TOOLS).sort()).toEqual(tools.map(({ name }) => name).sort());
-    for (const tool of tools) {
+    for (const tool of tools.filter(({ name }) => Object.hasOwn(FOREMAN_TOOLS, name))) {
       expect(tool.annotations?.readOnlyHint).toBe(true);
       expect(tool.annotations?.openWorldHint).toBe(false);
       expect(tool.description).toBe(FOREMAN_TOOLS[tool.name as keyof typeof FOREMAN_TOOLS]);
+      expect(tool.inputSchema).toEqual({
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      });
+    }
+    const acting = tools.filter(({ name }) => Object.hasOwn(FOREMAN_ACTING_TOOLS, name));
+    expect(acting).toHaveLength(3);
+    for (const tool of acting) {
+      expect(tool.annotations?.readOnlyHint).toBe(false);
+      expect(tool.annotations?.openWorldHint).toBe(false);
+      expect(tool.description).toBe(
+        FOREMAN_ACTING_TOOLS[tool.name as keyof typeof FOREMAN_ACTING_TOOLS],
+      );
     }
   });
+
+  test.each([
+    ["send_prompt", ["target", "agent", "text"], ["target", "agent", "text"]],
+    ["stop_agent", ["target", "agent"], ["target", "agent"]],
+    [
+      "answer_permission",
+      ["target", "agent", "request", "decision", "message"],
+      ["target", "agent", "request", "decision"],
+    ],
+  ])(
+    "%s takes its parameters as strings, advertised as fffactory's own JSON Schema",
+    async (name, properties, required) => {
+      const { url } = await serving();
+      const client = await connected(url);
+      const tool = (await client.listTools()).tools.find((listed) => listed.name === name);
+      const schema = tool?.inputSchema as {
+        type: string;
+        properties: Record<string, { type: string; enum?: string[] }>;
+        required: string[];
+        additionalProperties: boolean;
+      };
+      expect(schema.type).toBe("object");
+      expect(Object.keys(schema.properties)).toEqual(properties);
+      expect(Object.values(schema.properties).every(({ type }) => type === "string")).toBe(true);
+      expect(schema.required).toEqual(required);
+      expect(schema.additionalProperties).toBe(false);
+      if (name === "answer_permission")
+        expect(schema.properties.decision?.enum).toEqual(["allow", "deny"]);
+    },
+  );
 
   test.each([
     ["runs_across_workers", "runs", RUNS],
     ["stuck_agents", "stuck", STUCK],
     ["dispatch_status", "status", STATUS],
+    ["blocked_work", "blocked", BLOCKED],
   ] as const)("%s answers its read's shape as JSON, reading afresh", async (name, read, shape) => {
     const { url, asked } = await serving();
     const client = await connected(url);
@@ -287,6 +427,7 @@ describe("authorization (foreman §Authorization)", () => {
     const port = await freePort();
     const started = await startForemanServer({
       reads: fakeReads().reads,
+      acts: fakeActs().acts,
       authorize: async (request) => {
         requests.push(request);
         return { ok: false, reason: "refused by the test" };
@@ -390,7 +531,11 @@ describe("where it listens (foreman §The MCP surface)", () => {
     const { port } = await serving();
     const again = await startForemanServer({
       reads: fakeReads().reads,
-      authorize: async () => ({ ok: true, login: "operator@example.com" }),
+      acts: fakeActs().acts,
+      authorize: async () => ({
+        ok: true,
+        identity: { kind: "tailnet", login: "operator@example.com" },
+      }),
       host: "127.0.0.1",
       port,
       release: RELEASE,
@@ -419,10 +564,12 @@ const NOT_SIGNED_IN = "the request is not signed in, or its sign-in has ended";
 /** A public listener on 127.0.0.2, its sign-in fastmcp's `GoogleProvider`, the Google rule unless given. */
 async function publicServing(authorize?: (signIn: GoogleSignIn) => Authorize) {
   const { asked, reads } = fakeReads();
+  const { calls, acts } = fakeActs();
   const signIn = await googleSignIn(PUBLIC, new SecretMaterial(CLIENT_SECRET));
   const port = await freePort();
   const started = await startForemanServer({
     reads,
+    acts,
     authorize: authorize?.(signIn) ?? googleWorkspaceAuthorization(signIn.sessions, "clientco.com"),
     host: "127.0.0.2",
     port,
@@ -434,7 +581,7 @@ async function publicServing(authorize?: (signIn: GoogleSignIn) => Authorize) {
     await started.server.stop();
     signIn.stop();
   });
-  return { url: started.server.url, base: `http://127.0.0.2:${port}`, asked };
+  return { url: started.server.url, base: `http://127.0.0.2:${port}`, asked, calls };
 }
 
 /**
@@ -610,7 +757,7 @@ describe("the public listener (foreman §The MCP surface, §Authorization)", () 
     const requests: AuthorizationRequest[] = [];
     const { url } = await publicServing(() => async (request) => {
       requests.push(request);
-      return { ok: true, login: "dana@clientco.com" };
+      return { ok: true, identity: { kind: "google_workspace", login: "dana@clientco.com" } };
     });
     const response = await initialize(url, { origin: "https://foreman.clientco.com" });
     expect(response.status).toBe(403);
@@ -622,18 +769,28 @@ describe("the public listener (foreman §The MCP surface, §Authorization)", () 
     expect(requests).toEqual([]);
   });
 
-  test("a Workspace account signs in over its OAuth routes and reads the tools, logging no secret or token", async () => {
-    const { url, base, asked } = await publicServing();
+  test("a Workspace account signs in over its OAuth routes, reads and acts as its email, logging no secret or token", async () => {
+    const { url, base, asked, calls } = await publicServing();
     const { result: token, lines } = await consoleDuring(async () => {
       const token = await signInOver(base, WORKSPACE_CLAIMS);
       const client = await connectedAs(url, token);
       expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(
-        Object.keys(FOREMAN_TOOLS).sort(),
+        [...Object.keys(FOREMAN_TOOLS), ...Object.keys(FOREMAN_ACTING_TOOLS)].sort(),
       );
       expect(textOf(await client.callTool({ name: "runs_across_workers" }))).toEqual(RUNS);
+      await client.callTool({
+        name: "stop_agent",
+        arguments: { target: "builder-1", agent: "a1" },
+      });
       return token;
     });
     expect(asked).toEqual(["runs"]);
+    expect(calls).toEqual([
+      {
+        identity: { kind: "google_workspace", login: WORKSPACE_CLAIMS.email },
+        call: { tool: "stop_agent", target: "builder-1", agent: "a1" },
+      },
+    ]);
     for (const value of [CLIENT_SECRET, token, "ya29.not-a-jwt"])
       expect(lines).not.toContain(value);
   });
@@ -703,8 +860,10 @@ describe("host foreman serve (foreman §The MCP surface)", () => {
       address: { ipv4: async () => ({ ok: true, address: "127.0.0.1" }) },
       identities: fakeIdentities(USER).source,
       targetOf: () => target,
+      pullRequests: async () => ({ kind: "listed", pulls: [] }),
       clock: systemClock,
       budgetMs: 1_000,
+      now: () => new Date("2026-12-22T10:00:00.000Z"),
       // A foreman that is not public asks none of these.
       publicPort: 0,
       privateAddress: { ipv4: notAsked },
@@ -780,6 +939,61 @@ describe("host foreman serve (foreman §The MCP surface)", () => {
     ]);
   });
 
+  test("runs show the open pull request their repository's list gives, listed through the seams", async () => {
+    const product = {
+      key: "product",
+      remote: "https://github.com/example/product",
+      path: "product",
+      branch: "main",
+    };
+    const root = await worker(
+      foremanConfigurationText({ ...CONFIGURATION, repositories: [product] }),
+    );
+    const onBranch: WorkerRuns = {
+      kind: "listed",
+      runs: [
+        {
+          id: "a1",
+          state: "working",
+          dispatched: true,
+          work: { kind: "epic", repository: "product", workItem: 101 },
+          lane: "epic",
+          workspace: { branch: "feat/x" },
+        },
+      ],
+    };
+    const listed: string[] = [];
+    const given = await seams({
+      targetOf: () => readTarget(async () => onBranch),
+      pullRequests: async (repository) => {
+        listed.push(repository.key);
+        const { kind: _, ...pull } = PR_273;
+        return { kind: "listed", pulls: [{ ...pull, crossRepository: false }] };
+      },
+    });
+    const result = served(
+      await workerForeman({ root, run: unused, release: RELEASE }, given).serveForeman(),
+    );
+    const client = await connected(result.url);
+    expect(textOf(await client.callTool({ name: "runs_across_workers" }))).toEqual([
+      {
+        key: BUILDER,
+        kind: "listed",
+        runs: [
+          {
+            id: "a1",
+            state: "working",
+            work: { kind: "epic", repository: "product", workItem: 101 },
+            lane: "epic",
+            workspace: { branch: "feat/x" },
+            pr: PR_273,
+          },
+        ],
+      },
+    ]);
+    expect(listed).toEqual(["product"]);
+  });
+
   test("dispatch status reads the last tick under its root and the timer from systemd", async () => {
     const root = await worker(foremanConfigurationText(CONFIGURATION));
     const skipped = {
@@ -808,6 +1022,89 @@ describe("host foreman serve (foreman §The MCP surface)", () => {
       },
       targets: [
         { key: BUILDER, kind: "listed", slots: { epic: 1, issue: 1 }, busy: { epic: 0, issue: 0 } },
+      ],
+    });
+  });
+
+  test("blocked work joins the last tick under its root to the runs read through the seams", async () => {
+    const product = {
+      key: "product",
+      remote: "https://github.com/example/product",
+      path: "product",
+      branch: "main",
+    };
+    const root = await worker(
+      foremanConfigurationText({ ...CONFIGURATION, repositories: [product] }),
+    );
+    const times = {
+      started: "2026-12-21T10:00:00.000Z",
+      finished: "2026-12-21T10:00:42.000Z",
+    } as const;
+    await mkdir(dirname(join(root, LAST_TICK)), { recursive: true });
+    await writeFile(
+      join(root, LAST_TICK),
+      lastTickJson({
+        ...times,
+        outcome: "dispatched",
+        summary: {
+          host: "fff-aaaa1111-builder-1",
+          cap: {},
+          running: {},
+          unknown: [],
+          considered: [{ repository: "product", epic: 270 }],
+          skipped: [SKIP_270],
+          started: [],
+          running_after: {},
+        },
+      }),
+    );
+    const onBranch: WorkerRuns = {
+      kind: "listed",
+      runs: [
+        {
+          id: "b1",
+          state: "finished",
+          dispatched: true,
+          work: { kind: "issue", repository: "product", workItem: 272 },
+          lane: "issue",
+          workspace: { branch: "feat/x" },
+        },
+      ],
+    };
+    const given = await seams({
+      targetOf: () => readTarget(async () => onBranch),
+      pullRequests: async () => {
+        const { kind: _, ...pull } = PR_273;
+        return { kind: "listed", pulls: [{ ...pull, crossRepository: false }] };
+      },
+    });
+    const result = served(
+      await workerForeman(
+        { root, run: systemctl("inactive"), release: RELEASE },
+        given,
+      ).serveForeman(),
+    );
+    const client = await connected(result.url);
+    expect(textOf(await client.callTool({ name: "blocked_work" }))).toEqual({
+      tick: { state: "recorded", ...times, outcome: "dispatched" },
+      skipped: [
+        {
+          ...SKIP_270,
+          held_by: [
+            {
+              target: BUILDER,
+              kind: "run",
+              run: {
+                id: "b1",
+                state: "finished",
+                work: { kind: "issue", repository: "product", workItem: 272 },
+                lane: "issue",
+                workspace: { branch: "feat/x" },
+                pr: PR_273,
+              },
+            },
+          ],
+        },
       ],
     });
   });
@@ -965,6 +1262,462 @@ const unused = async (): Promise<ProcessOutcome> => {
   throw new Error("no command was expected");
 };
 
+const notPublic = async (): Promise<never> => {
+  throw new Error("a foreman that is not public asks nothing of a public one");
+};
+
+describe("the tools that act (foreman §The tools that act)", () => {
+  const roots: string[] = [];
+  afterEach(async () => {
+    for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+  });
+
+  const AT = new Date("2026-12-22T10:00:00.000Z");
+  const PROMPT = "please clean up";
+  const WAITING_RUN = {
+    id: "a1",
+    state: "needs_input",
+    dispatched: false,
+    waiting: [{ id: "permission-1", kind: "tool", name: "Bash", detail: "bun test" }],
+  } as const;
+  const IDLE_RUN = { id: "a2", state: "finished", dispatched: true } as const;
+
+  /** The foreman served over a temporary root, its one target answering `runs` and acting. */
+  async function acting(
+    options: {
+      runs?: WorkerRuns;
+      identity?: PeerIdentity;
+      outcome?: Parameters<typeof actingTarget>[1];
+    } = {},
+  ) {
+    const root = await mkdtemp(join(tmpdir(), "fffactory-foreman-acts-"));
+    roots.push(root);
+    const path = join(root, FOREMAN_CONFIGURATION);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, foremanConfigurationText(CONFIGURATION));
+    const runs = options.runs ?? { kind: "listed", runs: [WAITING_RUN, IDLE_RUN] };
+    const { target, acts } = actingTarget(async () => runs, options.outcome);
+    const identities = fakeIdentities(options.identity ?? USER);
+    const seams: ForemanSeams = {
+      port: await freePort(),
+      address: { ipv4: async () => ({ ok: true, address: "127.0.0.1" }) },
+      identities: identities.source,
+      targetOf: () => target,
+      pullRequests: async () => ({ kind: "listed", pulls: [] }),
+      clock: systemClock,
+      budgetMs: 1_000,
+      now: () => AT,
+      // A foreman that is not public asks none of these.
+      publicPort: 0,
+      privateAddress: { ipv4: notPublic },
+      clientSecret: notPublic,
+      signIn: notPublic,
+    };
+    const result = await workerForeman(
+      { root, run: unused, release: RELEASE },
+      seams,
+    ).serveForeman();
+    if (result.kind !== "serving") throw new Error(result.reason);
+    stops.push(() => result.stop());
+    const client = await connected(result.url);
+    const logged = async () => {
+      const text = await readFile(join(root, FOREMAN_ACTIONS), "utf8").catch(() => "");
+      return text
+        .split("\n")
+        .slice(0, -1)
+        .map((line) => {
+          const parsed = parseForemanAction(line);
+          if (!parsed.ok) throw new Error(`unreadable line: ${line}`);
+          return parsed.document;
+        });
+    };
+    return { client, acts, identities, logged, root };
+  }
+
+  const answered = (result: unknown) => ({
+    isError: (result as { isError?: boolean }).isError ?? false,
+    answer: textOf(result),
+  });
+
+  test("send_prompt to an agent waiting on a permission is refused with the next action, sending nothing", async () => {
+    const { client, acts, logged } = await acting();
+    const reason =
+      "a1 is waiting on a permission: answer it with answer_permission, or stop_agent then send_prompt";
+    expect(
+      answered(
+        await client.callTool({
+          name: "send_prompt",
+          arguments: { target: "builder-1", agent: "a1", text: PROMPT },
+        }),
+      ),
+    ).toEqual({ isError: true, answer: { outcome: "refused", reason, log: { written: true } } });
+    expect(acts).toEqual([]);
+    expect(await logged()).toEqual([
+      {
+        at: AT,
+        identity: { kind: "tailnet", login: "operator@example.com" },
+        tool: "send_prompt",
+        target: "builder-1",
+        agent: "a1",
+        outcome: "refused",
+        reason,
+        text: actionTextDigest(PROMPT),
+      },
+    ]);
+  });
+
+  const operator = { kind: "tailnet", login: "operator@example.com" } as const;
+  const line = (fields: Record<string, unknown>) =>
+    ({ at: AT, identity: operator, ...fields }) as unknown as ForemanAction;
+
+  test("send_prompt sends the text to a listed agent and logs its digest, never the text", async () => {
+    const { client, acts, logged, root } = await acting();
+    expect(
+      answered(
+        await client.callTool({
+          name: "send_prompt",
+          arguments: { target: "builder-1", agent: "a2", text: PROMPT },
+        }),
+      ),
+    ).toEqual({ isError: false, answer: { outcome: "done", log: { written: true } } });
+    expect(acts).toEqual([{ method: "sendPrompt", agent: "a2", text: PROMPT }]);
+    expect(await logged()).toEqual([
+      line({
+        tool: "send_prompt",
+        target: "builder-1",
+        agent: "a2",
+        outcome: "done",
+        text: actionTextDigest(PROMPT),
+      }),
+    ]);
+    expect(await readFile(join(root, FOREMAN_ACTIONS), "utf8")).not.toContain(PROMPT);
+  });
+
+  test("stop_agent stops any listed agent, one waiting on a permission among them", async () => {
+    const { client, acts, logged } = await acting();
+    const result = await client.callTool({
+      name: "stop_agent",
+      arguments: { target: "builder-1", agent: "a1" },
+    });
+    expect(answered(result)).toEqual({
+      isError: false,
+      answer: { outcome: "done", log: { written: true } },
+    });
+    expect(acts).toEqual([{ method: "stop", agent: "a1" }]);
+    expect(await logged()).toEqual([
+      line({ tool: "stop_agent", target: "builder-1", agent: "a1", outcome: "done" }),
+    ]);
+  });
+
+  test("answer_permission allows a request the agent waits on, once", async () => {
+    const { client, acts, logged } = await acting();
+    const result = await client.callTool({
+      name: "answer_permission",
+      arguments: { target: "builder-1", agent: "a1", request: "permission-1", decision: "allow" },
+    });
+    expect(answered(result).answer).toEqual({ outcome: "done", log: { written: true } });
+    expect(acts).toEqual([
+      {
+        method: "answerPermission",
+        agent: "a1",
+        request: "permission-1",
+        answer: { decision: "allow" },
+      },
+    ]);
+    expect(await logged()).toEqual([
+      line({
+        tool: "answer_permission",
+        target: "builder-1",
+        agent: "a1",
+        outcome: "done",
+        request: "permission-1",
+        decision: "allow",
+      }),
+    ]);
+  });
+
+  test("answer_permission denies with a message, logging its digest, never the message", async () => {
+    const { client, acts, logged, root } = await acting();
+    const message = "use the staging bucket";
+    await client.callTool({
+      name: "answer_permission",
+      arguments: {
+        target: "builder-1",
+        agent: "a1",
+        request: "permission-1",
+        decision: "deny",
+        message,
+      },
+    });
+    expect(acts).toEqual([
+      {
+        method: "answerPermission",
+        agent: "a1",
+        request: "permission-1",
+        answer: { decision: "deny", message },
+      },
+    ]);
+    expect(await logged()).toEqual([
+      line({
+        tool: "answer_permission",
+        target: "builder-1",
+        agent: "a1",
+        outcome: "done",
+        request: "permission-1",
+        decision: "deny",
+        message: actionTextDigest(message),
+      }),
+    ]);
+    expect(await readFile(join(root, FOREMAN_ACTIONS), "utf8")).not.toContain(message);
+  });
+
+  test.each(["allow", "deny"] as const)(
+    "answer_permission with %s and an empty message sends and logs none",
+    async (decision) => {
+      const { client, acts, logged } = await acting();
+      const result = await client.callTool({
+        name: "answer_permission",
+        arguments: {
+          target: "builder-1",
+          agent: "a1",
+          request: "permission-1",
+          decision,
+          message: "",
+        },
+      });
+      expect(answered(result)).toEqual({
+        isError: false,
+        answer: { outcome: "done", log: { written: true } },
+      });
+      expect(acts).toEqual([
+        { method: "answerPermission", agent: "a1", request: "permission-1", answer: { decision } },
+      ]);
+      expect(await logged()).toEqual([
+        line({
+          tool: "answer_permission",
+          target: "builder-1",
+          agent: "a1",
+          outcome: "done",
+          request: "permission-1",
+          decision,
+        }),
+      ]);
+    },
+  );
+
+  test("each line carries the identity the authorization seam accepted for that call", async () => {
+    const { client, identities, logged } = await acting({
+      identity: { kind: "user", login: "someone.else@example.com" },
+    });
+    await client.callTool({ name: "stop_agent", arguments: { target: "builder-1", agent: "a2" } });
+    identities.answer({ kind: "user", login: "operator@example.com" });
+    await client.callTool({ name: "stop_agent", arguments: { target: "builder-1", agent: "a2" } });
+    expect((await logged()).map(({ identity }) => identity)).toEqual([
+      { kind: "tailnet", login: "someone.else@example.com" },
+      { kind: "tailnet", login: "operator@example.com" },
+    ]);
+  });
+
+  test.each([
+    [
+      "an undeclared target",
+      "stop_agent",
+      { target: "builder-9", agent: "a2" },
+      "builder-9 is not a target the foreman reads: name a target runs_across_workers lists",
+      { target: "builder-9", agent: "a2" },
+    ],
+    [
+      "a target that is not a host key",
+      "stop_agent",
+      { target: "not a key", agent: "a2" },
+      "the target is not a host key: name a target runs_across_workers lists",
+      { target: null, agent: "a2" },
+    ],
+    [
+      "an agent not listed there",
+      "stop_agent",
+      { target: "builder-1", agent: "a2b" },
+      "a2b is not listed on builder-1: name an agent runs_across_workers lists there",
+      { target: "builder-1", agent: "a2b" },
+    ],
+    [
+      "a request the agent is not waiting on",
+      "answer_permission",
+      { target: "builder-1", agent: "a1", request: "permission-2", decision: "allow" },
+      "a1 is not waiting on that request: answer one stuck_agents lists for it",
+      { target: "builder-1", agent: "a1", request: "permission-2", decision: "allow" },
+    ],
+  ] as const)("%s is refused before acting, and logged", async (_, name, args, reason, fields) => {
+    const { client, acts, logged } = await acting();
+    expect(answered(await client.callTool({ name, arguments: args }))).toEqual({
+      isError: true,
+      answer: { outcome: "refused", reason, log: { written: true } },
+    });
+    expect(acts).toEqual([]);
+    expect(await logged()).toEqual([line({ tool: name, ...fields, outcome: "refused", reason })]);
+  });
+
+  test("a prompt over the limit is refused before acting, logged by its digest", async () => {
+    const { client, acts, logged } = await acting();
+    const text = "x".repeat(ACT_TEXT_LIMIT + 1);
+    const result = await client.callTool({
+      name: "send_prompt",
+      arguments: { target: "builder-1", agent: "a2", text },
+    });
+    const reason = "the prompt is larger than 65536 bytes: send a shorter one";
+    expect(answered(result).answer).toEqual({ outcome: "refused", reason, log: { written: true } });
+    expect(acts).toEqual([]);
+    expect(await logged()).toEqual([
+      line({
+        tool: "send_prompt",
+        target: "builder-1",
+        agent: "a2",
+        outcome: "refused",
+        reason,
+        text: actionTextDigest(text),
+      }),
+    ]);
+  });
+
+  test("an unreadable target is refused with its reason, and logged", async () => {
+    const { client, acts, logged } = await acting({
+      runs: { kind: "unknown", reason: "Paseo could not be reached" },
+    });
+    const reason =
+      "builder-1 could not be read: Paseo could not be reached; act once runs_across_workers lists it";
+    const result = await client.callTool({
+      name: "stop_agent",
+      arguments: { target: "builder-1", agent: "a2" },
+    });
+    expect(answered(result).answer).toEqual({ outcome: "refused", reason, log: { written: true } });
+    expect(acts).toEqual([]);
+    expect(await logged()).toEqual([
+      line({ tool: "stop_agent", target: "builder-1", agent: "a2", outcome: "refused", reason }),
+    ]);
+  });
+
+  test.each([
+    ["failed", "Paseo refused the stop"],
+    ["unknown", "the connection to Paseo was lost once the act was asked"],
+  ] as const)("an act the target answers %s is answered and logged so", async (kind, reason) => {
+    const { client, acts, logged } = await acting({ outcome: async () => ({ kind, reason }) });
+    const result = await client.callTool({
+      name: "stop_agent",
+      arguments: { target: "builder-1", agent: "a2" },
+    });
+    expect(answered(result)).toEqual({
+      isError: true,
+      answer: { outcome: kind, reason, log: { written: true } },
+    });
+    expect(acts).toHaveLength(1);
+    expect(await logged()).toEqual([
+      line({ tool: "stop_agent", target: "builder-1", agent: "a2", outcome: kind, reason }),
+    ]);
+  });
+
+  test("a log it cannot write is said in the answer and never undoes the act", async () => {
+    const { client, acts, root } = await acting();
+    await mkdir(join(root, FOREMAN_ACTIONS), { recursive: true });
+    const result = await client.callTool({
+      name: "stop_agent",
+      arguments: { target: "builder-1", agent: "a2" },
+    });
+    expect(answered(result)).toEqual({
+      isError: false,
+      answer: {
+        outcome: "done",
+        log: { written: false, reason: "the action log could not be written (EISDIR)" },
+      },
+    });
+    expect(acts).toEqual([{ method: "stop", agent: "a2" }]);
+  });
+});
+
+describe("the tools that act, as served (foreman §The tools that act, §Authorization)", () => {
+  test("each tool hands its call to the acts with the identity the seam accepted", async () => {
+    const { url, calls } = await serving({ kind: "user", login: "someone@example.com" });
+    const client = await connected(url);
+    const identity: CallerIdentity = { kind: "tailnet", login: "someone@example.com" };
+    await client.callTool({
+      name: "send_prompt",
+      arguments: { target: "builder-1", agent: "a1", text: "hi" },
+    });
+    await client.callTool({ name: "stop_agent", arguments: { target: "builder-1", agent: "a1" } });
+    await client.callTool({
+      name: "answer_permission",
+      arguments: {
+        target: "builder-1",
+        agent: "a1",
+        request: "p-1",
+        decision: "deny",
+        message: "",
+      },
+    });
+    expect(calls).toEqual([
+      { identity, call: { tool: "send_prompt", target: "builder-1", agent: "a1", text: "hi" } },
+      { identity, call: { tool: "stop_agent", target: "builder-1", agent: "a1" } },
+      {
+        identity,
+        call: {
+          tool: "answer_permission",
+          target: "builder-1",
+          agent: "a1",
+          request: "p-1",
+          decision: "deny",
+          message: "",
+        },
+      },
+    ]);
+  });
+
+  test.each([
+    ["a missing parameter", { target: "builder-1", agent: "a1" }, "text: is required"],
+    [
+      "a parameter not a string",
+      { target: "builder-1", agent: "a1", text: 7 },
+      "text: must be a string",
+    ],
+    [
+      "a parameter the tool does not take",
+      { target: "builder-1", agent: "a1", text: "hi", "sk-live-SECRET": "x" },
+      "root: a field this tool does not take was given",
+    ],
+  ])("%s is refused before the tool runs, naming no value", async (_, args, problem) => {
+    const { url, calls } = await serving();
+    const client = await connected(url);
+    const result = await client.callTool({ name: "send_prompt", arguments: args });
+    expect(result.isError).toBe(true);
+    const text = (result.content as { text: string }[])[0]?.text ?? "";
+    expect(text).toContain(problem);
+    expect(text).not.toContain("SECRET");
+    expect(calls).toEqual([]);
+  });
+
+  test("a decision neither allow nor deny is refused before the tool runs", async () => {
+    const { url, calls } = await serving();
+    const client = await connected(url);
+    const result = await client.callTool({
+      name: "answer_permission",
+      arguments: { target: "builder-1", agent: "a1", request: "p-1", decision: "always" },
+    });
+    expect(result.isError).toBe(true);
+    expect((result.content as { text: string }[])[0]?.text).toContain(
+      "decision: must be allow or deny",
+    );
+    expect(calls).toEqual([]);
+  });
+
+  test("a peer refused mid-session acts on nothing", async () => {
+    const { url, calls, identities } = await serving(USER);
+    const client = await connected(url);
+    identities.answer({ kind: "tagged" });
+    await expect(
+      client.callTool({ name: "stop_agent", arguments: { target: "builder-1", agent: "a1" } }),
+    ).rejects.toThrow();
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("the production seams (foreman §The MCP surface, §Reading the factory)", () => {
   function scripted(answer: (argv: readonly string[]) => ProcessOutcome) {
     const calls: { argv: readonly string[]; timeoutMs: number; options?: ProcessOptions }[] = [];
@@ -975,7 +1728,7 @@ describe("the production seams (foreman §The MCP surface, §Reading the factory
     return { calls, run };
   }
 
-  test("listen on port 6768 at the address tailscaled reports", async () => {
+  test("listen on port 6768 at the address tailscaled reports, each act timed by the system clock", async () => {
     const { calls, run } = scripted(() => ({
       kind: "exited",
       exitCode: 0,
@@ -984,6 +1737,10 @@ describe("the production seams (foreman §The MCP surface, §Reading the factory
     }));
     const given = foremanSeams({ run });
     expect(given.port).toBe(6768);
+    const before = Date.now();
+    const now = given.now().getTime();
+    expect(now).toBeGreaterThanOrEqual(before);
+    expect(now).toBeLessThanOrEqual(Date.now());
     expect(await given.address.ipv4()).toEqual({ ok: true, address: "100.64.0.7" });
     expect(calls.map(({ argv }) => argv)).toEqual([["/usr/bin/tailscale", "ip", "-4"]]);
   });
@@ -1058,6 +1815,28 @@ describe("the production seams (foreman §The MCP surface, §Reading the factory
   });
 });
 
+describe("the production seams' pull requests (foreman §The reads)", () => {
+  test("list a repository's open pull requests with gh as the service's account, in the tick's environment", async () => {
+    const calls: { argv: readonly string[]; timeoutMs: number; options?: ProcessOptions }[] = [];
+    const run = async (argv: readonly string[], timeoutMs: number, options?: ProcessOptions) => {
+      calls.push({ argv, timeoutMs, ...(options === undefined ? {} : { options }) });
+      return { kind: "exited", exitCode: 0, stdout: "[]", stderr: "" } as const;
+    };
+    const given = foremanSeams({ run });
+    const product = {
+      key: "product",
+      remote: "https://github.com/example/product",
+      path: "product",
+      branch: "main",
+    };
+    expect(await given.pullRequests(product)).toEqual({ kind: "listed", pulls: [] });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.argv.slice(0, 5)).toEqual(["gh", "pr", "list", "--repo", "example/product"]);
+    expect(calls[0]?.timeoutMs).toBe(10_000);
+    expect(calls[0]?.options).toEqual({ env: GH_ENVIRONMENT });
+  });
+});
+
 describe("the compiled server (foreman §The MCP surface)", () => {
   test("bundles into a compiled executable, as scripts/build.ts compiles one, and answers there, a public listener too", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fffactory-foreman-server-"));
@@ -1089,10 +1868,27 @@ describe("the compiled server (foreman §The MCP surface)", () => {
       expect(healthy).toBe(true);
       const client = await connected(`http://127.0.0.1:${port}/mcp`);
       const { tools } = await client.listTools();
-      expect(tools.map(({ name }) => name).sort()).toEqual(Object.keys(FOREMAN_TOOLS).sort());
+      expect(tools.map(({ name }) => name).sort()).toEqual(
+        [...Object.keys(FOREMAN_TOOLS), ...Object.keys(FOREMAN_ACTING_TOOLS)].sort(),
+      );
       expect(textOf(await client.callTool({ name: "runs_across_workers" }))).toEqual([
         { key: "builder-1", kind: "listed", runs: [] },
       ]);
+      // The acting tools' parameters are fffactory's own JSON Schema: no converter is loaded.
+      const prompt = tools.find(({ name }) => name === "send_prompt");
+      expect(Object.keys(prompt?.inputSchema.properties ?? {})).toEqual([
+        "target",
+        "agent",
+        "text",
+      ]);
+      expect(
+        textOf(
+          await client.callTool({
+            name: "stop_agent",
+            arguments: { target: "builder-1", agent: "a1" },
+          }),
+        ),
+      ).toEqual({ outcome: "done", log: { written: true } });
       // fastmcp's GoogleProvider is bundled too: the public listener serves its metadata.
       const base = `http://127.0.0.2:${publicPort}`;
       const metadata = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);

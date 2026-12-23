@@ -3,20 +3,27 @@
  * foreman's host: its configuration, read through the worker's root, and every target read
  * through the `DispatchTarget` port concurrently, each within its own budget on an injected
  * clock. A target that fails or overruns is unknown with fffactory's reason and never delays or
- * empties another's answer. Each of the three reads reads every target afresh; the answers'
- * shapes and rules are `domain/foreman.ts`'s. It names no backend. Then the foreman's tick as
- * read on its host (§The last tick): `last-tick.json` through the worker's root, and its timer
- * asked of systemd, read-only; neither ever fails the read.
+ * empties another's answer. Each of the four reads reads every target afresh, and the two run
+ * reads and blocked work every repository's open pull requests beside them, listed with `gh` as
+ * `factory` within the same budget, each repository unknown on its own when its list fails; the
+ * answers' shapes and rules are `domain/foreman.ts`'s. It names no backend. Then the foreman's
+ * tick as read on its host (§The last tick): `last-tick.json` through the worker's root, and its
+ * timer asked of systemd, read-only; neither ever fails the read.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { githubSlug, openPullRequestList, readPullRequests } from "../domain/dispatch-policy";
 import {
+  type BlockedWork,
+  blockedWork,
   type ConfiguredTarget,
   type DispatchStatus,
   dispatchStatus,
   FOREMAN_CONFIGURATION,
   type ForemanConfiguration,
+  type PullRequestList,
   parseForemanConfiguration,
+  type RepositoryPulls,
   runsAcrossWorkers,
   stuckAgents,
   type TargetRead,
@@ -33,12 +40,15 @@ import {
   tickTimer,
   type TickTimer,
 } from "../domain/foreman-tick";
+import type { Repository } from "../domain/instance";
+import { RUNTIME_PATH } from "../domain/readiness";
 import type { WorkerRuns } from "../domain/run";
 import type { ProcessRunner } from "../infrastructure/local-tool-probe";
 import type { Clock } from "./clock";
 import type { DispatchTarget } from "./dispatch-target";
 import { errorCode } from "./failures";
 import { SERVICE_TIMEOUT_MS, SYSTEM_ENVIRONMENT, type WorkerSystem } from "./inspect";
+import { FACTORY_HOME } from "./runtime-account";
 
 /**
  * The configuration, or why the foreman has none: missing or invalid is an error, never a default.
@@ -88,23 +98,43 @@ const unread = (reason: string): WorkerRuns => ({ kind: "unknown", reason });
 const TIMED_OUT = Symbol("timed out");
 
 /**
+ * `ask`'s answer within `budgetMs` on `clock`: `timedOut` once the deadline passes first, never
+ * waited for, and `failed` for an ask that throws or rejects at any time, never its own words. The
+ * foreman's acts are bounded by it too (`foreman-acts.ts`).
+ */
+export async function within<T>(
+  options: { readonly budgetMs: number; readonly clock: Clock },
+  ask: () => Promise<T>,
+  failed: T,
+  timedOut: T,
+): Promise<T> {
+  const deadline = options.clock(options.budgetMs);
+  try {
+    const answer = Promise.resolve()
+      .then(ask)
+      .catch(() => failed);
+    const settled = await Promise.race([
+      answer,
+      deadline.expired.then((): typeof TIMED_OUT => TIMED_OUT),
+    ]);
+    return settled === TIMED_OUT ? timedOut : settled;
+  } finally {
+    deadline.cancel();
+  }
+}
+
+/**
  * One target's runs within its own deadline. A port that throws, or rejects at any time, is
  * failed in fffactory's words, never its own; one answering after its deadline is not waited for.
  */
 async function readTarget(target: ConfiguredTarget, options: ReadOptions): Promise<TargetRead> {
-  const deadline = options.clock(options.budgetMs);
-  try {
-    const answer = Promise.resolve()
-      .then(() => options.targetOf(target).runs())
-      .catch(() => unread(REASONS.failed));
-    const runs = await Promise.race([
-      answer,
-      deadline.expired.then((): typeof TIMED_OUT => TIMED_OUT),
-    ]);
-    return { target, runs: runs === TIMED_OUT ? unread(REASONS.timedOut) : runs };
-  } finally {
-    deadline.cancel();
-  }
+  const runs = await within(
+    options,
+    () => options.targetOf(target).runs(),
+    unread(REASONS.failed),
+    unread(REASONS.timedOut),
+  );
+  return { target, runs };
 }
 
 /** Every target, concurrently, each within its own budget, in the order given. */
@@ -115,26 +145,129 @@ export function readTargets(
   return Promise.all(targets.map((target) => readTarget(target, options)));
 }
 
-/** The three reads the foreman's tools answer from, each reading every target afresh. */
+/**
+ * How the foreman lists one configured repository's open pull requests: gh as `factory` on its
+ * host (`ghPullRequests`), a fake in tests. It answers the list or why not in fffactory's words.
+ */
+export type PullRequestSource = (repository: Repository) => Promise<PullRequestList>;
+
+/**
+ * The fields the foreman asks of each open pull request: what a run shows of it, and whether its
+ * head is in another repository, a fork's, which the join skips.
+ */
+const PULL_REQUEST_FIELDS = "number,title,url,author,isDraft,headRefName,isCrossRepository";
+
+/**
+ * gh's environment as the foreman runs it: `factory`'s home, whose `.config/gh/hosts.yml` holds
+ * its login, and its PATH with its own tools first, as the tick's service gives the tick's gh.
+ */
+export const GH_ENVIRONMENT: Readonly<Record<string, string>> = {
+  HOME: FACTORY_HOME,
+  PATH: RUNTIME_PATH,
+  LANG: "C.UTF-8",
+};
+
+const PULL_REASONS = {
+  timedOut: (key: string) => `listing ${key}'s open pull requests timed out`,
+  failed: (key: string) => `listing ${key}'s open pull requests failed`,
+  invalid: (key: string) => `${key}'s open pull requests could not be read`,
+} as const;
+
+const unlisted = (reason: string): PullRequestList => ({ kind: "unknown", reason });
+
+/** gh's answer as a list: its JSON read by the dispatcher's own rule, or why not. */
+function pullRequestList(key: string, stdout: string): PullRequestList {
+  try {
+    const pulls = readPullRequests(JSON.parse(stdout)).map(({ body: _, ...pull }) => pull);
+    return { kind: "listed", pulls };
+  } catch {
+    return unlisted(PULL_REASONS.invalid(key));
+  }
+}
+
+/**
+ * The foreman's pull request source on a host: `gh pr list` of the repository's open pull
+ * requests, run by `run` in `GH_ENVIRONMENT` within `timeoutMs`, as the service's account,
+ * `factory`. gh's output and errors never reach an answer.
+ */
+export function ghPullRequests(run: ProcessRunner, timeoutMs: number): PullRequestSource {
+  return async (repository) => {
+    const { key } = repository;
+    const slug = githubSlug(repository.remote);
+    if (slug === undefined) return unlisted(PULL_REASONS.failed(key));
+    const outcome = await run(openPullRequestList(slug, PULL_REQUEST_FIELDS), timeoutMs, {
+      env: GH_ENVIRONMENT,
+    }).catch(() => undefined);
+    if (outcome?.kind === "timed_out") return unlisted(PULL_REASONS.timedOut(key));
+    if (outcome?.kind !== "exited" || outcome.exitCode !== 0)
+      return unlisted(PULL_REASONS.failed(key));
+    return pullRequestList(key, outcome.stdout);
+  };
+}
+
+export interface PullRequestOptions {
+  /** Each repository's list ends within this from when it starts, answered or not. */
+  readonly budgetMs: number;
+  readonly clock: Clock;
+  readonly pullRequests: PullRequestSource;
+}
+
+/**
+ * Every repository's open pull requests, concurrently, each within its own budget, in the order
+ * given: one that fails or overruns is unknown in fffactory's words and never delays or empties
+ * another's.
+ */
+export function listPullRequests(
+  repositories: readonly Repository[],
+  options: PullRequestOptions,
+): Promise<RepositoryPulls[]> {
+  return Promise.all(
+    repositories.map(async (repository) => ({
+      repository,
+      pulls: await within(
+        options,
+        () => options.pullRequests(repository),
+        unlisted(PULL_REASONS.failed(repository.key)),
+        unlisted(PULL_REASONS.timedOut(repository.key)),
+      ),
+    })),
+  );
+}
+
+/** The four reads the foreman's tools answer from, each reading every target afresh. */
 export interface ForemanReads {
   runsAcrossWorkers(): Promise<TargetRuns[]>;
   stuckAgents(): Promise<TargetStuck[]>;
   dispatchStatus(): Promise<DispatchStatus>;
+  blockedWork(): Promise<BlockedWork>;
 }
 
-/** The reads over `configuration`'s targets; dispatch status also reads the tick (`tick`). */
+/** What the foreman's reads read through: every target, and every repository's pull requests. */
+export type ForemanReadOptions = ReadOptions & Pick<PullRequestOptions, "pullRequests">;
+
+/**
+ * The reads over `configuration`'s targets; runs across workers, stuck agents and blocked work also
+ * list every repository's open pull requests, concurrently with the targets and within the same
+ * budget; dispatch status and blocked work also read the tick (`tick`).
+ */
 export function foremanReads(
   configuration: ForemanConfiguration,
-  options: ReadOptions,
+  options: ForemanReadOptions,
   tick: () => Promise<ForemanTick>,
 ): ForemanReads {
   const read = () => readTargets(configuration.targets, options);
+  const withPulls = () =>
+    Promise.all([read(), listPullRequests(configuration.repositories, options)]);
   return {
-    runsAcrossWorkers: async () => runsAcrossWorkers(await read()),
-    stuckAgents: async () => stuckAgents(await read()),
+    runsAcrossWorkers: async () => runsAcrossWorkers(...(await withPulls())),
+    stuckAgents: async () => stuckAgents(...(await withPulls())),
     dispatchStatus: async () => {
       const [reads, last] = await Promise.all([read(), tick()]);
       return dispatchStatus(configuration, reads, last);
+    },
+    blockedWork: async () => {
+      const [[reads, pulls], { last }] = await Promise.all([withPulls(), tick()]);
+      return blockedWork(last, reads, pulls);
     },
   };
 }

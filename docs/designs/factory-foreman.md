@@ -130,13 +130,17 @@ The foreman's interface is an MCP server. At launch its tools only read:
 - runs across every worker;
 - stuck agents, and what each waits on: a pending permission or a question.
 
-A worker the foreman cannot read is unknown, never empty. Tools that act, such
-as answering a prompt or ticking now, come later. Until then answering prompts
-stays in Paseo's clients, and stopping dispatch stays with `fffactory`. The
-MCP gateway planned over Paseo
+A worker the foreman cannot read is unknown, never empty. Tools that act on an
+agent followed: sending it a prompt, queued behind its turn; stopping its turn;
+and answering a permission it waits on, allowed once or denied, each call
+logged with who made it. Ticking now and pausing dispatch come later; until
+then stopping dispatch stays with `fffactory`. The MCP gateway planned over
+Paseo
 ([research §The MCP gateway's two questions](../research/paseo-0.20.x.md#the-mcp-gateways-two-questions))
 becomes this surface, not a second central service. The read-only surface
-has shipped ([foreman §The MCP surface](../specs/foreman.md#the-mcp-surface)).
+has shipped ([foreman §The MCP surface](../specs/foreman.md#the-mcp-surface)),
+and so have the tools that act
+([foreman §The tools that act](../specs/foreman.md#the-tools-that-act)).
 
 ## factory.json
 
@@ -313,4 +317,6 @@ its phase has shipped.
 
 - The foreman's long-term brain: how it decides beyond today's rules.
 - Factory-wide capacity caps.
-- MCP tools that act: answering prompts, ticking, pausing.
+- MCP tools that tick or pause dispatch. Sending a prompt, stopping a turn and
+  answering a permission have shipped
+  ([foreman §The tools that act](../specs/foreman.md#the-tools-that-act)).

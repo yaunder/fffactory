@@ -39,9 +39,11 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
 - `paseo-remote.test.ts` runs the remote Paseo adapter through the pinned `@getpaseo/client`
   against `support/fake-paseo-daemon.ts`, a loopback stand-in for a 0.20.3 daemon on a free port
   (its password check at the upgrade and in the hello, `server_info` with the creation lifecycle,
-  paged agent lists, a launch's workspace and agent creation, recording each request as received
-  and holding the agent it creates, and misbehaviors: silent, hanging, malformed, refusing, a
-  creation refused or never answered, an agent ID that is no agent ID), never a real daemon or
+  workspace multiplicity and a non-agent prompt's queue, paged agent lists, paged workspace lists of the descriptors it holds
+  (`workspaceDescriptor`, recorded in `workspaceRequests`, malformed, refused or never answered by
+  `workspaceList`), a launch's workspace and agent creation, recording each request as received
+  and holding the workspace and agent it creates, and misbehaviors: silent, hanging, malformed,
+  refusing, a creation refused or never answered, an agent ID that is no agent ID), never a real daemon or
   port 6767. For a preparation it keeps 0.20.3's terminals as the research found them: the
   registered projects (`projects`), a checkout's workspace opened (registering a directory it
   was never told of), one terminal per creation running a scripted command (`TerminalCommand`:
@@ -51,22 +53,37 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   every request (`preparations`) and terminal (`terminals`, each `answered` and `killed`), and
   misbehaviors: projects, workspace, terminal or capture refused, a creation, capture or kill
   never answered. Preparation tests run on a fake clock the test expires and a poll that returns
-  at once. Its proof that a launch is `paseo run`'s replays fixed `paseo run` arguments for the
+  at once. For an act it holds its own copy of each agent: a prompt accepted for an agent it
+  holds and queued behind a running turn, a stop that leaves the agent idle and listed, and an
+  answer that resolves the pending request it names (`agent_permission_resolved`) or fails as an
+  `rpc_error` under that request's ID, recording each act (`actions`) and the type of every
+  session request (`received`), and misbehaviors (`acting`): every act refused, never
+  answered, or its connection closed once the act is recorded (`drops`); and a daemon from
+  before 0.18.2, announcing no queue for a prompt from no agent (`queuesNonAgentPrompts: false`).
+  The client's own errors for a request it could not send or that passed its deadline are given
+  by spying on `DaemonClient`'s act methods. Its proof that a launch is `paseo run`'s replays fixed `paseo run` arguments for the
   same launch (`PASEO_RUN`, the Python dispatcher's launch) as 0.20.3's `run` command makes its
   requests, through the pinned client's
   `DaemonClient` (`@getpaseo/client/internal/daemon-client`), against the same fake, and compares
   what the daemon received. It also compiles `support/paseo-remote-main.ts` with `Bun.build`, as
-  `scripts/build.ts` compiles, and reads the fake daemon from that executable, the password on its
-  standard input.
+  `scripts/build.ts` compiles, and reads the fake daemon from that executable, and stops an
+  agent's turn on it, the password on its standard input.
 - The foreman's reads and inspection take their fake `DispatchTarget`s from
-  `support/fake-dispatch-target.ts` (`readTarget`): runs as a test answers them, and a launch and
-  a preparation that throw, since no read starts a run or prepares a checkout. The dispatcher's
+  `support/fake-dispatch-target.ts` (`readTarget`): runs as a test answers them, and a launch, a
+  preparation and every act that throw, since no read starts a run, prepares a checkout or acts
+  on a run. Its tools that act take `actingTarget`: runs as a test answers them, each act recorded
+  (`acts`) and answered `done` unless the test says otherwise, and a launch and a preparation that
+  throw. The dispatcher's
   tick takes its from the same file (`fakeTargets`): each answering by its key as the test says,
-  every call recorded in order with its target and the budget its port was made with.
+  every call recorded in order with its target and the budget its port was made with, and every
+  act throwing, since the tick acts on no run.
 - `foreman-read.test.ts` runs the foreman's reads over fake `DispatchTarget`s (one answering,
   one never answering, one rejecting with an address and a password in its message, one
   unknown, one empty) on a fake clock whose deadlines a test expires, and on the system's with a
-  short budget; its configuration and last tick under a temporary worker root, the tick's timer
+  short budget, and each repository's open pull requests from a fake source by key (`fakePulls`)
+  and, for `ghPullRequests`, a scripted runner answering as gh (exiting, failing, timing out,
+  not found, throwing, invalid JSON, with an address and a password in what it says); its
+  configuration and last tick under a temporary worker root, the tick's timer
   from `worker-scenarios.ts`'s `systemctl`, whose `ScriptedTimer` answers `show` and
   `list-timers` (`DORMANT_TIMER`, written and never enabled, unless a test gives another).
 - `foreman-inspect.test.ts` runs `host foreman inspect` over fake `DispatchTarget`s (one
@@ -75,20 +92,29 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   under a temporary worker root, and the production seams as `fffactory-admin` over a scripted
   runner.
 - `foreman-server.test.ts` runs the foreman's MCP server on loopback and a free port, never a
-  tailnet address or 6768, against fake reads and a fake identity source, through
-  `@modelcontextprotocol/sdk`'s client (a dev dependency pinned to the version fastmcp resolves)
-  and raw `fetch` for refusals and health. It runs `host foreman serve`'s composition over fake
-  seams and a temporary worker root, the production seams over a scripted runner, and compiles
+  tailnet address or 6768, against fake reads, fake acts recording each call with its identity,
+  and a fake identity source, through `@modelcontextprotocol/sdk`'s client (a dev dependency
+  pinned to the version fastmcp resolves) and raw `fetch` for refusals and health. It runs `host
+  foreman serve`'s composition over fake seams (each repository's pull requests from a fake
+  source, a fixed time for each act, and for the tools that act `support/fake-dispatch-target.ts`'s
+  `actingTarget`, its runs as the test gives them and each act recorded and answered as the test
+  says) and a temporary worker root, whose action log it reads back by `parseForemanAction`, the
+  production seams over a scripted runner (gh's among its commands), and compiles
   `support/foreman-server-main.ts` with `Bun.build` and `scripts/unbundled.ts`'s externals, as
-  `scripts/build.ts` compiles, answering there. A public listener runs on 127.0.0.2 with the real
-  `GoogleProvider` and a placeholder client secret; an account signs in over its own OAuth routes
-  with Google's token endpoint answered by `support/google-sign-in.ts` (`googleAnswering`, which
-  passes every other request to the real `fetch`), so nothing reaches Google.
+  `scripts/build.ts` compiles, listing and calling an acting tool there. A public listener runs
+  on 127.0.0.2 with the real `GoogleProvider` and a placeholder client secret; an account signs in
+  over its own OAuth routes with Google's token endpoint answered by `support/google-sign-in.ts`
+  (`googleAnswering`, which passes every other request to the real `fetch`), so nothing reaches
+  Google, then reads and acts there. `foreman-acts.test.ts` runs the acts over an `actingTarget`
+  on a fake clock whose deadlines a test expires, logging under a temporary worker root; one
+  injects a fresh read (`readTargets`) answering without the call's target.
   `peer-identity.test.ts` runs the authorization seam over a fake identity source and requests
   built in the test; `google-identity.test.ts` the Google rule over a fake sign-in source, and the
   `GoogleProvider` adapter through a whole sign-in by its proxy's own methods, which pins
-  fastmcp's ID-token claim passthrough; `tailscaled.test.ts` the tailscaled adapter, and
-  `instance-metadata.test.ts` the instance metadata adapter, over a scripted runner, never the
+  fastmcp's ID-token claim passthrough; `foreman-actions.test.ts` appends the action log under a
+  temporary worker root, a failure made by a directory or a file where the log or its directory
+  would be, or by a short write through `openLog`; `tailscaled.test.ts` the tailscaled adapter,
+  and `instance-metadata.test.ts` the instance metadata adapter, over a scripted runner, never the
   host's `tailscale` or `curl` or a metadata service.
 - `apply.test.ts` runs `host apply` over fake steps: real bash scripts written into the
   temporary release and run by the real process runner, or a scripted runner. It holds the
@@ -133,7 +159,8 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   (`no-epics` lists no epic, `two-epics` and `three-epics` more beside epic 101; epics are
   `acme/product`'s alone), listing and viewing the test's standalone issues (`issues`, by
   repository, label and state as GitHub filters) and its open pull requests (`prs`) when given,
-  keeping each issue's comments (a posted one, its body read from standard input, added as
+  else `pr` mode's one, each with the fields a skip's blocker names (head branch, URL, author,
+  draft), keeping each issue's comments (a posted one, its body read from standard input, added as
   dispatch's login's, `factory-bot`, or refused while `commentFails` is there), and fake dispatch
   targets (`targets`, over `support/fake-dispatch-target.ts`'s `fakeTargets`): each target's runs
   read afresh from the test's world (`agents-KEY.json`, each dispatched run with the work it was
