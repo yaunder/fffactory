@@ -35,6 +35,20 @@ describe("fffactory init", () => {
     ]);
   });
 
+  test("writes no public foreman: a new document has none, and a public one is left as it is (instance-configuration §Public foreman)", async () => {
+    const fresh = new MemoryInstanceStore();
+    expect(await run(["init"], harness(fresh).context)).toBe(0);
+    const created = JSON.parse(fresh.files[DEFAULT_PATH] ?? "");
+    expect(Object.keys(created)).toEqual(["schema_version", "release", "factory_id"]);
+
+    const text = await Bun.file("examples/factory-public-foreman.json").text();
+    const store = new MemoryInstanceStore({ [DEFAULT_PATH]: text });
+    const { context, out } = harness(store);
+    expect(await run(["init"], context)).toBe(0);
+    expect(out[0]).toBe(`Unchanged ${DEFAULT_PATH}: nothing to fill.`);
+    expect(store.files[DEFAULT_PATH]).toBe(text);
+  });
+
   test("a freshly initialized instance passes validate", async () => {
     const store = new MemoryInstanceStore();
     expect(await run(["init"], harness(store).context)).toBe(0);

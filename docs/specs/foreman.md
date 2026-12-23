@@ -19,7 +19,8 @@ host projection; no bootstrap change comes with either. On its host, the
 foreman can read every target's runs
 ([§Reading the factory](#reading-the-factory)) and serve them to the operator
 as read-only MCP tools ([§The MCP surface](#the-mcp-surface)), to a user's
-device on the tailnet alone ([§Authorization](#authorization)). Apply
+device on the tailnet and, for a public foreman, to an account of the client's
+Google Workspace ([§Authorization](#authorization)). Apply
 installs its service on that host
 ([host protocol §The foreman step](host-protocol.md#the-foreman-step)) and
 verifies that it reads every worker
@@ -170,13 +171,44 @@ them:
 
 Every other host's projection has no `foreman`, and none has it while
 factory.json places no foreman. Everything comes from `repositories[]`,
-`hosts[]` and `foreman.host`: no factory.json field is added for it. Neither
-`repositories` nor `targets` carries a secret.
+`hosts[]`, `foreman.host`, `foreman.dispatch` and `foreman.public`: no
+factory.json field is added for it. Neither `repositories` nor `targets`
+carries a secret.
+
+While factory.json declares a
+[public foreman](instance-configuration.md#public-foreman), its `foreman`
+also carries `public`, first, before `dispatch`, as factory.json orders them:
+
+```json
+"public": {
+  "domain_name": "foreman.clientco.com",
+  "allowed_cidrs": ["203.0.113.0/24"],
+  "identity": {
+    "kind": "google_workspace",
+    "hosted_domain": "clientco.com",
+    "client_id": "1234-abc.apps.googleusercontent.com",
+    "client_secret_secret": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf"
+  }
+}
+```
+
+- `public` is factory.json's `foreman.public` but `certificate_arn`: the
+  load balancer serves the certificate, and the host has no use for it.
+  `domain_name`, `allowed_cidrs` when declared, and `identity` (`kind`,
+  `hosted_domain`, `client_id`, and `client_secret_secret` when set), each in
+  factory.json's field order, whatever order it was declared in
+  (`canonicalPublicSettings`), nothing absent defaulted.
+- `client_secret_secret` is the ARN factory.json holds, never the client's
+  secret: the projection carries no secret value. Completeness requires it
+  before anything is planned.
+- Without `foreman.public`, `foreman` has no `public` and every projection is
+  byte for byte what it was before public foremen, its digest unchanged.
+  Declaring it changes the foreman's host's projection alone.
 
 `foreman` is not part of the projection's control-plane part
 (`controlPlaneProjection`), so adding or removing a host, changing the
-foreman's dispatch settings, or placing a repository elsewhere, plans no
-Paseo change.
+foreman's dispatch settings, declaring it public, or placing a repository
+elsewhere, plans no Paseo change.
 It changes only the foreman's host's projection, every other host's staying
 byte for byte the same: the plan's workers stage installs it as that host's
 configuration, and `status` reports the host's configuration not current until
@@ -189,8 +221,13 @@ foreman reads that configuration
 
 `foremanTargetsOf(instance, factoryId)` in `src/domain/host-projection.ts` is
 the one statement of the target rule, and `projectHost` places its result,
-with the foreman's dispatch settings and the placed repositories
-(`projectedForeman`), on the foreman's host alone.
+with the foreman's public settings while declared, its dispatch settings and
+the placed repositories (`projectedForeman`), on the foreman's host alone.
+`tests/domain/host-projection.test.ts` pins the SHA-256 of every host's
+projection of a factory without `foreman.public`, from before public
+foremen, and `tests/host/fixtures/projection-public-foreman.json` is a public
+foreman's host's projection, both sides
+([host protocol §The host projection](host-protocol.md#the-host-projection)).
 
 ## Reading the factory
 
@@ -239,6 +276,19 @@ holding no secret value.
 
 - `host_key` is the foreman's placement, `foreman.host`, and must name one of
   its targets.
+- `public`, only for a public foreman and right after `host_key`, is the host
+  projection's `foreman.public`
+  ([§What the foreman is told](#what-the-foreman-is-told)): its domain name,
+  the sources admitted when declared and its identity, read by factory.json's
+  own rules (`readPublicSettings`), in its field order, its client secret an
+  ARN, never the secret, and never the certificate. Anything else, a
+  certificate among it, is `public is missing or malformed`; and the identity
+  must carry its client secret's reference, without which the foreman could
+  sign no one in (`public.identity.client_secret_secret is missing or
+  malformed`). It is an added field, so the protocol version is kept, and
+  without it the file is what it was. With it, the foreman also listens on
+  its host's private address and signs accounts in with Google
+  ([§The public listener](#the-public-listener)).
 - `dispatch` is `foreman.dispatch` as factory.json declares it, read by
   factory.json's own rule, its fields kept as declared and none defaulted
   (`{}` when factory.json declares none), and written in factory.json's field
@@ -561,8 +611,10 @@ readers on a host run as root (`AWS_ENV`).
 
 `/health` answers `200` with `ok` to anyone who reaches the port, with no
 identity asked: the service's own health check runs on the host, a tagged
-node. It reads nothing. mcp-proxy's own `/ping` likewise answers `pong`. These
-two are the only paths answered without identity. `/health` is the server's
+node. It reads nothing. mcp-proxy's own `/ping` likewise answers `pong`. On
+the tailnet listener these two are the only paths answered without identity;
+the public listener also answers its OAuth paths so
+([§The public listener](#the-public-listener)). `/health` is the server's
 own route, not fastmcp's health endpoint, which would also serve `/ready`
 telling any peer how many MCP sessions are open; `/ready` answers `404`.
 
@@ -581,15 +633,109 @@ Every compiled executable leaves out fastmcp's optional schema converters'
 peers ([release §Targets](release.md#targets)): the tools take no parameters,
 so they are never loaded.
 
+### The public listener
+
+With `public` in its configuration ([§Its configuration](#its-configuration)),
+the foreman also listens on its host's private VPC IPv4 address, on port 6769
+(`FOREMAN_PUBLIC_PORT`), and nowhere else: never every address. The
+factory's load balancer forwards the MCP and OAuth paths there, and the hosts'
+security group admits that port from the load balancer alone
+([provisioning §A public foreman's front door](provisioning.md#a-public-foremans-front-door)).
+Before anything listens, once it has the
+tailnet address, serve asks for:
+
+- the host's private address, of EC2's instance metadata by IMDSv2
+  (`instanceMetadata` in `src/host/instance-metadata.ts`): a session token
+  (`PUT /latest/api/token`, for 60 s), then `/latest/meta-data/local-ipv4`
+  with it, each with `/usr/bin/curl` by absolute path, never through a proxy,
+  with only `PATH` and `LANG`, within 5 s; the token reaches curl on its
+  standard input, never an argument, and neither it nor curl's output
+  reaches a reason. It must report exactly one unicast IPv4 address
+  (`privateListenAddress`): never 0.0.0.0/8, loopback, link-local, multicast
+  or broadcast, an IPv6 address or several. Otherwise: `instance metadata
+  granted no session token (curl exited with status 7)`, `instance metadata
+  did not report the host's private address (curl exited with status 22)`, or
+  `instance metadata reported no private IPv4 address to listen on`;
+- the Google client secret, by its reference, with the AWS CLI as `factory`
+  with the instance role alone (`INSTANCE_ROLE_AWS_ENV`, as a target's
+  password is read), within 10 s: otherwise `Google client secret: reading its
+  secret failed (AccessDeniedException)`, or, read and empty, `Google client
+  secret: it is empty`.
+
+Each is serve's failure, one line on standard error, exit 1, with nothing
+listening on either address. So is the public port already taken (`the
+foreman could not listen on ADDRESS:6769 (EADDRINUSE)`), the tailnet listener
+then stopped again: a public foreman serves on both addresses or on neither.
+Serving, it prints a second line, `fffactory host foreman serve: serving its
+public MCP at http://ADDRESS:6769/mcp`. Without `public` none of this is
+asked, and serve is as it was.
+
+The public listener keeps an idle keep-alive connection 300 s, answering
+`Keep-Alive: timeout=300` (mcp-proxy's default, which fastmcp offers no option
+to change), longer than its load balancer's idle timeout,
+`FOREMAN_ENDPOINT_IDLE_TIMEOUT_S`, as AWS requires
+([provisioning §A public foreman's front door](provisioning.md#a-public-foremans-front-door)).
+
+The public listener serves the same three tools, `/health` and `/ping`, and,
+alone, the OAuth routes of fastmcp's `GoogleProvider` (`googleSignIn` in
+`src/host/google-identity.ts`), an OAuth proxy in front of Google:
+
+- its base URL is `https://<domain_name>`, derived, never configured: the
+  protected resource is `https://<domain_name>/mcp` and Google's callback
+  `https://<domain_name>/oauth/callback`;
+- its client is `identity.client_id`, and its secret the one read at start,
+  handed to the provider in memory alone and sent by it to Google's token
+  endpoint alone, never in configuration, an argument, a log or a reason;
+- Dynamic Client Registration accepts redirect URIs on loopback alone,
+  `http://localhost:*` and `http://127.0.0.1:*` (`SIGN_IN_REDIRECTS`): an MCP
+  client's own listener, on any port;
+- PKCE by S256 alone; fastmcp's consent page before Google's; the scopes
+  `openid profile email`;
+- its tokens, the key encrypting them and the key signing the tokens it issues
+  live in the foreman's memory, fastmcp's defaults: every restart, so every
+  apply, signs everyone out
+  (`TODO(re-evaluate when re-sign-in after apply is a complaint)`);
+- its client registrations are unbounded, an accepted risk: anyone reaching
+  the listener may register a client, with no identity, and fastmcp keeps
+  each, up to 32 KB, in the foreman's memory with no limit or expiry until a
+  restart. Its token storage is pluggable, but it also caches every
+  registration in a map no option reaches, so a bound would mean patching
+  fastmcp; a rate limit in front of the listener would slow registration, not
+  stop it (`TODO(re-evaluate when the foreman's memory or its rate of client
+  registrations becomes a concern)`).
+
+Its paths, answered without identity as OAuth needs, are
+`/.well-known/oauth-protected-resource/mcp` (and without `/mcp`),
+`/.well-known/oauth-authorization-server`, `/oauth/register`,
+`/oauth/authorize`, `/oauth/consent`, `/oauth/callback` and `/oauth/token`.
+The tailnet listener serves none of them: each answers `404` there. fastmcp's
+OAuth proxy writes its own warnings through `console`, to the journal: a claim
+it leaves out, by name, never a token or the secret.
+
 ## Authorization
 
 Every MCP request is authorized afresh, before anything is read, by the
-authorization seam (`tailnetAuthorization` in `src/host/peer-identity.ts`), so
-a peer refused mid-session reads nothing more. The seam is tailnet identity:
+authorization seam (`Authorize` in `src/host/peer-identity.ts`), so a peer
+refused mid-session reads nothing more. The seam is given the whole request
+(`AuthorizationRequest`): its peer's address, as its connection reports it,
+and its headers. Each listener has exactly one rule, never composed
+([decision 0004](../decisions/0004-public-foreman.md)): tailnet identity on
+the tailnet listener, Google Workspace identity on the public one, and
+neither listener ever asks the other's. On both, a request to `/mcp` carrying
+an `Origin` header, a browser page's, is refused before any identity is asked:
+`the foreman's MCP answers no browser page`, which also keeps a page rebinding
+a name to the foreman's address out.
 
-- a request carrying an `Origin` header, a browser page's, is refused before
-  any identity is asked: `the foreman's MCP answers no browser page`, which
-  also keeps a page rebinding a name to the foreman's address out;
+A refusal is HTTP 403 with a JSON-RPC error, code `-32001`, its message
+fffactory's words, never a tool's, Google's, a claim's or an error's message.
+A request presenting no identity at all, which only the Google rule answers so
+(`unauthenticated`), is HTTP 401 instead, with the sign-in challenge.
+
+### Tailnet identity
+
+The tailnet listener's rule is `tailnetAuthorization`, which decides by the
+address alone, never by a header, a forwarding one included:
+
 - the peer, by the address its connection comes from, is resolved through the
   host's tailscaled, `tailscale whois --json ADDRESS` (`PeerIdentities`, its
   adapter `src/host/tailscaled.ts`), as `factory`;
@@ -601,17 +747,18 @@ a peer refused mid-session reads nothing more. The seam is tailnet identity:
   whois failing, timing out after 5 seconds or answering what cannot be read,
   or the identity source failing.
 
-A refusal is HTTP 403 with a JSON-RPC error, code `-32001`, its message
-fffactory's words: `a tagged node is refused; the foreman answers a user's
-device only`, or `the peer could not be identified`, with its reason in
-parentheses unless the identity source failed, never tailscaled's
-output or an error's message. Which users reach port 6768 at all is the
-operator's tailnet grant; fffactory never manages tailnet policy.
+Its refusals: `a tagged node is refused; the foreman answers a user's device
+only`, or `the peer could not be identified`, with its reason in parentheses
+unless the identity source failed, never tailscaled's output. Which users
+reach port 6768 at all is the operator's tailnet grant; fffactory never
+manages tailnet policy.
 
 The seam is interim and replaceable whole:
-`TODO(re-evaluate when the foreman's MCP gains a tool that acts, or a client
-off the operator's tailnet needs it): replace tailnet identity with a proper
-auth system`.
+`TODO(re-evaluate when the foreman's MCP gains a tool that acts): replace
+tailnet identity with a proper auth system`. The tailnet listener is to be
+retired ([decision 0004](../decisions/0004-public-foreman.md)):
+`TODO(re-evaluate when operators can sign in on the public listener): remove
+the tailnet listener`.
 
 `@unverified-intent`: that `factory` may ask tailscaled for whois is not yet
 proven on a live host. Both questions, whois and the host's own address, are
@@ -624,6 +771,52 @@ and `host foreman inspect` never asks tailscaled. An operator's MCP client is
 the first to exercise whois as `factory`
 ([machine onboarding step 13](../../MACHINE_ONBOARDING.md#13-connect-an-mcp-client-to-the-foreman)).
 
+### Google Workspace identity
+
+The public listener's rule is `googleWorkspaceAuthorization`
+(`src/host/google-identity.ts`), over the sign-ins the foreman holds
+(`GoogleSessions`; on a host `GoogleProvider.authenticate`, which reads the
+request's bearer token alone and answers the session the proxy issued it for,
+with the claims of the ID token Google returned at sign-in). It never asks
+tailscaled: behind the load balancer the peer is the load balancer, which
+tailscaled cannot name. In order:
+
+- no sign-in, whether no bearer token, one the foreman did not issue, one
+  expired or one from before its last restart, is unauthenticated: HTTP 401
+  with mcp-proxy's challenge, `WWW-Authenticate: Bearer
+  resource_metadata="https://<domain_name>/.well-known/oauth-protected-resource/mcp",
+  error="invalid_token", error_description="..."`, and a JSON-RPC error, code
+  `-32000`, its message `the request is not signed in, or its sign-in has
+  ended`. An MCP client signs in from there;
+- the session's `hd` claim must equal `identity.hosted_domain`, compared
+  without case. None, a personal account's, is refused: `a personal Google
+  account is refused; the foreman answers its Workspace's only`; another,
+  however it ends: `an account outside the factory's Google Workspace is
+  refused`. An email's suffix is never the check: a personal account can
+  carry a client-domain address;
+- its `email_verified` claim must be the boolean `true` and its `email` a
+  string, which is the accepted login: otherwise `an account without an email
+  Google has verified is refused`;
+- a source that fails is refused: `the request's sign-in could not be
+  checked`.
+
+No reason names the domain, a claim, a token or Google's words.
+
+The claims reach the session through fastmcp's claim passthrough (fastmcp
+4.30.18, on by default): at the code's exchange it copies the claims of
+Google's ID token, behind any of the access token's (Google's is not a JWT),
+into the token it issues, and `authenticate` reads them back. A refresh keeps
+the first ID token when Google sends none. `tests/host/google-identity.test.ts`
+pins it: a whole sign-in through the provider's proxy, Google's token endpoint
+answered in the test, fails if fastmcp stops copying them.
+
+`@unverified-intent`: that Google accepts `https://<domain_name>/oauth/callback`
+and that an Internal client's ID token carries `hd` and `email_verified` as
+fastmcp copies them is not yet proven on a live factory; it is part of
+[decision 0004](../decisions/0004-public-foreman.md)'s acceptance, checked on
+the first live factory
+([machine onboarding §Checks for the first live factory](../../MACHINE_ONBOARDING.md#checks-for-the-first-live-factory)).
+
 ## Layer mapping
 
 | Concern | Layer | Where |
@@ -635,18 +828,21 @@ the first to exercise whois as `factory`
 | A schema-1 factory.json's foreman (`migrateToV2`) | domain (pure) | `src/domain/instance-migration.ts` |
 | The foreman removed with its host (`foremanGoesWith`, `withoutHost`) | domain (pure) | `src/domain/host-removal.ts` |
 | The removal plan's foreman line | cli | `src/cli/presentation/plan.ts` (`describeRemovalPlan`) |
-| The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host | domain (pure) | `src/domain/host-projection.ts` |
-| The foreman's configuration and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
+| The foreman's targets (`ForemanTarget`, `foremanTargetsOf`) and the host projection's `foreman` on the foreman's host, a public foreman's settings among it | domain (pure) | `src/domain/host-projection.ts` |
+| A public foreman's settings as its host is told them, by factory.json's rules (`PublicSettings`, `canonicalPublicSettings`, `readPublicSettings`) | domain (pure) | `src/domain/instance.ts` |
+| The foreman's configuration (`ForemanConfiguration`, a public one's settings `ConfiguredPublic`) and the three reads' answers from every target's runs | domain (pure) | `src/domain/foreman.ts` |
 | Reading the configuration and every target within its budget (`readForemanConfiguration`, `readTargets`, `foremanReads`) | host | `src/host/foreman-read.ts` |
 | The tick across every target, from the configuration (`workerDispatcher`, `DispatchTargets`), run by `host foreman tick` (`runForemanTick`: its gates skipping, the lock without waiting, its record) | host | `src/host/dispatcher.ts` ([dispatch §The dispatcher](dispatch.md#the-dispatcher), [§The tick](#the-tick)) |
 | The last tick's record, its path, text and reader (`LAST_TICK`, `lastTickJson`, `parseLastTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
 | The tick as read: the record as a reader finds it, the timer from systemctl's answers, and the tick as the inspection carries it (`lastTickOf`, `NO_TICK`, `tickTimer`, `ForemanTick`, `inspectedTick`, `inspectedTickFields`, `readInspectedTick`) | domain (pure) | `src/domain/foreman-tick.ts` |
 | Reading the tick on the foreman's host: the record under the worker's root, the timer asked of systemd (`readTick`) | host | `src/host/foreman-read.ts` |
 | `host foreman tick` | cli | `src/cli/commands/host.ts` |
-| Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
-| The MCP server, its tools, health and refusals (`startForemanServer`), and `host foreman serve`'s composition (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
-| The authorization seam (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts` |
+| Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`), and a public foreman's port 6769 (`FOREMAN_PUBLIC_PORT`) on the one private IPv4 address (`privateListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
+| The MCP server, its tools, health, refusals and a listener's sign-in routes and challenge (`startForemanServer`), and `host foreman serve`'s composition, on both listeners or neither for a public foreman (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
+| The authorization seam (`Authorize` over an `AuthorizationRequest`, a refusal `unauthenticated` when no identity is presented) and its tailnet rule (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts` |
+| The Google Workspace rule over the sign-ins held (`GoogleSessions`, `googleWorkspaceAuthorization`), and its adapter, fastmcp's `GoogleProvider` (`googleSignIn`, `SIGN_IN_REDIRECTS`) | host | `src/host/google-identity.ts` |
 | tailscaled: a peer's identity and the host's tailnet address | host (driven adapter) | `src/host/tailscaled.ts` |
+| Instance metadata: the host's private address (`instanceMetadata`) | host (driven adapter) | `src/host/instance-metadata.ts` |
 | A target's adapter chosen in one place (`dispatchTarget`), and on a host with its password's reader and each call's budget (`hostTargets`) | host | `src/host/dispatch-target.ts` |
 | The password read as `factory` with the instance role alone (`INSTANCE_ROLE_AWS_ENV`) | host | `src/host/secret-value.ts` |
 | `host foreman serve` and `host foreman inspect` | cli | `src/cli/commands/host.ts` |
@@ -687,10 +883,16 @@ its dispatch settings as declared, in factory.json's order, `{}` when none;
 its canonical text read back exactly; a host added, or the dispatch settings
 changed, or a repository placed elsewhere, changing the foreman's host's
 projection alone and never its control-plane part; malformed targets, dispatch
-settings, repositories and placements refused without quoting a value),
-`tests/host/protocol-contract.test.ts` and
-`tests/host/fixtures/projection-foreman.json` (the CLI and the worker agree on
-it, `interval` among the dispatch settings), `tests/application/plan-control-plane.test.ts` (a host added or removed,
+settings, repositories and placements refused without quoting a value; a
+public foreman's settings on its host's projection alone, never the
+certificate, in factory.json's order, nothing undeclared defaulted, never the
+control plane's, malformed ones refused without quoting a value; every host's
+projection digest of a factory without one pinned, and declaring one changing
+the foreman's host's alone), `tests/host/protocol-contract.test.ts`,
+`tests/host/fixtures/projection-foreman.json` and
+`projection-public-foreman.json` (the CLI and the worker agree on it,
+`interval` among the dispatch settings; a public foreman's settings, its
+certificate left out, configured as told), `tests/application/plan-control-plane.test.ts` (a host added or removed,
 the foreman's dispatch settings changed, or a placement changed, planning no
 Paseo change), `tests/application/status.test.ts` (status digesting
 the foreman's host's projection with its targets) and
@@ -700,7 +902,9 @@ foreman's host's projection in its targets alone), `tests/domain/foreman.test.ts
 settings' order, `interval` carried right after `enabled`, dispatch settings never defaulted, each placed repository
 and each target's keys carried in order, each missing or malformed field, a
 repository twice, and a target naming one twice or one not carried invalid
-without quoting a value; each read's shape,
+without quoting a value; a public foreman's settings right after the placement,
+read back exactly, one with a certificate, malformed or without its client
+secret's reference invalid; each read's shape,
 every target listed or unknown with its reason; lane occupancy by the busy
 rule against the configured slots; dispatch status's `interval` and its tick as
 read, none, unreadable or failed, never an empty summary) and `tests/host/foreman-read.test.ts` (the
@@ -715,24 +919,58 @@ every address, loopback, IPv6, another range or several),
 and a free port: the three tools listed, read-only, each answering its read's
 shape afresh; a user accepted, a tagged node and an unresolved peer refused
 with 403 before anything is read, a peer refused mid-session reading nothing
-more, a browser page refused asking nothing; health and `/ping` answering without
+more, a browser page refused asking nothing, the seam given the request's
+address and headers; health and `/ping` answering without
 identity, `/ready` not served; listening on the address given alone and a taken port refused;
+a public listener on another loopback address with fastmcp's `GoogleProvider`:
+its keep-alive longer than `FOREMAN_ENDPOINT_IDLE_TIMEOUT_S`, its OAuth metadata naming `https://<domain_name>/mcp`, none of it or of the
+OAuth routes on the tailnet listener, no sign-in or a forged token a 401 with
+the protected-resource metadata in fffactory's words, a browser page refused
+asking nothing, a Workspace account signing in over its routes (Google's token
+endpoint answered in the test) and reading the tools with no secret or token
+written to `console`, another Workspace's account signed in yet refused with
+403;
 `host foreman serve`'s composition over fake seams, `dispatch_status` reading
 the last tick under its root and the timer from a scripted `systemctl`, its configuration missing
-or invalid and no tailnet address each listening nowhere; the production
+or invalid and no tailnet address each listening nowhere; a public foreman
+listening on both addresses, each listener asking its own rule and never the
+other's, its OAuth metadata on the public one alone, both closed on stop, and
+no private address, a client secret unreadable or empty, or its port taken
+each listening nowhere, without `public` nothing of it asked; the production
 seams' port, tailscaled call and the password's read as `factory` with the
-instance role alone; and the server compiled as `scripts/build.ts` compiles,
-`tests/support/foreman-server-main.ts`, answering there),
+instance role alone, and a public foreman's port, instance metadata's calls
+and the client secret's read the same way; and the server compiled as
+`scripts/build.ts` compiles, `tests/support/foreman-server-main.ts`,
+answering there, its public listener's metadata too),
 `tests/host/peer-identity.test.ts` (the authorization rule over a fake identity
-source, never an error's words), `tests/host/tailscaled.test.ts` (whois and
+source, never an error's words, deciding by the address whatever headers the
+request carries), `tests/host/google-identity.test.ts` (the Google rule over a
+fake sign-in source: the hosted domain accepted, either side's case; another
+Workspace, one merely ending like it, a personal account, an email not
+verified, false, missing or not the boolean, and a failing source refused; no
+sign-in unauthenticated; no reason naming the domain, a claim or a token; and
+fastmcp's `GoogleProvider` through a whole sign-in, Google's token endpoint
+answered in the test: the ID token's claims reaching the session, the
+browser sent to Google with the client ID and the callback under
+`https://<domain_name>`, the client secret sent to Google's token endpoint
+alone, a token it did not issue no sign-in, and registration open to loopback
+redirects alone), `tests/host/instance-metadata.test.ts` (IMDSv2 over a
+scripted runner: each command, environment and timeout, the token on curl's
+standard input and never an argument, and each failure in fffactory's words),
+`tests/host/tailscaled.test.ts` (whois and
 `ip -4` over a scripted runner: each command, environment and timeout, a tagged
 node, a user, each unresolved reason, an address that is not IPv4 asking
 nothing), `tests/host/endpoint.test.ts` (`serveForeman` wired) and
-`tests/cli/host.test.ts` (`host foreman serve`'s line, exit statuses and
-refusals), `tests/domain/foreman-installation.test.ts` and
+`tests/cli/host.test.ts` (`host foreman serve`'s line, a public foreman's
+second, exit statuses and refusals), `tests/domain/foreman.test.ts` (port
+6769 and the one private IPv4 address, never every address, loopback,
+link-local, multicast, broadcast, IPv6 or several),
+`tests/domain/foreman-installation.test.ts` and
 `tests/host/foreman-step.test.ts` (its service and configuration, the placed
-repositories and each target's keys carried through, installed on
-the foreman's host alone, restarted and healthy, or removed:
+repositories, each target's keys and a public foreman's settings carried
+through, none logged, a public identity without its client secret installing
+nothing, installed on the foreman's host alone, restarted and healthy, a
+public foreman's on its private address too, or removed:
 [host protocol §The foreman step](host-protocol.md#the-foreman-step)).
 
 Introduced by [#181](https://github.com/yaunder/fffactory/issues/181), the
@@ -754,4 +992,8 @@ repository is placed by [#205](https://github.com/yaunder/fffactory/issues/205)
 `dispatch_status`, `host foreman inspect` and status by
 [#218](https://github.com/yaunder/fffactory/issues/218); the tick the one
 dispatch path by [#221](https://github.com/yaunder/fffactory/issues/221)
-([phase 6](../roadmap/factory-foreman/phases/phase-6.md)).
+([phase 6](../roadmap/factory-foreman/phases/phase-6.md)); a public foreman's
+settings told to its host by [#240](https://github.com/yaunder/fffactory/issues/240),
+and its public listener and Google Workspace identity by
+[#241](https://github.com/yaunder/fffactory/issues/241)
+([plan](../roadmap/foreman-google-auth/plan.md)).

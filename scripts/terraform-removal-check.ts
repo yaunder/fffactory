@@ -3,8 +3,8 @@
  * docs/specs/worker-lifecycle.md §Terminate (remove)) judged against Terraform's own removal
  * plans, not hand-written JSON.
  *
- * Each case plans the factory root from a synthesized state (`terraform-state-fixture.ts`),
- * as `fffactory worker terminate` plans it: the recorded host keys read through the
+ * Each case plans the factory root from a synthesized state (`terraform-state-fixture.ts`), of
+ * several hosts, one, or several with a public foreman, as `fffactory worker terminate` plans it: the recorded host keys read through the
  * provisioner's `output`, factory.json without the host (`withoutHost`) projected with
  * `projectFactoryVariables` and the recorded keys less the removed one, `plan
  * -detailed-exitcode -out` with Terraform's state lock, and the saved plan read back through
@@ -15,6 +15,7 @@
  */
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import publicExample from "../examples/factory-public-foreman.json";
 import type { Provisioner, ProvisioningTarget } from "../src/application/provisioner";
 import { projectFactoryVariables } from "../src/application/project-terraform-inputs";
 import { HOST_SECRETS_POLICY, removalPlanRefusal, withoutHost } from "../src/domain/host-removal";
@@ -61,7 +62,8 @@ interface Verdict {
 
 interface RemovalCase {
   readonly title: string;
-  readonly hosts: "several" | "one";
+  /** The fixture: several hosts, one, or several with the foreman on builder-1 public. */
+  readonly hosts: "several" | "one" | "public";
   readonly key: HostKey;
   /** Another edit of factory.json, besides the removal, that the plan would carry. */
   readonly edit?: (document: Json) => Json;
@@ -173,6 +175,21 @@ const CASES: readonly RemovalCase[] = [
     changes: [POLICY_UPDATE, deletes("builder-1" as HostKey)],
     verdicts: [{ listed: "the state's", refused: moreThan("builder-1" as HostKey) }],
   },
+
+  {
+    title: "a host beside a public foreman's, its front door untouched",
+    hosts: "public",
+    key: "builder-2" as HostKey,
+    // builder-3 still holds builder-2's Paseo password, so the policy keeps it.
+    changes: [deletes("builder-2" as HostKey)],
+    verdicts: ALLOWED,
+  },
+  {
+    title: "a public foreman's host, its front door going with the foreman",
+    hosts: "public",
+    key: "builder-1" as HostKey,
+    verdicts: [{ listed: "the state's", refused: moreThan("builder-1" as HostKey) }],
+  },
 ];
 
 /** A Paseo password reference of the factory's own Region and account. */
@@ -194,11 +211,20 @@ function credentialSecrets(example: Json, factoryId: FactoryId): Json {
 
 /**
  * The fixture's factory.json: the example's, for `factoryId`, with several hosts (two with
- * their own Paseo passwords, one sharing another's) or one with its own, and every
+ * their own Paseo passwords, one sharing another's), those with the foreman on builder-1 public
+ * as `examples/factory-public-foreman.json` declares it, or one with its own, and every
  * factory-wide credential reference, which no removal may change. Every host has a password:
  * factory.json is incomplete, and never projected, without one.
  */
 export function fixtureDocument(context: RemovalCheckContext, hosts: RemovalCase["hosts"]): Json {
+  if (hosts === "public") {
+    const several = fixtureDocument(context, "several");
+    return {
+      ...several,
+      network: publicExample.network,
+      foreman: { ...(several.foreman as Json), public: publicExample.foreman.public },
+    };
+  }
   const { example, factoryId } = context;
   const [template] = example.hosts as [Json];
   const host = (key: string, secret: string) => ({
@@ -248,8 +274,14 @@ function neededSecrets(instance: FactoryInstance): string[] {
     host.paseo_password_secret === undefined ? [] : [host.paseo_password_secret],
   );
   const credentials = Object.values(instance.credentials ?? {});
+  const client = instance.foreman?.public?.identity.client_secret_secret;
   return [
-    ...new Set([instance.tailscale?.auth_key_secret ?? "", ...passwords, ...credentials]),
+    ...new Set([
+      instance.tailscale?.auth_key_secret ?? "",
+      ...passwords,
+      ...credentials,
+      ...(client === undefined ? [] : [client]),
+    ]),
   ].sort();
 }
 
@@ -406,14 +438,19 @@ export async function removalPlanProblems(
   const fixture: StateFixtureContext = { ...context.fixture, run, session, statePath, work };
   const report: string[] = [];
   const problems: string[] = [];
-  for (const hosts of ["several", "one"] as const) {
+  for (const hosts of ["several", "one", "public"] as const) {
     const instance = parsed(fixtureDocument(context, hosts));
     const projection = projectFactoryVariables(instance, []);
     if (!projection.ok) throw new Error(`The ${hosts}-host removal fixture does not project`);
     const state = await synthesizedState(fixture, `fixture-${hosts}`, { ...projection.variables });
     const outputs = await context.provisioner.output(target(context));
+    const described = {
+      several: "several hosts",
+      one: "one host",
+      public: "several hosts and a public foreman",
+    }[hosts];
     report.push(
-      `removal fixture: ${hosts === "one" ? "one host" : "several hosts"} (${String(recordedHostKeys(outputs))}), a state Terraform plans no change for`,
+      `removal fixture: ${described} (${String(recordedHostKeys(outputs))}), a state Terraform plans no change for`,
     );
     for (const removalCase of CASES.filter((each) => each.hosts === hosts)) {
       await writeFile(context.statePath, state, { mode: 0o600 });

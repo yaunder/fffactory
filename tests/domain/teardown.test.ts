@@ -113,6 +113,41 @@ describe("the guarded destroy plan (provisioning §Destroy plan)", () => {
     expect(destroyPlanRefusal(WHOLE, LISTED)).toBeUndefined();
   });
 
+  test("passes a public foreman's front door destroyed with the factory, its output deleted too", () => {
+    const endpoint = (resource: string) => {
+      const [type] = resource.split(".");
+      return change(`module.foreman_endpoint[0].${resource}`, ["delete"], {}, type);
+    };
+    const frontDoor = plan(
+      ...WHOLE.resource_changes,
+      ...[
+        "aws_lb.foreman",
+        "aws_lb_listener.https",
+        "aws_lb_listener_rule.foreman",
+        "aws_lb_target_group.foreman",
+        "aws_lb_target_group_attachment.foreman",
+        "aws_security_group.endpoint",
+        'aws_vpc_security_group_ingress_rule.https["203.0.113.0/24"]',
+        "aws_vpc_security_group_egress_rule.foreman",
+        "aws_wafv2_ip_set.sources",
+        "aws_wafv2_web_acl.foreman",
+        "aws_wafv2_web_acl_association.foreman",
+      ].map(endpoint),
+      change(
+        "module.hosts.aws_vpc_security_group_ingress_rule.foreman_public[0]",
+        ["delete"],
+        {},
+        "aws_vpc_security_group_ingress_rule",
+      ),
+      change("module.network.aws_subnet.secondary[0]", ["delete"], {}, "aws_subnet"),
+    );
+    const shown = withOutputs(frontDoor, {
+      ...DELETED_OUTPUTS,
+      foreman_endpoint_dns_name: output(["delete"]),
+    });
+    expect(destroyPlanRefusal(shown, LISTED)).toBeUndefined();
+  });
+
   test("passes reads and no-ops beside the deletes", () => {
     expect(
       destroyPlanRefusal(

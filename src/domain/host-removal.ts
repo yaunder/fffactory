@@ -43,6 +43,37 @@ export function foremanGoesWith(instance: FactoryInstance, key: HostKey): boolea
 }
 
 /**
+ * Why host `key` cannot be removed, before anything reaches AWS: it is a public foreman's host,
+ * whose front door would go with the foreman, more than the host's machine
+ * (`docs/specs/provisioning.md` §A public foreman's front door). Undefined for any other host.
+ * `removalPlanRefusal` would refuse that plan too, but as changing what factory.json's other
+ * changes do, which is not what to do next.
+ *
+ * TODO(re-evaluate when a public foreman's host must be terminated): the operator moves
+ * `foreman.host`, or takes out `foreman.public`, and applies first.
+ */
+export function publicForemanHostRefusal(
+  instance: FactoryInstance,
+  key: HostKey,
+): Refusal | undefined {
+  if (!foremanGoesWith(instance, key) || instance.foreman?.public === undefined) return undefined;
+  return refusal(
+    `Host ${key} is the public foreman's host, and removing it would take the foreman's front door with it`,
+    thenRerunWorker(
+      "terminate",
+      key,
+    )(
+      "Move `foreman.host` to another declared host in factory.json, or take out " +
+        "`foreman.public`, and run `fffactory apply`",
+    ),
+    [
+      "Terminate removes only the host's machine; the load balancer, web ACL and the rest go " +
+        "with foreman.public, by an apply of its own.",
+    ],
+  );
+}
+
+/**
  * The instance without host `key`, by own entries; every other field and host as it was. The
  * host's repository placements are its own entry's, so they go with it, and so does the foreman
  * placed on it (`foremanGoesWith`): the factory then has no foreman until the operator places

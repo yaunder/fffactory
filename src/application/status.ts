@@ -1,8 +1,9 @@
 /**
  * `fffactory status`: every declared host as the factory's EC2 instances, the operator's
- * tailnet view and the worker's own inspection show it now, and the foreman as `host foreman
- * inspect` on its host shows it. Read-only: it takes no lock, writes nothing and stores no
- * result, so an unreachable worker's release, and an unreachable foreman, are unknown.
+ * tailnet view and the worker's own inspection show it now, the foreman as `host foreman
+ * inspect` on its host shows it, and a public foreman's endpoint as the factory root's Terraform
+ * outputs name it. Read-only: it takes no lock, writes nothing and stores no result, so an
+ * unreachable worker's release, and an unreachable foreman, are unknown.
  */
 import type { AccountExpectation, CredentialSelection } from "../domain/aws-account";
 import { accountExpectation } from "../domain/aws-account";
@@ -44,6 +45,11 @@ import { inspectRepositories, type RepositoryObservation } from "./inspect-repos
 import { inspectDispatch } from "./inspect-dispatch";
 import type { DispatchInspection } from "../domain/dispatch-projection";
 import type { MachineInventorySource } from "./machine-inventory";
+import type { ForemanEndpoint } from "../domain/foreman-endpoint";
+import { stateBucketOf } from "./factory-lock";
+import { readForemanEndpoint } from "./foreman-endpoint";
+import { factoryTarget } from "./plan-factory";
+import type { Provisioner } from "./provisioner";
 import { type AccountRequirement, requireExpectedAccount } from "./require-expected-account";
 import type { TailnetPeers } from "./tailnet-peers";
 
@@ -56,6 +62,10 @@ export interface StatusDependencies {
   readonly controlPlane: ControlPlane | undefined;
   /** Digests the host projection each worker should hold. */
   readonly sha256: Sha256;
+  /** Reads the factory root's Terraform outputs, only for a public foreman's endpoint. */
+  readonly provisioner: Provisioner;
+  /** This release's Terraform tree, materialized only when the outputs are read. */
+  readonly terraformDirectory: () => Promise<string>;
 }
 
 export interface StatusRequest {
@@ -293,11 +303,38 @@ function assessRepositories(
  * The foreman as its host's status read it: none without one placed, unknown with why when its
  * host was not asked.
  */
-function foremanOf(instance: FactoryInstance, hosts: readonly HostStatus[]) {
+function foremanOf(
+  instance: FactoryInstance,
+  hosts: readonly HostStatus[],
+  endpoint: ForemanEndpoint | undefined,
+) {
   const placed = hosts.find(({ worker }) => worker.key === instance.foreman?.host);
   if (placed === undefined) return null;
   const { worker, foreman } = placed;
-  return foremanStatus(worker, foreman ?? { kind: "not_read", reason: foremanUnread(worker) });
+  const status = foremanStatus(
+    worker,
+    foreman ?? { kind: "not_read", reason: foremanUnread(worker) },
+  );
+  return endpoint === undefined ? status : { ...status, endpoint };
+}
+
+/**
+ * A public foreman's endpoint, from the factory root's Terraform outputs in the state bucket,
+ * read with no lock; undefined without one, which runs no Terraform.
+ */
+function endpointOf(
+  {
+    provisioner,
+    terraformDirectory,
+  }: Pick<StatusDependencies, "provisioner" | "terraformDirectory">,
+  instance: FactoryInstance,
+  credentials: CredentialSelection,
+): Promise<ForemanEndpoint | undefined> {
+  return readForemanEndpoint(provisioner, instance, async () => {
+    const bucket = stateBucketOf(instance, credentials);
+    if (!bucket.ok) throw new Error("factory.json does not name its state bucket");
+    return factoryTarget(bucket.bucket, await terraformDirectory());
+  });
 }
 
 /**
@@ -323,11 +360,14 @@ export async function factoryStatus(
     deps.machines.list(credentials, aws.region, factoryId),
     deps.peers.view(),
   ]);
-  const hosts = await Promise.all(
-    (instance.hosts ?? []).map((host) =>
-      hostStatus(deps, target, { inventory, view, tag, running }, instance, host),
+  const [hosts, endpoint] = await Promise.all([
+    Promise.all(
+      (instance.hosts ?? []).map((host) =>
+        hostStatus(deps, target, { inventory, view, tag, running }, instance, host),
+      ),
     ),
-  );
+    endpointOf(deps, instance, credentials),
+  ]);
   const workers = hosts.map(({ worker }) => worker);
   return {
     kind: "report",
@@ -335,7 +375,7 @@ export async function factoryStatus(
     report: statusReport(
       [ec2InventoryCheck(inventory), tailnetCheck(view)],
       workers,
-      foremanOf(instance, hosts),
+      foremanOf(instance, hosts, endpoint),
     ),
   };
 }

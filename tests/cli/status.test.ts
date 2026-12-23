@@ -22,6 +22,7 @@ import {
   verification,
 } from "../support/fake-workers";
 import type { InspectedTick } from "../../src/domain/foreman-tick";
+import { fakeProvisioner } from "../support/fake-provisioner";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
 import { MemoryLockStore } from "../support/memory-lock-store";
 import expected from "./fixtures/status-report.json";
@@ -650,6 +651,182 @@ describe("fffactory status --json", () => {
     const document = JSON.parse(out[0] ?? "");
     expect(schemaAccepts(document)).toBe(true);
     expect(document.workers.map((w: { release: string }) => w.release)).toEqual(["none", "broken"]);
+  });
+});
+
+const PUBLIC = JSON.parse(await Bun.file("examples/factory-public-foreman.json").text());
+
+describe("fffactory status, a public foreman (status §Foreman)", () => {
+  const DOMAIN = "foreman.clientco.example";
+  const TARGET = "example-foreman-1234567890.us-east-1.elb.amazonaws.com";
+  /** What builder-1 is told of its public foreman: factory.json's settings but the certificate. */
+  const { certificate_arn: _certificate, ...told } = PUBLIC.foreman.public;
+  const PUBLIC_FOREMAN = { ...B1_FOREMAN, public: told };
+
+  /** Both workers ready, the foreman public, the factory root's outputs as `output` gives them. */
+  function publicScenario(output: () => Promise<Readonly<Record<string, unknown>>>) {
+    const provisioner = fakeProvisioner({ output });
+    const transport = fakeTransport({
+      [B1]: statusAnswers(
+        readyWorker(
+          "example",
+          "builder-1",
+          "0.1.0",
+          B1_PASEO_SECRET,
+          undefined,
+          EXAMPLE_ARCHIVE,
+          PUBLIC_FOREMAN,
+        ),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        foremanReads(),
+      ),
+      [B2]: statusAnswers(
+        readyWorker("example", "builder-2", "0.1.0", B2_PASEO_SECRET, undefined, EXAMPLE_ARCHIVE),
+      ),
+    });
+    const scenario = harness(
+      store({ network: PUBLIC.network, foreman: PUBLIC.foreman }),
+      {},
+      {
+        machines: RUNNING,
+        tailnet: fakeTailnet(peers(peer(B1), peer(B2))).tailnet,
+        transport: transport.transport,
+        provisioner: provisioner.provisioner,
+      },
+    );
+    return { ...scenario, provisioner };
+  }
+  const created = async () => ({ foreman_endpoint_dns_name: TARGET });
+
+  test("shows its domain name and the CNAME target, and the CNAME to point, never judged", async () => {
+    const { context, out, provisioner } = publicScenario(created);
+    expect(await run(["status"], context)).toBe(0);
+    expect(out.slice(-6)).toEqual([
+      "Foreman: builder-1 · service active · reads 2/2 workers",
+      "  Tick: none yet · timer not enabled, inactive, no next run",
+      `  Public: ${DOMAIN} · CNAME target ${TARGET}`,
+      `  Next: Point a CNAME record for ${DOMAIN} at ${TARGET}, unless one already does: fffactory never reads or changes DNS.`,
+      "",
+      "Ready: all 2 workers are ready.",
+    ]);
+    expect(provisioner.calls.map(({ call }) => call)).toEqual(["output"]);
+  });
+
+  test("its JSON foreman carries it as public, and validates", async () => {
+    const { context, out } = publicScenario(created);
+    expect(await run(["status", "--json"], context)).toBe(0);
+    const document = JSON.parse(out[0] ?? "");
+    expect(schemaAccepts(document)).toBe(true);
+    expect(document.foreman.public).toEqual({
+      domain_name: DOMAIN,
+      state: "created",
+      target: TARGET,
+      reason: null,
+    });
+  });
+
+  test("before its load balancer exists: none yet, and apply creates it", async () => {
+    const { context, out } = publicScenario(async () => ({}));
+    expect(await run(["status"], context)).toBe(0);
+    expect(out.slice(-4, -2)).toEqual([
+      `  Public: ${DOMAIN} · no load balancer yet`,
+      "  Next: Create it with `fffactory apply`, which shows the CNAME target.",
+    ]);
+    const json = publicScenario(async () => ({}));
+    await run(["status", "--json"], json.context);
+    const document = JSON.parse(json.out[0] ?? "");
+    expect(schemaAccepts(document)).toBe(true);
+    expect(document.foreman.public).toEqual({
+      domain_name: DOMAIN,
+      state: "not_created",
+      target: null,
+      reason: null,
+    });
+  });
+
+  test("outputs it cannot read: the target unknown, with why, and the exit code unchanged", async () => {
+    const failing = async () => {
+      throw new Error("no space left on device");
+    };
+    const { context, out } = publicScenario(failing);
+    expect(await run(["status"], context)).toBe(0);
+    expect(out.slice(-3, -2)).toEqual([
+      `  Public: ${DOMAIN} · CNAME target unknown (Terraform's outputs could not be read: no space left on device)`,
+    ]);
+    const json = publicScenario(failing);
+    await run(["status", "--json"], json.context);
+    const document = JSON.parse(json.out[0] ?? "");
+    expect(schemaAccepts(document)).toBe(true);
+    expect(document.foreman.public).toEqual({
+      domain_name: DOMAIN,
+      state: "unknown",
+      target: null,
+      reason: "Terraform's outputs could not be read: no space left on device",
+    });
+  });
+
+  test("without one, Terraform is never asked and neither report changes", async () => {
+    const provisioner = fakeProvisioner({ output: created });
+    const scenario = () =>
+      harness(
+        store(),
+        {},
+        {
+          machines: RUNNING,
+          tailnet: fakeTailnet(peers(peer(B1), peer(B2))).tailnet,
+          transport: ready().transport,
+          provisioner: provisioner.provisioner,
+        },
+      );
+    const human = scenario();
+    expect(await run(["status"], human.context)).toBe(0);
+    expect(human.out.slice(-4)).toEqual([
+      "Foreman: builder-1 · service active · reads 2/2 workers",
+      "  Tick: none yet · timer not enabled, inactive, no next run",
+      "",
+      "Ready: all 2 workers are ready.",
+    ]);
+    const json = scenario();
+    expect(await run(["status", "--json"], json.context)).toBe(0);
+    expect(Object.keys(JSON.parse(json.out[0] ?? "").foreman)).toEqual([
+      "key",
+      "hostname",
+      "state",
+      "service",
+      "reason",
+      "targets",
+      "tick",
+    ]);
+    expect(provisioner.calls).toEqual([]);
+  });
+
+  test("the schema refuses a public endpoint that breaks its rules", () => {
+    const foreman = {
+      key: "builder-1",
+      hostname: B1,
+      state: "inspected",
+      service: "active",
+      reason: null,
+      targets: [],
+      tick: null,
+    };
+    const accepts = (endpoint: unknown) =>
+      schemaAccepts({ ...expected, foreman: { ...foreman, public: endpoint } });
+    const createdEndpoint = { domain_name: DOMAIN, state: "created", target: TARGET, reason: null };
+    expect(accepts(createdEndpoint)).toBe(true);
+    expect(accepts({ ...createdEndpoint, target: null })).toBe(false);
+    expect(accepts({ ...createdEndpoint, reason: "x" })).toBe(false);
+    const notCreated = { domain_name: DOMAIN, state: "not_created", target: null, reason: null };
+    expect(accepts(notCreated)).toBe(true);
+    expect(accepts({ ...notCreated, target: TARGET })).toBe(false);
+    const unknown = { domain_name: DOMAIN, state: "unknown", target: null, reason: "x" };
+    expect(accepts(unknown)).toBe(true);
+    expect(accepts({ ...unknown, reason: null })).toBe(false);
+    expect(accepts({ ...unknown, target: TARGET })).toBe(false);
+    expect(accepts({ ...createdEndpoint, state: "resolved" })).toBe(false);
   });
 });
 

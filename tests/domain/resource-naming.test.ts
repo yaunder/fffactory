@@ -4,9 +4,11 @@ import {
   archiveBucketName,
   carriesFactoryId,
   FACTORY_ID_TAG,
+  foremanEndpointName,
   HOST_KEY_TAG,
   hostName,
   namespaced,
+  secondarySubnetName,
   stateBucketSuffix,
 } from "../../src/domain/resource-naming";
 
@@ -39,13 +41,39 @@ describe("resource naming (provisioning §Resources and namespacing)", () => {
   });
 
   test("two generated factory IDs never share a name", () => {
-    const suffixes = ["vpc", "igw", "public", "hosts-", "host", "read-secrets", "builder-1"];
+    const suffixes = [
+      "vpc",
+      "igw",
+      "public",
+      "public-2",
+      "hosts-",
+      "host",
+      "read-secrets",
+      "foreman",
+      "builder-1",
+    ];
     const a = factory("fff-aaaa1111");
     const b = factory("fff-bbbb2222");
     const namesOf = (id: FactoryId) => new Set(suffixes.map((suffix) => namespaced(id, suffix)));
     const shared = [...namesOf(a)].filter((name) => namesOf(b).has(name));
     expect(shared).toEqual([]);
     for (const name of namesOf(a)) expect(carriesFactoryId(name, b)).toBe(false);
+  });
+
+  describe("a public foreman's names, reserved (instance-configuration §Public foreman)", () => {
+    test("its load balancer, target group and web ACL are the factory ID and foreman", () => {
+      expect(foremanEndpointName(factory("fff-k3x9q2ab"))).toBe("fff-k3x9q2ab-foreman");
+    });
+
+    test("they fit a load balancer's and a target group's 32 characters for every factory ID", () => {
+      const name = foremanEndpointName(factory("a".repeat(20)));
+      expect(name.length).toBeLessThanOrEqual(32);
+      expect(carriesFactoryId(name, factory("a".repeat(20)))).toBe(true);
+    });
+
+    test("the second public subnet is the first's name and 2", () => {
+      expect(secondarySubnetName(factory("fff-k3x9q2ab"))).toBe("fff-k3x9q2ab-public-2");
+    });
   });
 
   test("the state bucket's suffix is what follows the factory ID and a hyphen", () => {

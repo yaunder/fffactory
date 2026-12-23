@@ -16,8 +16,11 @@ unknown release: there is no last-known value to show. Its only calls are STS
 `fffactory host inspect --json` plus, for an active release, `fffactory host
 repositories --json`, the activator's `dispatch inspect` and then its
 `control-plane activity` on each reachable worker over SSH
-([host protocol](host-protocol.md)), and on the foreman's host `fffactory host
-foreman inspect --json` ([§Foreman](#foreman)). Dispatch and activity go through the
+([host protocol](host-protocol.md)), on the foreman's host `fffactory host
+foreman inspect --json` ([§Foreman](#foreman)), and, only for a public foreman,
+the managed Terraform's `init` and `output -json` against the factory root's
+state in the state bucket ([§A public foreman](#a-public-foreman)), which take
+no state lock. Dispatch and activity go through the
 worker's activator, which runs one operation at a time, so activity is read
 once dispatch has been. Status never runs the work inspection, which can hold
 the activator for minutes ([worker lifecycle §Inspect](worker-lifecycle.md#inspect)
@@ -142,6 +145,44 @@ to fail ([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-fo
 which names the tailnet grant it needs. Without a foreman placed, nothing is
 asked and the report says `none placed`.
 
+### A public foreman
+
+With `foreman.public` declared, status also shows the endpoint the client
+team reaches: `domain_name` and its load balancer's DNS name, the target of the
+CNAME the operator creates
+([provisioning §A public foreman's front door](provisioning.md#a-public-foremans-front-door)),
+read from the factory root's `foreman_endpoint_dns_name` output with the
+managed Terraform, from this release's Terraform tree, installing Terraform on
+first use as plan does ([provisioning §Managed Terraform](provisioning.md#managed-terraform)).
+It is read at the same time as the workers, whether or not the foreman's host is
+reached (`readForemanEndpoint`, `src/application/foreman-endpoint.ts`;
+`foremanEndpointOf`, `src/domain/foreman-endpoint.ts`):
+
+| Output | Endpoint | Shown |
+| --- | --- | --- |
+| A DNS name | `created` | `Public: DOMAIN · CNAME target TARGET`, then `Next: Point a CNAME record for DOMAIN at TARGET, unless one already does: fffactory never reads or changes DNS.` |
+| Null, or no such output: no state yet, or a state from before the load balancer | `not_created` | `Public: DOMAIN · no load balancer yet`, then ``Next: Create it with `fffactory apply`, which shows the CNAME target.`` |
+| Anything else, such as a URL or an address | `unknown` | `Public: DOMAIN · CNAME target unknown (Terraform's foreman_endpoint_dns_name output is not a DNS name)` |
+| The outputs could not be read: Terraform failed, or its tree could not be materialized | `unknown` | `Public: DOMAIN · CNAME target unknown (Terraform's outputs could not be read: REASON)`, REASON fffactory's own words, followed by `; its diagnostics are in PATH` when Terraform's standard error was kept ([provisioning §Diagnostics](provisioning.md#diagnostics)) |
+
+A DNS name is the domain-name rule factory.json applies to `domain_name`,
+compared without case: anything else is never printed, since it would become
+the operator's CNAME. Status never resolves DNS and never says whether the
+CNAME exists: it asks for it every time, unless it already does. The endpoint
+is reported, never judged, like the foreman: it never changes a worker's
+status, the report's status or the exit code. Without `foreman.public`,
+Terraform is never run and nothing of it is shown: the report is what it was.
+
+```text
+Foreman: builder-1 · service active · reads 2/2 workers
+  Tick: none yet · timer not enabled, inactive, no next run
+  Public: foreman.clientco.example · CNAME target example-foreman-1234567890.us-east-1.elb.amazonaws.com
+  Next: Point a CNAME record for foreman.clientco.example at example-foreman-1234567890.us-east-1.elb.amazonaws.com, unless one already does: fffactory never reads or changes DNS.
+```
+
+The `Public:` line and its `Next:` follow the foreman's other lines, under an
+unknown foreman too.
+
 ## Readiness
 
 A worker's own document is judged against factory.json
@@ -264,7 +305,8 @@ such as `unknown (its release predates fffactory's agent states)`.
 
 After the workers, one `Foreman:` line: its host's key, its service and how
 many of the workers its configuration names it reads; then one `Tick:` line;
-then each worker it cannot read, unknown with why:
+then each worker it cannot read, unknown with why; then, for a public foreman,
+its `Public:` line and what it leaves to do ([§A public foreman](#a-public-foreman)):
 
 ```text
 Foreman: builder-1 · service active · reads 1/2 workers
@@ -349,7 +391,11 @@ nothing else. Its structure is published as
   `none`, `recorded` or `unreadable`; `outcome`, `started` and `finished`,
   null unless recorded; `reason`, why an unreadable record could not be read,
   else null) and `timer` (`enabled`, true, false or null; `active`; `next`, its
-  next run or null) ([§Foreman](#foreman)).
+  next run or null) ([§Foreman](#foreman)); and, only for a public foreman,
+  `public`: `domain_name`, `state` (`created`, `not_created` or `unknown`),
+  `target`, the load balancer's DNS name, null unless created, and `reason`,
+  null unless unknown ([§A public foreman](#a-public-foreman)). Absent
+  without one, so a report without one is unchanged.
 
 `next_action` is `null` exactly when `status` is `ready`. Adding a field, a
 check or a worker state keeps `schema_version`; consumers ignore what they do
@@ -357,8 +403,9 @@ not know. Removing, renaming or redefining a field needs a new version. The
 worker status `stopped` is such an addition
 ([#7](https://github.com/yaunder/fffactory/issues/7)), and so are `activity`
 ([#101](https://github.com/yaunder/fffactory/issues/101)), `foreman`
-([#201](https://github.com/yaunder/fffactory/issues/201)) and its `tick`
-([#218](https://github.com/yaunder/fffactory/issues/218)). Version 2 redefined an
+([#201](https://github.com/yaunder/fffactory/issues/201)), its `tick`
+([#218](https://github.com/yaunder/fffactory/issues/218)) and its `public`
+([#243](https://github.com/yaunder/fffactory/issues/243)). Version 2 redefined an
 enrollment `next_action`'s `login` as nullable, for delivered accounts, and
 dropped the tailnet-policy caveat from its `summary`
 ([#70](https://github.com/yaunder/fffactory/issues/70)). This deliberately
@@ -370,14 +417,18 @@ the report's top-level `status`, whose enum stays `ready`, `not_ready` and
 ### What status never prints
 
 Configuration values other than the factory ID, a key that passed its format
-check, `aws.account_id` and `aws.region`; the Tailscale tag is named only as
+check, `aws.account_id`, `aws.region` and a public foreman's
+`foreman.public.domain_name`, a validated domain name that DNS and its
+certificate publish anyway; the Tailscale tag is named only as
 `tailscale.tag`. Tool output: not `tailscale`'s (it describes other devices),
 not `ssh`'s standard error, not a worker's output that failed to parse. AWS or
 SDK messages. It prints hostnames it derived, instance IDs, EC2 states, release
 versions and digests the worker reported after validation, and the reasons
 `host foreman inspect` reports, in fffactory's words on the worker side and
-validated by the CLI side as one line of printable text. Never the last tick's
-summary or why it was skipped or failed.
+validated by the CLI side as one line of printable text, and a public
+foreman's load balancer DNS name once it passed the domain-name rule. Never the
+last tick's summary or why it was skipped or failed, and never Terraform's
+output text or standard error, whose diagnostics file it names.
 
 ## Layer mapping
 
@@ -386,11 +437,13 @@ summary or why it was skipped or failed.
 | Domain | `src/domain/status.ts` | Machines and the EC2 inventory, worker inspections, facts and verdicts (`WorkerState`, with `stopped`); the inventory checks; `machineVerdict`, `stoppedWorkers`, `poweredDownWorkers` (the resize guard's stopped or stopping workers), `locateWorker`, `readinessVerdict`, `inspectionVerdict`; `SUPPORTED_BASE`, `MIN_AVAILABLE_BYTES`; the report, a stopped worker counted ready. Pure. |
 | Domain | `src/domain/status.ts` | The foreman as status reports it (`ForemanStatus`, `foremanStatus`) and why it was not asked (`foremanUnread`); the report carrying it, never judged by it. Pure. |
 | Domain | `src/domain/control-plane.ts` | `agentActivity`: a worker's agents as status reports them. Pure. |
+| Domain | `src/domain/foreman-endpoint.ts` | A public foreman's endpoint from the factory root's outputs (`ForemanEndpoint`, `foremanEndpointOf`, `endpointUnread`, `FOREMAN_ENDPOINT_OUTPUT`), carried on `ForemanStatus.endpoint`. Pure. |
+| Application | `src/application/foreman-endpoint.ts` | `readForemanEndpoint`: the outputs through `Provisioner.output` at the factory root (`factoryTarget`), a failure the endpoint unknown with why; nothing without a public foreman. Shared with apply. |
 | Application | `src/application/status.ts` | `factoryStatus`: completeness, the account check, the inventories, each worker, its agents read through `readAgents` (`src/application/control-plane.ts`) once dispatch has been, and on the foreman's host the foreman's inspection through `inspectForeman` (`src/application/inspect-foreman.ts`) beside its repositories and dispatch. |
 | Application | `src/application/inspect-dispatch.ts` | Reads dispatch through the fixed activator operation. |
 | Application | `src/application/machine-inventory.ts` | The `MachineInventorySource` port. |
 | Infrastructure | `src/infrastructure/ec2-inventory.ts` | `ec2MachineInventory` over `DescribeInstances` (AWS SDK for JavaScript v3), paged, within one deadline; also teardown's tagged VPC listing over `DescribeVpcs` ([provisioning §Tagged VPCs](provisioning.md#tagged-vpcs)). |
-| CLI adapter | `src/cli/commands/status.ts` | Arguments, the refusals, the human and JSON reports, the exit code; the `Agents:` line laid out by `src/cli/presentation/agents.ts`, the `Foreman:` lines by `src/cli/presentation/foreman.ts`. |
+| CLI adapter | `src/cli/commands/status.ts` | Arguments, the refusals, the human and JSON reports, the exit code, this release's Terraform tree for a public foreman's outputs (`terraformDirectory`, `src/cli/commands/planning.ts`); the `Agents:` line laid out by `src/cli/presentation/agents.ts`, the `Foreman:` lines and the `Public:` line by `src/cli/presentation/foreman.ts`. |
 
 Tests: `tests/domain/status.test.ts` (every finding and its order, a drifted
 configuration, every install record state, a running one that may still be
@@ -419,7 +472,15 @@ plane never asked; an outdated worker's and a missing control plane's reason;
 the foreman inspected on its host beside its repositories and dispatch, a
 target it cannot read unknown with why and the report still ready, none placed
 and no host asked, its host offline, stopped or without a release reading
-unknown and never asked, and an inspection not had unknown in fffactory's words),
+unknown and never asked, and an inspection not had unknown in fffactory's words;
+a public foreman's endpoint read once from the factory root's outputs at the
+state bucket, created, not created yet, and unknown with why and its
+diagnostics file, or with its Terraform tree unmaterialized, the report still
+ready, shown though its host was not reached, and without one Terraform never
+asked and no endpoint),
+`tests/domain/foreman-endpoint.test.ts` (the output's name, a DNS name the
+target, AWS's capitals kept, null or absent not created, anything else unknown
+and never printed),
 `tests/application/inspect-dispatch.test.ts` (the fixed dispatch inspection
 command, exit-status agreement, and fail-closed handling of untrusted answers),
 `tests/infrastructure/ec2-inventory.test.ts` (stubbed calls, and the real SDK
@@ -435,7 +496,11 @@ attention still exiting 2; the `Foreman:` lines and the JSON `foreman` against
 the schema, a target unknown with why, an inspection not had, none placed, and
 the schema refusing a `foreman` or its `tick` that breaks its rules; the
 `Tick:` line and the JSON `tick` for a failed tick, exit 0, for an older
-inspection without it and for a record it cannot read), and `tests/cli/status-executable.test.ts` (the
+inspection without it and for a record it cannot read; a public foreman's
+`Public:` line and its `Next:`, created, not created and unknown, each exiting
+0, its JSON `public` against the schema, the schema refusing one that breaks
+its rules, and, without one, Terraform never asked and both reports as they
+were), and `tests/cli/status-executable.test.ts` (the
 spawned executable with stand-in `tailscale` and `ssh` on a private PATH, STS
 and EC2 stubs: an offline worker exits 2 with an unknown release and is never
 connected to; a device with the worker's name but not the factory's tag exits
@@ -445,7 +510,9 @@ foreman inspected as `fffactory-admin`, its tick carried; one without a release 
 `tests/cli/presentation/agents.test.ts` (the `Agents:` line) and
 `tests/cli/presentation/foreman.test.ts` (the `Foreman:` lines and the `Tick:`
 line: each outcome, none yet, an unreadable record, a timer unknown or not
-enabled, before the workers it cannot read, and an inspection without it).
+enabled, before the workers it cannot read, and an inspection without it; the
+`Public:` line and its `Next:` for each endpoint state, under an unknown
+foreman too).
 
 Introduced by v2 epic E2 ([phase 2](../roadmap/fffactory-v2-roadmap/phases/phase-2.md)), with the
 configuration comparison, install record and enrollment; the `stopped` verdict by
@@ -455,4 +522,6 @@ agents by [#101](https://github.com/yaunder/fffactory/issues/101); the foreman b
 [#201](https://github.com/yaunder/fffactory/issues/201)
 ([foreman phase 4](../roadmap/factory-foreman/phases/phase-4.md)); its tick by
 [#218](https://github.com/yaunder/fffactory/issues/218)
-([foreman phase 6](../roadmap/factory-foreman/phases/phase-6.md)).
+([foreman phase 6](../roadmap/factory-foreman/phases/phase-6.md)); a public
+foreman's endpoint by [#243](https://github.com/yaunder/fffactory/issues/243)
+([decision 0004](../decisions/0004-public-foreman.md)).

@@ -11,6 +11,7 @@ import type { FactoryApply } from "../../application/apply-factory";
 import type { WorkerProgress } from "../../application/apply-workers";
 import { type DispatchGate, dispatchNextActions } from "../../domain/dispatch-readiness";
 import type { ForemanVerification } from "../../domain/foreman";
+import type { ForemanEndpoint } from "../../domain/foreman-endpoint";
 import type { HostKey } from "../../domain/instance";
 import { changeTally, type PlanReview } from "../../domain/plan";
 import { PASEO_CLIENTS, pendingCount } from "../../domain/readiness";
@@ -29,6 +30,7 @@ import {
   verbatim,
 } from "./blocks";
 import { fffactoryCommand, type Selection } from "./command-line";
+import { cnameSpans, endpointSpans } from "./foreman";
 import type { Style } from "./style";
 import {
   deliveredSteps,
@@ -337,6 +339,9 @@ function appliedRows(result: Applied, reporting: ApplyReporting): Routed[] {
       label: INFRASTRUCTURE,
       value: result.infrastructure === "applied" ? "applied: matches factory.json" : "no changes",
     }),
+    ...(result.endpoint === undefined
+      ? []
+      : [out({ label: "Public foreman", value: endpointSpans(result.endpoint) })]),
     ...workers,
     ...(verification?.foreman === undefined ? [] : [out(foremanRow(verification.foreman))]),
     ...(verification === undefined
@@ -523,6 +528,25 @@ function stageActions(result: Applied): Actions {
 
 const PASEO_NOTE: NextPart = { kind: "note", text: PASEO_CLIENTS };
 
+/**
+ * What a public foreman's endpoint leaves, on standard output: the CNAME to point at its load
+ * balancer, asked every time since fffactory never reads DNS; status to read a target that could
+ * not be read; nothing before its load balancer exists. None without a public foreman.
+ */
+function endpointParts(
+  endpoint: ForemanEndpoint | undefined,
+  reporting: ApplyReporting,
+): RoutedPart[] {
+  switch (endpoint?.state) {
+    case "created":
+      return onOut([step(cnameSpans(endpoint))]);
+    case "unknown":
+      return onOut([step("Read the CNAME target again with:", [command(["status"], reporting)])]);
+    default:
+      return [];
+  }
+}
+
 /** Parts on standard output, where an installed worker's enrollment always went. */
 const onOut = (parts: readonly NextPart[]): RoutedPart[] =>
   parts.map((part) => ({ stream: "out", part }));
@@ -562,7 +586,8 @@ function enrollmentParagraphs(
 
 /**
  * What an applied run leaves for the operator, as one Next block: every stage's next actions,
- * then the workers' enrollment (`enrollmentParagraphs`). Each part goes to the stream its origin
+ * then a public foreman's CNAME (`endpointParts`), then the workers' enrollment
+ * (`enrollmentParagraphs`). Each part goes to the stream its origin
  * always went to: a failed worker's next action to standard error, every other part to standard
  * output. Undefined when nothing is left.
  */
@@ -584,14 +609,17 @@ function appliedNext(result: Applied, reporting: ApplyReporting): RoutedNext | u
       : [{ key: outcome.key, enrollment }];
   });
   const installed = result.workers.some((outcome) => outcome.kind === "installed");
-  if (actions.length === 0 && enrollments.length === 0) return undefined;
-  const named = !(actions.length === 0 && enrollments.length === 1);
+  const endpoint = endpointParts(result.endpoint, reporting);
+  const others = actions.length + endpoint.length;
+  if (others === 0 && enrollments.length === 0) return undefined;
+  const named = !(others === 0 && enrollments.length === 1);
   const paragraphs: RoutedPart[][] = [
     ...(actions.length === 0 ? [] : [actions]),
+    ...(endpoint.length === 0 ? [] : [endpoint]),
     ...enrollmentParagraphs(enrollments, named, reporting),
   ];
   if (installed) paragraphs.at(-1)?.push(...onOut([PASEO_NOTE]));
-  const title = enrollmentTitle(actions.length, enrollments);
+  const title = enrollmentTitle(others, enrollments);
   return { ...(title === undefined ? {} : { title }), paragraphs };
 }
 

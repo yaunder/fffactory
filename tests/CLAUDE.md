@@ -52,7 +52,8 @@ a test sets and clears between runs, secrets the listing leaves out though they 
 (`unlisted`, as ListSecrets lags), deletions left lingering until `finishDeletion`, and
 descriptions and looks (`describe`, `exists`) that find a secret by its full or partial ARN,
 only in the Region its ARN names; and the operator prompt) and
-`support/fake-provisioner.ts` (a scripted `fakeProvisioner`, and `fakeFactoryWorld`, a
+`support/fake-provisioner.ts` (a scripted `fakeProvisioner`, its root outputs too, `statusTerraform`
+for a status that never asks Terraform, and `fakeFactoryWorld`, a
 factory whose Terraform state changes as plans apply and whose apply can be stopped part
 way, whose `archive` root creates the log archive its variables name (`ARCHIVE_ADDRESSES`,
 shown as `archiveShown` when set), which can replace a host or change its instance type in place (`resize`), and whose

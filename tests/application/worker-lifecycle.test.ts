@@ -77,7 +77,7 @@ import {
 } from "../support/factory-world";
 import type { SecretReference } from "../../src/domain/instance";
 import { MemoryLockStore } from "../support/memory-lock-store";
-import { fakeFactoryWorld, SECRETS_POLICY } from "../support/fake-provisioner";
+import { fakeFactoryWorld, SECRETS_POLICY, statusTerraform } from "../support/fake-provisioner";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
 import { MemoryPlanStore } from "../support/memory-plan-store";
 
@@ -2015,6 +2015,7 @@ describe("after terminate --keep (worker-lifecycle §Terminate (keep))", () => {
         transport: w.deps.transport,
         controlPlane: w.deps.controlPlane,
         sha256: sha256Text,
+        ...statusTerraform(),
       },
       { instance, credentials: { source: "chain" }, running: RELEASE },
     );
@@ -2272,6 +2273,7 @@ describe("fffactory worker terminate (worker-lifecycle §Terminate (remove))", (
         transport: w.deps.transport,
         controlPlane: w.deps.controlPlane,
         sha256: sha256Text,
+        ...statusTerraform(),
       },
       { instance, credentials: { source: "chain" }, running: RELEASE },
     );
@@ -2364,6 +2366,7 @@ describe("fffactory worker terminate (worker-lifecycle §Terminate (remove))", (
         transport: w.deps.transport,
         controlPlane: w.deps.controlPlane,
         sha256: sha256Text,
+        ...statusTerraform(),
       },
       { instance, credentials: { source: "chain" }, running: RELEASE },
     );
@@ -2758,6 +2761,61 @@ describe("fffactory worker terminate (worker-lifecycle §Terminate (remove))", (
     expect(shown).toMatchObject({ kind: "removal_plan", foreman: false });
     const written = JSON.parse(w.store.files[PATH] as string) as FactoryInstance;
     expect(written.foreman).toEqual(instance.foreman as NonNullable<FactoryInstance["foreman"]>);
+  });
+
+  test("a public foreman's host is refused before anything reaches AWS: move foreman.host and apply first (provisioning §A public foreman's front door)", async () => {
+    const instance: FactoryInstance = {
+      ...withAdmin(),
+      network: {
+        ...withAdmin().network,
+        secondary_availability_zone: "eu-west-2b",
+        secondary_public_subnet_cidr: "10.42.2.0/24",
+      },
+      foreman: {
+        ...(requestingDispatch(KEY).foreman as NonNullable<FactoryInstance["foreman"]>),
+        public: {
+          domain_name: "foreman.clientco.example",
+          certificate_arn:
+            "arn:aws:acm:eu-west-2:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
+          identity: {
+            kind: "google_workspace",
+            hosted_domain: "clientco.example",
+            client_id: "1234-abc.apps.googleusercontent.com",
+            client_secret_secret: paseoPassword("foreman-google-client"),
+          },
+        },
+      },
+    };
+    const w = world({ worker: CLEAN, configuration: serializeInstance(instance) });
+    expect(await terminateWorker(w.deps, removing(w, { instance }))).toEqual({
+      kind: "refused",
+      refusal: {
+        summary:
+          `Host ${KEY} is the public foreman's host, and removing it would take the foreman's ` +
+          "front door with it",
+        details: [
+          "Terminate removes only the host's machine; the load balancer, web ACL and the rest " +
+            "go with foreman.public, by an apply of its own.",
+        ],
+        nextAction:
+          "Move `foreman.host` to another declared host in factory.json, or take out " +
+          "`foreman.public`, and run `fffactory apply`, then rerun " +
+          `\`fffactory worker terminate ${KEY}\`.`,
+      },
+      operation: undefined,
+    });
+    expect(w.identity.requests).toEqual([]);
+    expect(w.lockStore.calls).toEqual([]);
+    expect(w.admin.calls).toEqual([]);
+    expect(calls(w)).toEqual([]);
+    expect(w.store.writes).toEqual([]);
+    // Keeping the host runs no Terraform, so the front door stays: --keep is not refused.
+    const kept = world({ ...TERMINATING, configuration: serializeInstance(instance) });
+    expect(await terminateWorker(kept.deps, terminating(kept, { instance }))).toMatchObject({
+      kind: "done",
+      changed: true,
+    });
+    expect(kept.store.writes).toEqual([]);
   });
 
   test("the foreman's host, factory.json changed after it was read: nothing is applied, the foreman kept", async () => {

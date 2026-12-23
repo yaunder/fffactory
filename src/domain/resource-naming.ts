@@ -23,6 +23,21 @@ export function hostName(factoryId: FactoryId, hostKey: HostKey): string {
   return namespaced(factoryId, hostKey);
 }
 
+/**
+ * A public foreman's load balancer, its target group and its WAF web ACL, each
+ * `<factory ID>-foreman`: 28 characters at most, within the 32 a load balancer's and a target
+ * group's names allow. `modules/foreman-endpoint` builds them; `just terraform-check` holds its
+ * plans to this name.
+ */
+export function foremanEndpointName(factoryId: FactoryId): string {
+  return namespaced(factoryId, "foreman");
+}
+
+/** The second public subnet's `Name` tag, `<factory ID>-public-2`, the first's being `-public`. */
+export function secondarySubnetName(factoryId: FactoryId): string {
+  return namespaced(factoryId, "public-2");
+}
+
 /** Whether `name` is in the factory's namespace: its ID, a hyphen, then at least one more character. */
 export function carriesFactoryId(name: string, factoryId: FactoryId): boolean {
   const prefix = `${factoryId}-`;

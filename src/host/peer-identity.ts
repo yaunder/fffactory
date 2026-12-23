@@ -1,11 +1,11 @@
 /**
  * Who may read the foreman (`docs/specs/foreman.md` §Authorization): the seam its MCP server asks
- * for every request, so the whole rule can be replaced at once. Today it is tailnet identity: the
- * peer, by its address, is resolved through the host's tailscaled (`PeerIdentities`, the
- * `tailscaled.ts` adapter on a host, a fake in tests); a user's device is accepted, a tagged node
- * (every worker, so every agent on one) and a peer that cannot be resolved are refused. Which
- * users reach the port at all is the operator's tailnet grant. Reasons are fffactory's words,
- * never an error's.
+ * for every request, given the whole request (its peer's address and its headers), so the whole
+ * rule can be replaced at once. Today it is tailnet identity: the peer, by its address alone, is
+ * resolved through the host's tailscaled (`PeerIdentities`, the `tailscaled.ts` adapter on a host,
+ * a fake in tests); a user's device is accepted, a tagged node (every worker, so every agent on
+ * one) and a peer that cannot be resolved are refused. Which users reach the port at all is the
+ * operator's tailnet grant. Reasons are fffactory's words, never an error's.
  */
 
 /** A peer as the tailnet knows it: a user's device, a tagged node, or not known. */
@@ -20,22 +20,36 @@ export interface PeerIdentities {
   whois(address: string): Promise<PeerIdentity>;
 }
 
-/** Whether a request may read the foreman: the accepted user, or why it is refused. */
+/**
+ * Whether a request may read the foreman: the accepted user, or why it is refused. A refusal is
+ * `unauthenticated` when the request presents no identity at all, which a listener offering
+ * sign-in answers with its challenge (401) rather than a refusal (403).
+ */
 export type Authorization =
   | { readonly ok: true; readonly login: string }
-  | { readonly ok: false; readonly reason: string };
+  | { readonly ok: false; readonly reason: string; readonly unauthenticated?: true };
 
-/** Decides one request by its peer's address, as the socket reports it. */
-export type Authorize = (address: string | undefined) => Promise<Authorization>;
+/** One request as the seam sees it: its peer's address, as the socket reports it, and its headers. */
+export interface AuthorizationRequest {
+  readonly address: string | undefined;
+  readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+}
+
+/** Decides one request. */
+export type Authorize = (request: AuthorizationRequest) => Promise<Authorization>;
 
 const UNIDENTIFIED = "the peer could not be identified";
 
 const refused = (reason: string): Authorization => ({ ok: false, reason });
 
-/** The tailnet-identity rule over `identities`, asked afresh for every request. */
-// TODO(re-evaluate when the foreman's MCP gains a tool that acts, or a client off the operator's tailnet needs it): replace tailnet identity with a proper auth system
+/**
+ * The tailnet-identity rule over `identities`, asked afresh for every request. It decides by the
+ * peer's address alone, never a header: a forwarding header names whatever its sender likes.
+ */
+// TODO(re-evaluate when the foreman's MCP gains a tool that acts): replace tailnet identity with a proper auth system
+// TODO(re-evaluate when operators can sign in on the public listener): remove the tailnet listener
 export function tailnetAuthorization(identities: PeerIdentities): Authorize {
-  return async (address) => {
+  return async ({ address }) => {
     if (address === undefined || address === "")
       return refused(`${UNIDENTIFIED} (its address is unknown)`);
     let identity: PeerIdentity;

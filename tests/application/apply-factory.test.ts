@@ -624,6 +624,143 @@ describe("fffactory apply (plan-apply §Apply)", () => {
   });
 });
 
+describe("a public foreman's endpoint (plan-apply §What apply prints)", () => {
+  const DOMAIN = "foreman.clientco.example";
+  const DNS_NAME = "fff-abcd1234-foreman-1234567890.eu-west-2.elb.amazonaws.com";
+  /** builder-1 with the foreman placed on it, public at `DOMAIN`. */
+  const publicFactory = () => {
+    const declared = declaring("builder-1");
+    return {
+      ...declared,
+      network: {
+        ...declared.network,
+        secondary_availability_zone: "eu-west-2b",
+        secondary_public_subnet_cidr: "10.42.2.0/24",
+      },
+      foreman: {
+        host: "builder-1" as HostKey,
+        public: {
+          domain_name: DOMAIN,
+          certificate_arn:
+            "arn:aws:acm:eu-west-2:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
+          identity: {
+            kind: "google_workspace" as const,
+            hosted_domain: "clientco.example",
+            client_id: "123456789012-abc.apps.googleusercontent.com",
+            client_secret_secret:
+              "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-abcd1234/foreman-google-client-AbCdEf" as never,
+          },
+        },
+      },
+    };
+  };
+  const calls = (terraform: ReturnType<typeof applying>["terraform"]) =>
+    terraform.calls.map(({ call, request }) => `${call} ${request.configuration.root}`);
+
+  test("read from the factory root's outputs after the infrastructure stage, and carried", async () => {
+    const { deps, terraform } = applying();
+    terraform.world.outputs = { foreman_endpoint_dns_name: DNS_NAME };
+    const result = await applyFactory(deps, applyRequest({ instance: publicFactory() }));
+    expect(result).toMatchObject({
+      kind: "applied",
+      infrastructure: "applied",
+      endpoint: { domainName: DOMAIN, state: "created", target: DNS_NAME },
+    });
+    expect(calls(terraform)).toEqual([
+      "output factory",
+      "plan factory",
+      "showPlan factory",
+      "applyPlan factory",
+      "output factory",
+    ]);
+    expect(terraform.calls.at(-1)?.request).toMatchObject({
+      configuration: TARGET,
+      backend: { bucket: BUCKET },
+    });
+  });
+
+  test("read though the infrastructure did not change, so every apply shows it", async () => {
+    const { deps, terraform } = applying({ hosts: ["builder-1"] });
+    terraform.world.outputs = { host_keys: ["builder-1"], foreman_endpoint_dns_name: DNS_NAME };
+    const rerun = await applyFactory(deps, applyRequest({ instance: publicFactory() }));
+    expect(terraform.calls.some(({ call }) => call === "applyPlan")).toBe(false);
+    expect(rerun).toMatchObject({
+      kind: "applied",
+      infrastructure: "unchanged",
+      endpoint: { state: "created", target: DNS_NAME },
+    });
+  });
+
+  test("outputs it cannot read leave it unknown, with why; the apply is not failed for it", async () => {
+    const { deps, terraform } = applying({ hosts: ["builder-1"] });
+    terraform.world.outputs = { host_keys: ["builder-1"] };
+    const reading = deps.provisioner;
+    let outputs = 0;
+    const result = await applyFactory(
+      {
+        ...deps,
+        provisioner: {
+          ...reading,
+          output: async (request) => {
+            outputs += 1;
+            if (outputs > 1) throw new Error("`terraform output` exited with status 1");
+            return reading.output(request);
+          },
+        },
+      },
+      applyRequest({ instance: publicFactory() }),
+    );
+    expect(result).toMatchObject({
+      kind: "applied",
+      endpoint: {
+        domainName: DOMAIN,
+        state: "unknown",
+        reason: "Terraform's outputs could not be read: `terraform output` exited with status 1",
+      },
+    });
+  });
+
+  test("an interrupt while it is read keeps the lock and the record, and installs nothing", async () => {
+    const { deps, terraform, signal, lockStore, fleet } = applying();
+    terraform.world.outputs = { foreman_endpoint_dns_name: DNS_NAME };
+    const reading = deps.provisioner;
+    let outputs = 0;
+    const result = await applyFactory(
+      {
+        ...deps,
+        provisioner: {
+          ...reading,
+          output: async (request) => {
+            outputs += 1;
+            if (outputs > 1) signal.interrupted = true;
+            return reading.output(request);
+          },
+        },
+      },
+      applyRequest({ instance: publicFactory() }),
+    );
+    expect(result).toMatchObject({ kind: "interrupted", locked: true });
+    expect(lockStore.locks.size).toBe(1);
+    expect(fleet.transport.calls).toEqual([]);
+  });
+
+  test("without a public foreman, no output is read after the plan's, and none is carried", async () => {
+    const { deps, terraform } = applying({ hosts: ["builder-1"] });
+    const result = await applyFactory(
+      deps,
+      applyRequest({ instance: declaring("builder-1", "builder-2") }),
+    );
+    expect(result.kind).toBe("applied");
+    expect(result).not.toHaveProperty("endpoint");
+    expect(calls(terraform)).toEqual([
+      "output factory",
+      "plan factory",
+      "showPlan factory",
+      "applyPlan factory",
+    ]);
+  });
+});
+
 describe("a stopped worker (plan-apply §Stopped workers)", () => {
   const STOPPED_B2 = {
     kind: "machines" as const,

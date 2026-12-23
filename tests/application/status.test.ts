@@ -19,7 +19,9 @@ import { INSPECT_REPOSITORIES_COMMAND } from "../../src/domain/repository-placem
 import type { MachineInventory, WorkerStatus } from "../../src/domain/status";
 import type { PeerView } from "../../src/domain/tailnet";
 import { INSPECT_WORK_COMMAND } from "../../src/domain/work-inspection";
+import { ProvisioningFailed } from "../../src/application/provisioner";
 import { fakeCallerIdentity } from "../support/doctor-fakes";
+import { fakeProvisioner } from "../support/fake-provisioner";
 import { agentsIn, fakeControlPlane } from "../support/fake-control-plane";
 import {
   type Answer,
@@ -64,6 +66,16 @@ function instance(overrides: Record<string, unknown> = {}): FactoryInstance {
   return parsed.instance;
 }
 
+/** This release's Terraform tree, as the CLI materializes it. */
+const TERRAFORM = "/cache/releases/0.1.0/terraform";
+const PUBLIC_EXAMPLE = JSON.parse(await Bun.file("examples/factory-public-foreman.json").text());
+const DOMAIN = "foreman.clientco.example";
+const TARGET = "example-foreman-1234567890.us-east-1.elb.amazonaws.com";
+
+/** The two-host factory with its foreman public, as `examples/factory-public-foreman.json`. */
+const publicInstance = () =>
+  instance({ network: PUBLIC_EXAMPLE.network, foreman: PUBLIC_EXAMPLE.foreman });
+
 const BOTH_RUNNING: MachineInventory = {
   kind: "machines",
   machines: [
@@ -100,6 +112,7 @@ function world({
   caller,
   sha256 = FAKE_SHA256,
   agents = agentsIn("finished"),
+  output,
 }: {
   inventory?: MachineInventory;
   view?: PeerView;
@@ -107,12 +120,15 @@ function world({
   caller?: CallerObservation;
   sha256?: (text: string) => string;
   agents?: AgentsObservation;
+  /** The factory root's Terraform outputs, or their failure; none unless given. */
+  output?: () => Promise<Readonly<Record<string, unknown>>>;
 } = {}) {
   const identity = fakeCallerIdentity(caller);
   const machines = fakeMachineInventory(inventory);
   const tailnet = fakeTailnet(view);
   const transport = fakeTransport(script);
   const controlPlane = fakeControlPlane("healthy", agents);
+  const provisioner = fakeProvisioner(output === undefined ? {} : { output });
   const deps: StatusDependencies = {
     identity: identity.identity,
     machines: machines.machines,
@@ -120,8 +136,10 @@ function world({
     transport: transport.transport,
     controlPlane: controlPlane.controlPlane,
     sha256,
+    provisioner: provisioner.provisioner,
+    terraformDirectory: async () => TERRAFORM,
   };
-  return { deps, identity, machines, tailnet, transport, controlPlane };
+  return { deps, identity, machines, tailnet, transport, controlPlane, provisioner };
 }
 
 async function report(deps: StatusDependencies, of: FactoryInstance = instance()) {
@@ -711,6 +729,92 @@ describe("factory status", () => {
       targets: null,
     });
     expect(byKey(result.workers)["builder-1"]?.status).toBe("ready");
+  });
+
+  test("a public foreman's CNAME target is the factory root's Terraform output, never judged", async () => {
+    const { deps, provisioner } = world({
+      output: async () => ({
+        host_keys: ["builder-1", "builder-2"],
+        foreman_endpoint_dns_name: TARGET,
+      }),
+    });
+    const { report: result } = await report(deps, publicInstance());
+    expect(result.foreman?.endpoint).toEqual({
+      domainName: DOMAIN,
+      state: "created",
+      target: TARGET,
+    });
+    expect(result.status).toBe("ready");
+    // Read once, from the factory root with its state in the state bucket, as plan reads it.
+    expect(provisioner.calls).toEqual([
+      {
+        call: "output",
+        request: {
+          configuration: { directory: TERRAFORM, root: "factory" },
+          credentials: { source: "chain" },
+          region: "us-east-1",
+          backend: { bucket: "example-fffactory-state-123456789012" },
+        },
+      },
+    ]);
+  });
+
+  test("before its load balancer exists, a public foreman's endpoint is not created yet", async () => {
+    const { deps } = world({ output: async () => ({}) });
+    expect((await report(deps, publicInstance())).report.foreman?.endpoint).toEqual({
+      domainName: DOMAIN,
+      state: "not_created",
+    });
+  });
+
+  test("outputs that cannot be read leave the endpoint unknown, with why and where the diagnostics are", async () => {
+    const failing = world({
+      output: async () => {
+        throw new ProvisioningFailed(
+          "`terraform init` exited with status 1",
+          "/cache/terraform/diagnostics/20261221T120000Z-init-Ab12Cd.log",
+        );
+      },
+    });
+    const { report: result } = await report(failing.deps, publicInstance());
+    expect(result.foreman?.endpoint).toEqual({
+      domainName: DOMAIN,
+      state: "unknown",
+      reason:
+        "Terraform's outputs could not be read: `terraform init` exited with status 1; its diagnostics are in /cache/terraform/diagnostics/20261221T120000Z-init-Ab12Cd.log",
+    });
+    expect(result.status).toBe("ready");
+    const unmaterialized = world();
+    const outcome = await factoryStatus(
+      { ...unmaterialized.deps, terraformDirectory: () => Promise.reject(new Error("no space")) },
+      { instance: publicInstance(), credentials: { source: "chain" }, running: "0.1.0" as Release },
+    );
+    if (outcome.kind !== "report") throw new Error(outcome.kind);
+    expect(outcome.report.foreman?.endpoint).toEqual({
+      domainName: DOMAIN,
+      state: "unknown",
+      reason: "Terraform's outputs could not be read: no space",
+    });
+  });
+
+  test("a public foreman's endpoint is shown though its host was not reached", async () => {
+    const { deps } = world({
+      view: peers(peer(B1, { online: false }), peer(B2)),
+      output: async () => ({ foreman_endpoint_dns_name: TARGET }),
+    });
+    expect((await report(deps, publicInstance())).report.foreman).toMatchObject({
+      state: "unknown",
+      endpoint: { state: "created", target: TARGET },
+    });
+  });
+
+  test("without a public foreman Terraform is never asked, and the foreman has no endpoint", async () => {
+    const { deps, provisioner } = world({
+      output: async () => ({ foreman_endpoint_dns_name: TARGET }),
+    });
+    const { report: result } = await report(deps);
+    expect(result.foreman).not.toHaveProperty("endpoint");
+    expect(provisioner.calls).toEqual([]);
   });
 
   test("a worker SSH cannot reach has an unknown release", async () => {

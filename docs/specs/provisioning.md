@@ -244,12 +244,13 @@ account, Region and tailnet (D5), so every factory keeps to its own namespace.
 
 | Module | Holds |
 | --- | --- |
-| `factory/` (root) | The factory: `network`, `host-identity` and `hosts`, and the current Amazon Linux 2023 x86-64 image from the public SSM parameter `/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64`. Its state lives in the S3 backend: the bucket comes from the backend settings, the key is `factory/terraform.tfstate`, encrypted, with S3 native locking (`use_lockfile`). |
+| `factory/` (root) | The factory: `network`, `host-identity`, `hosts` and, for a [public foreman](#a-public-foremans-front-door) alone, `foreman-endpoint`, and the current Amazon Linux 2023 x86-64 image from the public SSM parameter `/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64`. Its state lives in the S3 backend: the bucket comes from the backend settings, the key is `factory/terraform.tfstate`, encrypted, with S3 native locking (`use_lockfile`). |
 | `backend/` (root) | The state bucket's definition, `state-bucket`, planned and applied only by [backend bootstrap](#backend-bootstrap). It has no backend of its own. |
 | `archive/` (root) | The log archive's definition, `log-archive`, for a factory.json enabling it ([instance configuration §Log archive](instance-configuration.md#log-archive)). Like `backend/`, it keeps no state: each plan starts empty, so it can only create the bucket, and no command destroys it. `plan` and `apply` plan and apply it, create-only, in the infrastructure stage when the archive is missing ([Log archive readiness](#log-archive-readiness), [plan and apply §The infrastructure stage](plan-apply.md#the-infrastructure-stage)). An existing archive's settings cannot be changed through it, marked `TODO(re-evaluate when retention or bucket settings must change)` in `archive/main.tf`. |
-| `modules/network` | The factory VPC (DNS support and hostnames on), its internet gateway, one public subnet in `network.availability_zone` that assigns no public IPs by default, a route table with a default route to the gateway, and the hosts' security group: no ingress, all egress (hosts are reached over Tailscale). |
-| `modules/host-identity` | The hosts' IAM role, assumable only by EC2, its instance profile, and one inline policy allowing `secretsmanager:GetSecretValue` on exactly the workers' secret references factory.json declares (`tailscale.auth_key_secret`, `hosts[].paseo_password_secret`, `credentials.*_secret`), never the operator's Tailscale admin client. One role serves every host, so each may read every host's Paseo password and every credential reference, whichever hosts keep an account on a human's login; narrowing it is an open question ([#64](https://github.com/yaunder/fffactory/issues/64)). With the log archive enabled, a second inline policy lets each host write new objects under its own prefix of the archive bucket, and nothing else of it ([Log archive access](#log-archive-access)); without it there is no such policy. Hosts can mutate nothing else: they can neither read, overwrite nor delete the archive. |
-| `modules/hosts` | One EC2 instance per stable host key, none for a factory that declares no host: `hosts[].instance_type`, an encrypted gp3 root volume of `hosts[].root_volume_gib` deleted with the instance, a public IP, IMDSv2 only with a hop limit of 1 and instance tags in metadata, the security group and instance profile above. Its user data is the worker bootstrap, `bootstrap/user-data.sh.tftpl` rendered with the host's namespaced hostname, the Region, the Tailscale reference and tag, and the activator ([worker bootstrap](worker-bootstrap.md)). It changes neither `ami` nor `user_data` of a running host: a newer image or bootstrap template never replaces a host. |
+| `modules/network` | The factory VPC (DNS support and hostnames on), its internet gateway, one public subnet in `network.availability_zone` that assigns no public IPs by default, a route table with a default route to the gateway, and the hosts' security group: no ingress of its own, all egress (hosts are reached over Tailscale). For a public foreman alone, a second public subnet of the same shape in `network.secondary_availability_zone`, on the same route table, which only its load balancer uses. |
+| `modules/host-identity` | The hosts' IAM role, assumable only by EC2, its instance profile, and one inline policy allowing `secretsmanager:GetSecretValue` on exactly the workers' secret references factory.json declares (`tailscale.auth_key_secret`, `hosts[].paseo_password_secret`, `credentials.*_secret`, and a public foreman's `foreman.public.identity.client_secret_secret`), never the operator's Tailscale admin client. One role serves every host, so each may read every host's Paseo password, every credential reference, whichever hosts keep an account on a human's login, and a public foreman's Google client secret, whichever host the foreman is on; narrowing it is an open question ([#64](https://github.com/yaunder/fffactory/issues/64)). With the log archive enabled, a second inline policy lets each host write new objects under its own prefix of the archive bucket, and nothing else of it ([Log archive access](#log-archive-access)); without it there is no such policy. Hosts can mutate nothing else: they can neither read, overwrite nor delete the archive. |
+| `modules/hosts` | One EC2 instance per stable host key, none for a factory that declares no host: `hosts[].instance_type`, an encrypted gp3 root volume of `hosts[].root_volume_gib` deleted with the instance, a public IP, IMDSv2 only with a hop limit of 1 and instance tags in metadata, the security group and instance profile above. For a public foreman alone, one ingress rule on that security group: the foreman's public port from its load balancer's security group alone. Its user data is the worker bootstrap, `bootstrap/user-data.sh.tftpl` rendered with the host's namespaced hostname, the Region, the Tailscale reference and tag, and the activator ([worker bootstrap](worker-bootstrap.md)). It changes neither `ami` nor `user_data` of a running host: a newer image or bootstrap template never replaces a host. |
+| `modules/foreman-endpoint` | A public foreman's front door, only while factory.json declares `foreman.public` ([A public foreman's front door](#a-public-foremans-front-door)): its load balancer, listener, target group and web ACL. |
 | `bootstrap/` | Not a module: the worker bootstrap's user data template and root activator, which `modules/hosts` reads ([worker bootstrap](worker-bootstrap.md)). |
 | `modules/state-bucket` | The state bucket: public access blocked, bucket-owner-enforced ownership, SSE-S3 encryption, versioning, a policy denying any request without TLS, and `prevent_destroy`. |
 | `modules/log-archive` | The log archive bucket, in S3's account-regional namespace (`bucket_namespace = "account-regional"`): versioning, public access blocked, bucket-owner-enforced ownership, SSE-S3 encryption, attribute-based access control on (`aws_s3_bucket_abac`, so S3 evaluates `aws:ResourceTag` conditions; without it a grant conditioned on the factory-ID tag matches nothing and fails closed), a bucket policy holding only the Deny of any request without TLS, and `prevent_destroy`. It never expires anything: no lifecycle rule, no Object Lock (which could never be turned off) and no KMS key (whose deletion would leave the archive unreadable). The policy names no role, so a host role a later apply recreates needs no change to it. |
@@ -272,7 +273,7 @@ resource's own name (`src/domain/resource-naming.ts`):
 | Resource | Name |
 | --- | --- |
 | VPC, internet gateway, subnet, route table | `Name` tag `<id>-vpc`, `<id>-igw`, `<id>-public`, `<id>-public` |
-| Security group | name prefix `<id>-hosts-` (AWS appends a unique suffix), `Name` tag `<id>-hosts` |
+| Security group | name prefix `<id>-hosts-` (AWS appends a unique suffix), `Name` tag `<id>-hosts`; a public foreman's load balancer's, `<id>-foreman-` and `<id>-foreman` |
 | IAM role, instance profile | `<id>-host` |
 | The role's inline policies | `<id>-read-secrets`, and with the log archive enabled `<id>-write-archive` |
 | Host instance, and its Tailscale hostname | `Name` tag `<id>-<host key>` |
@@ -280,7 +281,10 @@ resource's own name (`src/domain/resource-naming.ts`):
 | State bucket | `state_backend.bucket`, which must start with `<id>-` ([instance configuration](instance-configuration.md#state-bucket)) |
 | Log archive bucket | `<id>-logs-<account>-<region>-an`, derived by `archiveBucketName`, in S3's account-regional namespace ([instance configuration §Log archive](instance-configuration.md#log-archive)) |
 | Factory-wide lock, its break log | Objects `<id>-lock.json` and `<id>-lock-log/…` in the state bucket ([Lock](#lock)) |
-| Secrets `fffactory secret set` creates | `<id>/tailscale-auth-key`, `<id>/tailscale-admin-client`, `<id>/<host key>/paseo-password`, `<id>/github-token`, `<id>/anthropic-api-key`, `<id>/openai-api-key`: Secrets Manager names are paths, as in `examples/factory.json` ([secrets](secrets.md)) |
+| Secrets `fffactory secret set` creates | `<id>/tailscale-auth-key`, `<id>/tailscale-admin-client`, `<id>/<host key>/paseo-password`, `<id>/github-token`, `<id>/anthropic-api-key`, `<id>/openai-api-key`, `<id>/foreman-google-client`: Secrets Manager names are paths, as in `examples/factory.json` ([secrets](secrets.md)) |
+| A public foreman's load balancer, its target group and its WAF web ACL | `<id>-foreman` each (`foremanEndpointName`, at most 28 characters, within the 32 a load balancer's and a target group's names allow) ([A public foreman's front door](#a-public-foremans-front-door)) |
+| The web ACL's IP set, and its CloudWatch metrics | `<id>-foreman-sources`; `<id>-foreman` and `<id>-foreman-<rule>` for each rule |
+| The second public subnet | `Name` tag `<id>-public-2` (`secondarySubnetName`) |
 
 The AWS provider's default tags put `fffactory:factory-id = <id>` and
 `fffactory:managed-by = fffactory` on every taggable resource; a host's
@@ -371,6 +375,97 @@ for the factory's prefix only:
 }
 ```
 
+### A public foreman's front door
+
+When factory.json declares `foreman.public`
+([instance configuration §Public foreman](instance-configuration.md#public-foreman),
+[decision 0004](../decisions/0004-public-foreman.md)), the factory root also
+builds its front door from the `public_foreman` input
+([Terraform inputs](#terraform-inputs)). Without it none of this exists, and
+the factory plans what it did before a public foreman could be declared.
+
+- **Second subnet.** `<id>-public-2`, in
+  `network.secondary_availability_zone` with
+  `network.secondary_public_subnet_cidr`, the first's shape, on its route
+  table: an Application Load Balancer needs subnets in two availability zones.
+  Only the load balancer uses it.
+- **Load balancer.** `<id>-foreman`, internet-facing, IPv4, in both public
+  subnets, its idle timeout 240 s (`FOREMAN_ENDPOINT_IDLE_TIMEOUT_S`), and
+  invalid header fields dropped. AWS requires a target's keep-alive to outlast
+  the idle timeout, or the load balancer may reuse a connection the target has
+  just closed and answer 502: the foreman's public listener keeps an idle
+  connection 300 s ([foreman §The public listener](foreman.md#the-public-listener)).
+  No MCP stream idles 240 s: fastmcp pings an open session every 5 s, and a
+  tool answers within seconds. Its security group, `<id>-foreman-`, admits
+  HTTPS (443) from each of `allowed_cidrs`, or from `0.0.0.0/0` when they are
+  absent (validation refuses an entry not written as its network address,
+  which a rule's block must be), and lets out only the foreman's public port
+  to the hosts' security group.
+- **Listener.** One, HTTPS on 443, serving `certificate_arn` with the TLS
+  policy `ELBSecurityPolicy-TLS13-1-2-Res-2021-06` (TLS 1.2 and 1.3,
+  forward-secret AEAD ciphers alone). A rule forwards `/mcp`, `/oauth/*` and
+  `/.well-known/oauth-*` to the target group; anything else is a fixed `404`.
+  There is no port 80 listener.
+- **Target group.** `<id>-foreman`: the instance of `foreman.host` on the
+  public port, 6769 (`FOREMAN_PUBLIC_PORT`), over HTTP inside the VPC
+  (`TODO(re-evaluate when traffic inside the VPC must be encrypted)`), its
+  health check `GET /health` answering `200`. Moving `foreman.host` replaces
+  the target's attachment.
+- **Hosts' security group.** One ingress rule: the public port, from the load
+  balancer's security group alone; no CIDR block. The group is every host's,
+  but only the foreman's host listens there
+  ([foreman §The public listener](foreman.md#the-public-listener)). Its
+  description still says outbound only: changing it would replace the group,
+  and every host with it.
+- **Hosts' read policy.** Gains `foreman.public.identity.client_secret_secret`,
+  which the foreman reads at start
+  ([Modules](#modules), [#64](https://github.com/yaunder/fffactory/issues/64)).
+- **WAF web ACL.** `<id>-foreman`, regional, associated with the load
+  balancer. In order: AWS's managed `AWSManagedRulesAmazonIpReputationList`,
+  `AWSManagedRulesKnownBadInputsRuleSet` and `AWSManagedRulesCommonRuleSet`,
+  each with its own actions but for the common rule set's
+  `GenericRFI_QUERYARGUMENTS` and `GenericRFI_BODY`, overridden to `count`:
+  they block a URL with an IPv4 host in a query argument or the body, and a
+  native MCP client's OAuth `redirect_uri` is one, `http://127.0.0.1:<port>/…`,
+  which the foreman accepts ([foreman §The public listener](foreman.md#the-public-listener))
+  and `/oauth/authorize`, `/oauth/register` and `/oauth/token` carry. No other
+  managed rule's action is overridden. Then a rate-based rule blocking a source past 1000
+  requests in 5 minutes; then an allow of the admitted sources, the IP set
+  `<id>-foreman-sources`, before the default action, block. The IP set holds
+  `allowed_cidrs`, or every IPv4 address when they are absent, as
+  `0.0.0.0/1` and `128.0.0.0/1` (WAF takes no `/0`, so validation refuses
+  one in `allowed_cidrs`), so changing
+  `allowed_cidrs` updates it in place. CloudWatch metrics and sampled
+  requests are on; neither the web ACL nor the load balancer logs requests
+  (`TODO(re-evaluate when an incident needs request forensics)`).
+- **Output.** `foreman_endpoint_dns_name`: the load balancer's DNS name, the
+  target of the operator's CNAME for `domain_name`; null without a public
+  foreman. Apply reads it after its infrastructure stage and status reads it
+  for a public foreman, each showing it with the CNAME to point
+  ([plan-apply §What apply prints](plan-apply.md#what-apply-prints),
+  [status §A public foreman](status.md#a-public-foreman)). fffactory manages
+  no DNS and issues no certificate, and never asks whether the CNAME exists.
+
+Teardown's guarded destroy plan destroys it all with the factory
+([Destroy plan](#destroy-plan)). `worker terminate` of the foreman's host
+would take the foreman, its front door with it, out of factory.json, more than
+the host's machine, so it refuses a public foreman's host up front, before
+anything reaches AWS, naming the next action: move `foreman.host` (or take out
+`foreman.public`) and apply first
+([worker lifecycle §Terminate (remove)](worker-lifecycle.md#terminate-remove),
+`TODO(re-evaluate when a public foreman's host must be terminated)` in
+`src/domain/host-removal.ts`). Its scoped removal rule would refuse that plan
+too.
+
+`@unverified-intent`, until a live factory proves it ([decision
+0004](../decisions/0004-public-foreman.md)'s acceptance): that the managed
+rule groups, the common rule set's 8 KB body rule among them, pass real MCP
+and OAuth traffic, with its two remote-file-inclusion rules only counted;
+that the rate limit fits a real client; and that fastmcp's pings keep a
+session's stream open through the load balancer's 240 s idle timeout. The
+first live factory checks each
+([machine onboarding §Checks for the first live factory](../../MACHINE_ONBOARDING.md#checks-for-the-first-live-factory)).
+
 ### Guardrails
 
 The modules are held to D5 by static checks that run in `bun test` without
@@ -379,8 +474,10 @@ Terraform, `tests/assets/terraform/guardrails.test.ts` over
 
 - every resource type is classified in `NAMED_RESOURCES`
   (`src/infrastructure/terraform/resource-names.ts`) by the attributes that
-  name it, or as having no name of its own (routes, associations, a bucket's
-  settings, its ABAC status among them); each of those names is a template beginning `${var.factory_id}-`.
+  name it, or as having no name of its own (routes, associations, security
+  group rules, a load balancer's listeners, rules and target attachments, a
+  bucket's settings, its ABAC status among them); a web ACL's CloudWatch
+  metric names, its own and each rule's, count as names; each of those names is a template beginning `${var.factory_id}-`.
   An unclassified type fails;
 - every IAM policy is an `aws_iam_policy_document` with literal actions,
   referenced as `data.aws_iam_policy_document.<name>.json`, or `<name>[0]` for
@@ -425,9 +522,18 @@ Terraform, `tests/assets/terraform/guardrails.test.ts` over
   types the modules use; any other type fails;
 - no resource holds a `provisioner` or `connection` block, at any depth: they
   run commands outside the plan;
-- root module variables have no defaults: factory.json, through the
-  projection below, is their only source. The Tailscale enrollment key is
-  therefore always the factory's own reference, `tailscale.auth_key_secret`.
+- every `description` of a security group, a security group rule (inline or
+  its own resource) and a WAF resource is a string literal in the characters
+  AWS accepts there, which it otherwise refuses only at apply: a group's
+  ``a-zA-Z0-9 ._-:/()#,@[]+=&;{}!$*``, a rule's the same without `&`, a WAF
+  resource's word characters, spaces and `+=:#@/-,.`. No apostrophe, so
+  "public foreman", never "foreman's";
+- root module variables have no defaults but `null`: factory.json, through
+  the projection below, is their only source. A null default supplies no
+  value: it lets the projection leave out a section factory.json does not
+  declare, `public_foreman` alone, so the inputs of a factory without it stay
+  byte for byte what they were. The Tailscale enrollment key is therefore
+  always the factory's own reference, `tailscale.auth_key_secret`.
 
 The same test runs the check over deliberately broken fixtures
 (`tests/assets/terraform/fixtures/`): unprefixed names, mutating statements
@@ -439,8 +545,25 @@ overrides in nested blocks and behind templated keys, remote or untagged
 module calls, blocks and data sources outside the allowlists, provisioners,
 override files, providers other than AWS, backends other than a root module's
 S3 one, a `cloud` block, and an untagged provider, a root module without one and a variable default
-each fail with their own violation. Symbolic links are tested in a temporary
-directory, not committed as fixtures.
+each fail with their own violation; a root variable whose default is `null`
+passes. Symbolic links are tested in a temporary directory, not committed as
+fixtures.
+
+The same test holds a public foreman's front door
+([A public foreman's front door](#a-public-foremans-front-door)) to its
+protections, reading the modules: it exists only for a public foreman (the
+module call's `count`, the second subnet's and the hosts' rule's); no security
+group has an inline ingress rule and none an `aws_security_group_rule`, and
+the hosts' group has exactly one ingress rule, the public port, from the load
+balancer's group alone and only for a public foreman, every other ingress rule
+being the load balancer's own on 443; there is one listener, HTTPS on 443
+with the operator's certificate, so no port 80 listener; its TLS policy is
+pinned; only the MCP and OAuth paths are forwarded, to the target group on
+`FOREMAN_PUBLIC_PORT` with the health path `/health`, anything else a `404`;
+the web ACL is associated with the load balancer, its rules in the order
+above before its default block, and has no logging configuration; and the
+hosts' read policy lists the client secret only for a public foreman, never
+the admin client.
 
 Known limits, each marked in the code with a `TODO(re-evaluate when …)`:
 
@@ -490,13 +613,33 @@ the plan must hold no instance, keep the VPC, the hosts' role and instance
 profile, and its secret-reading policy must allow exactly the Tailscale
 enrollment key. It plans the factory root once more from the example with
 `log_archive.enabled: false`: the hosts' role must hold only its
-secret-reading policy, no `<id>-write-archive`. Then it checks terminate's
+secret-reading policy, no `<id>-write-archive`. The example's `factory` plans,
+for both factory IDs, must hold exactly the twelve resources they held before
+a public foreman could be declared. It then plans the factory root from
+`examples/factory-public-foreman.json` for both factory IDs, as it is and
+without `allowed_cidrs`: each plan must hold exactly the example's resources
+and the front door's, every name in its own namespace and none shared, the
+load balancer, target group and web ACL named `foremanEndpointName`, the
+second subnet `secondarySubnetName`; the load balancer internet-facing with
+its idle timeout and invalid headers dropped; the listener HTTPS on 443 with
+the pinned policy and the factory's certificate; the target group on
+`FOREMAN_PUBLIC_PORT` with `/health`; the hosts' one ingress rule on that
+port with no CIDR block; the IP set the example's block, or both IPv4 halves;
+the common rule set's two remote-file-inclusion rules alone overridden to
+`count`;
+and the hosts' policy allowing exactly the enrollment key, the Paseo password
+and the client secret. Planned admitting `0.0.0.0/0` beside the example's
+block, the factory root must refuse it by the `allowed_cidrs` validation, and
+admitting `198.51.100.7/24` or `010.0.0.0/8`, blocks not written as their
+network address, by the network address validation. Then
+it checks terminate's
 scoped removal rule against Terraform's real removal plans
 ([worker lifecycle §Terminate (remove)](worker-lifecycle.md#terminate-remove)):
 from local states synthesized from its own plans of the example with several
 hosts and with one, it plans each removal with `-refresh=false` and judges
-the JSON plan with `removalPlanRefusal`. Last, from such states with one host
-and with two, and from an empty state, it plans the `factory` root with
+the JSON plan with `removalPlanRefusal`. Last, from such states with one host,
+with two, and with one host and a public foreman's front door, and from an
+empty state, it plans the `factory` root with
 `-destroy -refresh=false` and judges each plan with `destroyPlanRefusal`
 ([Destroy plan](#destroy-plan)). The plans reach no AWS account: an override file in the script's copy only keeps
 state local, gives the provider AWS's documentation example keys, skips its
@@ -521,9 +664,16 @@ state. Secrets appear only as the references factory.json holds.
 | `credential_secret_arns` | `credentials.github_token_secret`, `credentials.anthropic_api_key_secret`, `credentials.openai_api_key_secret`, by field name, for each one set; empty for none. Factory-wide: `interactive_logins` does not narrow it |
 | `hosts` | `hosts[]` by host key: `instance_type` and `root_volume_gib`; empty for a factory that declares no host |
 | `archive_bucket` | The derived log archive bucket name (`archiveBucketName`) when `log_archive.enabled` is true; null otherwise, so the hosts' role gets no `<id>-write-archive` policy. Its validation accepts only null or `<factory_id>-logs-<account_id>-<region>-an` |
+| `public_foreman` | Only while factory.json declares `foreman.public`, and left out otherwise (its default is null): `host` (`foreman.host`), `certificate_arn`, `allowed_cidrs` (null when absent, never empty), `client_secret_arn` (`foreman.public.identity.client_secret_secret`), and `secondary_availability_zone` and `secondary_public_subnet_cidr` (`network.secondary_*`, which reach no input without a public foreman). Its validations: a declared host key; an ACM certificate in the factory Region and account; null or at least one IPv4 CIDR block, none of prefix `/0`, which WAF refuses, each written as its network address, host bits zero and no leading zeros, which the hosts' ingress rule refuses otherwise only at plan; a secret in the factory Region and account; another zone of the Region than `availability_zone`; an IPv4 CIDR block |
 
 `tailscale.admin_client_secret` is projected into no variable: no worker may
 read the operator's Tailscale admin client ([secrets](secrets.md#the-tailscale-admin-client)).
+A factory without a public foreman projects its inputs byte for byte as
+before one could be declared: `public_foreman` is left out, not null, and
+`network.secondary_*` alone projects nothing. A public foreman's other
+fields, `domain_name` and `identity` but its client secret, are the foreman's
+([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)),
+never Terraform's.
 
 | Variable (`backend`) | From |
 | --- | --- |
@@ -547,11 +697,11 @@ enables the archive, and then needs only `factory_id`, `aws.account_id` and
 validations; none requires a host, so an empty factory's projection plans its
 shared infrastructure alone, and its hosts' policy allows only the Tailscale
 enrollment key and any credential references. The hosts' policy allows the
-`distinct` union of the enrollment key, `paseo_password_secret_arns`' values
-and `credential_secret_arns`' values; each ARN must be a Secrets Manager
+`distinct` union of the enrollment key, `paseo_password_secret_arns`' values,
+`credential_secret_arns`' values and a public foreman's `client_secret_arn`; each ARN must be a Secrets Manager
 secret in the factory Region and account, and `credential_secret_arns`' keys
 only the three field names. A test checks that each projection supplies exactly its root
-module's variables.
+module's variables, `public_foreman` only for a public foreman.
 
 ### Stable host keys
 
@@ -1090,7 +1240,8 @@ The rule relies on Terraform's documented JSON plan format and plan modes
 
 `just terraform-check` checks the rule against Terraform's own destroy plans
 ([Guardrails](#guardrails)): from local states synthesized from its plans of
-the example with one host and with two, from an empty state, and from a state
+the example with one host and with two, of the public foreman's example with
+one host and its front door, from an empty state, and from a state
 holding only the root outputs (the one-host state stripped of its resources,
 `host_keys` `[]` and `hosts` `{}`, `network` kept), each planned with
 `-destroy`, as teardown plans it, and `-refresh=false`, since the offline
@@ -1272,8 +1423,8 @@ The operator's credentials need, beyond the lock's:
 | Infrastructure | `src/infrastructure/terraform/runner.ts` | `terraformEnvironment` and `terraformRunner` over an injected `ProcessRunner`, stopping Terraform with SIGINT and a grace period. |
 | Infrastructure | `src/infrastructure/local-tool-probe.ts` | `bunProcessRunner` with its graceful stop, `stopsGracefully`, `stopRunningTools` and `killRunningTools`. |
 | Infrastructure | `src/infrastructure/terraform/provisioner.ts` | `terraformProvisioner`: per-operation directories, the Terraform commands, and failed commands' diagnostics files. |
-| Domain | `src/domain/resource-naming.ts`, `src/domain/stable-host-keys.ts` | The namespacing rule, the factory-ID and host-key tags, the state bucket's suffix, the log archive's derived bucket name; the stable host key check. Pure. |
-| Application | `src/application/project-terraform-inputs.ts` | factory.json projected into each root module's variables. |
+| Domain | `src/domain/resource-naming.ts`, `src/domain/stable-host-keys.ts` | The namespacing rule, the factory-ID and host-key tags, the state bucket's suffix, the log archive's derived bucket name, a public foreman's resource names (`foremanEndpointName`, `secondarySubnetName`); the stable host key check. Pure. |
+| Application | `src/application/project-terraform-inputs.ts` | factory.json projected into each root module's variables, a public foreman's front door (`PublicForemanVariable`) only while declared. |
 | Infrastructure | `src/infrastructure/terraform/resource-names.ts` | `NAMED_RESOURCES`, and the namespacing check over a Terraform JSON plan. |
 | Infrastructure | `assets/terraform/` | The Terraform modules and their provider lockfiles. |
 | Domain | `src/domain/backend-bootstrap.ts` | The create-only rule (`bootstrapPlanVerdict`, each offending change as a `ResourceChange`, and `createOnlyRefusal`, the read-back's verdict as `UnexpectedPlan`s, for backend bootstrap's and the log archive's plans) and `BootstrapContext`; the state bucket's readiness rule, its TLS-only policy and its check, the log archive's readiness rule (`ArchiveReadiness`, `missingArchiveHardening`, `unreadyArchive`), and `UnreadyBucket` (where the bucket is, what S3 reports and each setting it lacks). Pure; no text layout. |
@@ -1328,7 +1479,8 @@ only while such a tool runs; and
 `stopRunningTools`, run in its own process by
 `tests/support/stop-tools-main.ts`: tools with and without a graceful stop, a
 forced kill while stopping, one stop signal only, and new commands refused).
-Resources and namespacing: `tests/domain/resource-naming.test.ts`,
+Resources and namespacing: `tests/domain/resource-naming.test.ts` (a public
+foreman's names among them, within 32 characters),
 `tests/domain/stable-host-keys.test.ts` (renaming or removing a recorded key
 rejected, adding accepted, malformed keys never echoed),
 `tests/domain/instance.test.ts` (the state bucket rule),
@@ -1337,7 +1489,11 @@ projected, the factory's own Tailscale reference and tag, an empty factory
 projecting no hosts, incomplete instances and renamed host keys refused; the
 archive's derived suffix, and an archive not enabled or an instance without
 its factory ID, account or Region refused; the factory root's
-`archive_bucket`, the derived name, or null for an archive disabled or absent),
+`archive_bucket`, the derived name, or null for an archive disabled or absent;
+a factory without a public foreman's inputs byte for byte as before, the second
+subnet alone projecting nothing, a public foreman's front door from its
+settings, its host and the second subnet, every source admitted as null, and
+one without its client secret refused),
 `tests/infrastructure/terraform/resource-names.test.ts` (names collected from
 JSON plans, unprefixed and unknown names and unclassified types reported, two
 factory IDs sharing no name) and `tests/assets/terraform/guardrails.test.ts`
@@ -1345,11 +1501,13 @@ factory IDs sharing no name) and `tests/assets/terraform/guardrails.test.ts`
 fixture fails with its violations, the lockfiles pin
 the required provider version, each projection matches its root module's
 variables, the archive bucket carries `prevent_destroy` and its module no
-lifecycle rule, Object Lock or KMS, and no validation of the `hosts` variable
-requires a host).
+lifecycle rule, Object Lock or KMS, no validation of the `hosts` variable
+requires a host, a null root default passes, and a public foreman's front door
+holds to each protection of [A public foreman's front door](#a-public-foremans-front-door)).
 `scripts/terraform-check.ts` runs the modules' `fmt`, `validate`, namespacing
 plans, the archive plans' settings, the hosts' archive-writing policy with the
-archive enabled and its absence with it disabled, the empty factory's plan, the
+archive enabled and its absence with it disabled, the empty factory's plan, a
+factory's plan without a public foreman and with one, the
 removal plans and the destroy plans
 (`scripts/terraform-destroy-check.ts`) with the managed Terraform in CI.
 Destroy plan: `tests/domain/teardown.test.ts` (hand-written plans: deletes,
@@ -1438,4 +1596,5 @@ credential references by [#68](https://github.com/yaunder/fffactory/issues/68);
 deleting the state bucket by [#82](https://github.com/yaunder/fffactory/issues/82); the
 destroy plan and the tagged VPC listing by [#83](https://github.com/yaunder/fffactory/issues/83); the
 `archive/` root by [#111](https://github.com/yaunder/fffactory/issues/111); the hosts'
-archive-writing policy by [#112](https://github.com/yaunder/fffactory/issues/112).
+archive-writing policy by [#112](https://github.com/yaunder/fffactory/issues/112); a public
+foreman's front door by [#242](https://github.com/yaunder/fffactory/issues/242).

@@ -4,18 +4,31 @@
  * streamable HTTP, bound to the host's tailnet IPv4 address on `FOREMAN_PORT` and nowhere else,
  * serving three read-only tools that answer from the foreman's reads (`foreman-read.ts`), each
  * reading every target afresh, and a health endpoint of its own (fastmcp's would also serve
- * `/ready`, the open sessions' count, to any peer). Every MCP request is authorized through the
- * authorization seam (`peer-identity.ts`) by its peer's address; a request from a browser page is
- * refused before it. fastmcp is imported only once a server starts, so no other command loads it,
+ * `/ready`, the open sessions' count, to any peer). A public foreman has a second listener, on the
+ * host's private VPC address (`instance-metadata.ts`) and `FOREMAN_PUBLIC_PORT`, serving the same
+ * tools and health, and alone the OAuth routes of its sign-in (`google-identity.ts`), its Google
+ * client secret read at start; each listener has exactly one rule, tailnet identity on the first,
+ * Google Workspace identity on the second, and the foreman serves on both or on neither. Every MCP
+ * request is authorized through the authorization seam (`peer-identity.ts`), given its peer's
+ * address and its headers; a request from a browser page is refused before it. fastmcp is
+ * imported only once a server starts, so no other command loads it,
  * and logs nothing: what it would say can carry a peer's request. Its transport, mcp-proxy, is not
  * given that logger and writes its own lines (a session's log ID, the first 8 hex characters of
  * the SHA-256 of its session ID, a reconnecting client's `Last-Event-ID`, and its own errors,
  * which can quote part of a malformed request body) to standard output and error, the service's
- * journal; no password passes through the server.
+ * journal; no password, client secret or token passes through them.
  */
 import type { FastMCP } from "fastmcp";
-import { type ConfiguredTarget, FOREMAN_PORT, type ForemanConfiguration } from "../domain/foreman";
-import type { Release } from "../domain/instance";
+import type { AuthProvider, OAuthSession } from "fastmcp/auth";
+import {
+  type ConfiguredPublic,
+  type ConfiguredTarget,
+  FOREMAN_PORT,
+  FOREMAN_PUBLIC_PORT,
+  type ForemanConfiguration,
+} from "../domain/foreman";
+import type { Release, SecretReference } from "../domain/instance";
+import type { SecretMaterial } from "../domain/secrets";
 import type { ProcessRunner } from "../infrastructure/local-tool-probe";
 import type { ApplySystem } from "./apply";
 import { type DispatchTarget, hostTargets } from "./dispatch-target";
@@ -27,8 +40,10 @@ import {
   readForemanConfiguration,
   readTick,
 } from "./foreman-read";
+import { type GoogleSignIn, googleSignIn, googleWorkspaceAuthorization } from "./google-identity";
+import { instanceMetadata, type PrivateAddress } from "./instance-metadata";
 import { type Authorize, type PeerIdentities, tailnetAuthorization } from "./peer-identity";
-import { INSTANCE_ROLE_AWS_ENV } from "./secret-value";
+import { INSTANCE_ROLE_AWS_ENV, readSecretValue, type SecretValue } from "./secret-value";
 import { type TailnetAddress, tailscaled } from "./tailscaled";
 
 /** The three read-only tools and what each tells its caller, the only ones the foreman serves. */
@@ -50,6 +65,8 @@ export const FOREMAN_HEALTH_PATH = "/health";
 /** A target's read, its password's included, ends within this; the foreman's read just after. */
 const TARGET_BUDGET_MS = 10_000;
 const READ_BUDGET_MS = TARGET_BUDGET_MS + 2_000;
+/** A public foreman's client secret is read within this, once, at its start. */
+const SECRET_BUDGET_MS = 10_000;
 
 /** JSON-RPC's code for a request the server refuses, in MCP's implementation-defined range. */
 const REFUSED = -32001;
@@ -62,6 +79,12 @@ export interface ForemanServerOptions {
   readonly port: number;
   /** The running release, the version the server reports. */
   readonly release: Release;
+  /**
+   * The provider of a listener offering sign-in, a public foreman's (`google-identity.ts`): its
+   * OAuth routes and their metadata are served, and a request with no identity is answered with
+   * its challenge. Absent, as on the tailnet listener, there are neither.
+   */
+  readonly signIn?: AuthProvider<OAuthSession>;
 }
 
 export interface RunningServer {
@@ -86,7 +109,11 @@ function forbidden(reason: string): Response {
 const quiet = (): void => undefined;
 const SILENT = { debug: quiet, error: quiet, info: quiet, log: quiet, warn: quiet };
 
-type Login = { readonly login: string };
+/**
+ * What a request's authorization gives fastmcp: the accepted login, or no identity at all, which
+ * mcp-proxy answers 401 with the challenge and its protected-resource metadata, in fffactory's words.
+ */
+type Login = { readonly login: string } | { readonly authenticated: false; readonly error: string };
 
 /** The answer each tool gives: its read's, as indented JSON. */
 function answers(reads: ForemanReads): Record<ToolName, () => Promise<unknown>> {
@@ -118,12 +145,18 @@ export async function startForemanServer(options: ForemanServerOptions): Promise
     roots: { enabled: false },
     // fastmcp's own health endpoint also serves /ready, which tells anyone the open sessions' count
     health: { enabled: false },
+    // Given both, fastmcp asks `authenticate` alone, and serves the provider's routes and metadata
+    ...(options.signIn === undefined ? {} : { auth: options.signIn }),
     authenticate: async (request) => {
       if (request.headers.origin !== undefined)
         throw forbidden("the foreman's MCP answers no browser page");
-      const verdict = await options.authorize(request.socket.remoteAddress);
-      if (!verdict.ok) throw forbidden(verdict.reason);
-      return { login: verdict.login };
+      const verdict = await options.authorize({
+        address: request.socket.remoteAddress,
+        headers: request.headers,
+      });
+      if (verdict.ok) return { login: verdict.login };
+      if (verdict.unauthenticated === true) return { authenticated: false, error: verdict.reason };
+      throw forbidden(verdict.reason);
     },
   });
   registerTools(server, options.reads);
@@ -159,19 +192,32 @@ export async function startForemanServer(options: ForemanServerOptions): Promise
 /** What `host foreman serve` was given on a host, and fakes in tests. */
 export interface ForemanSeams {
   readonly port: number;
-  /** The host's tailnet IPv4 address, the only one it listens on. */
+  /** The host's tailnet IPv4 address, the only one it listens on unless public. */
   readonly address: TailnetAddress;
   readonly identities: PeerIdentities;
   readonly targetOf: (target: ConfiguredTarget) => DispatchTarget;
   readonly clock: Clock;
   readonly budgetMs: number;
+  /** A public foreman's second listener's port. */
+  readonly publicPort: number;
+  /** The host's private VPC IPv4 address, where a public foreman's second listener listens. */
+  readonly privateAddress: PrivateAddress;
+  /** A public foreman's Google client secret, read by its reference. */
+  readonly clientSecret: (reference: SecretReference) => Promise<SecretValue>;
+  /** A public foreman's sign-in, given its settings and its client secret. */
+  readonly signIn: (
+    settings: ConfiguredPublic,
+    clientSecret: SecretMaterial,
+  ) => Promise<GoogleSignIn>;
 }
 
 /**
  * A host's seams: port 6768, tailscaled for the address and every peer's identity, and each
  * target through the one selection point, its password read with the AWS CLI as `factory` with
  * the instance role alone (`INSTANCE_ROLE_AWS_ENV`), or, for `host foreman inspect`, as
- * `fffactory-admin` (`ADMIN_INSTANCE_ROLE_AWS_ENV`).
+ * `fffactory-admin` (`ADMIN_INSTANCE_ROLE_AWS_ENV`); for a public foreman, port 6769 on the
+ * private address instance metadata reports, the Google client secret read the same way, and
+ * fastmcp's `GoogleProvider`.
  */
 export function foremanSeams(
   system: { readonly run: ProcessRunner },
@@ -186,6 +232,11 @@ export function foremanSeams(
     targetOf: (target) => targetOf(target, TARGET_BUDGET_MS),
     clock: systemClock,
     budgetMs: READ_BUDGET_MS,
+    publicPort: FOREMAN_PUBLIC_PORT,
+    privateAddress: instanceMetadata(system.run),
+    clientSecret: (reference) =>
+      readSecretValue((argv) => system.run(argv, SECRET_BUDGET_MS, { env: awsEnv }), reference),
+    signIn: googleSignIn,
   };
 }
 
@@ -194,6 +245,8 @@ export type ForemanServing =
   | {
       readonly kind: "serving";
       readonly url: string;
+      /** A public foreman's second listener, on the host's private address. */
+      readonly publicUrl?: string;
       readonly closed: Promise<void>;
       stop(): Promise<void>;
     }
@@ -206,9 +259,38 @@ export interface ForemanEndpoint {
 
 const failed = (reason: string): ForemanServing => ({ kind: "failed", reason });
 
+/** A public foreman's second listener, as read before anything listens. */
+interface PublicListener {
+  readonly settings: ConfiguredPublic;
+  readonly address: string;
+  readonly clientSecret: SecretMaterial;
+}
+
+/**
+ * A public foreman's private address and client secret, each missing an error; nothing at all
+ * for a foreman that is not public, which asks neither.
+ */
+async function publicListener(
+  settings: ConfiguredPublic | undefined,
+  seams: ForemanSeams,
+): Promise<
+  | { readonly ok: true; readonly listener?: PublicListener }
+  | { readonly ok: false; readonly reason: string }
+> {
+  if (settings === undefined) return { ok: true };
+  const address = await seams.privateAddress.ipv4();
+  if (!address.ok) return address;
+  const secret = await seams.clientSecret(settings.identity.client_secret_secret);
+  if (!secret.ok) return { ok: false, reason: `Google client secret: ${secret.reason}` };
+  if (secret.value.reveal() === "")
+    return { ok: false, reason: "Google client secret: it is empty" };
+  return { ok: true, listener: { settings, address: address.address, clientSecret: secret.value } };
+}
+
 async function serve(
   configuration: ForemanConfiguration,
   host: string,
+  exposed: PublicListener | undefined,
   system: Pick<ApplySystem, "root" | "run" | "release">,
   seams: ForemanSeams,
 ): Promise<ForemanServing> {
@@ -217,6 +299,8 @@ async function serve(
     { budgetMs: seams.budgetMs, clock: seams.clock, targetOf: seams.targetOf },
     () => readTick(system),
   );
+  const signIn =
+    exposed === undefined ? undefined : await seams.signIn(exposed.settings, exposed.clientSecret);
   const started = await startForemanServer({
     reads,
     authorize: tailnetAuthorization(seams.identities),
@@ -224,17 +308,43 @@ async function serve(
     port: seams.port,
     release: system.release,
   });
-  if (!started.ok) return failed(started.reason);
+  if (!started.ok) {
+    signIn?.stop();
+    return failed(started.reason);
+  }
+  const servers = [started.server];
+  if (exposed !== undefined && signIn !== undefined) {
+    const second = await startForemanServer({
+      reads,
+      authorize: googleWorkspaceAuthorization(
+        signIn.sessions,
+        exposed.settings.identity.hosted_domain,
+      ),
+      host: exposed.address,
+      port: seams.publicPort,
+      release: system.release,
+      signIn: signIn.provider,
+    });
+    if (!second.ok) {
+      await started.server.stop();
+      signIn.stop();
+      return failed(second.reason);
+    }
+    servers.push(second.server);
+  }
   let settle = (): void => undefined;
   const closed = new Promise<void>((resolve) => {
     settle = resolve;
   });
+  const publicUrl = servers[1]?.url;
   return {
     kind: "serving",
     url: started.server.url,
+    ...(publicUrl === undefined ? {} : { publicUrl }),
     closed,
     stop: async () => {
-      await started.server.stop();
+      for (const server of servers) await server.stop();
+      signIn?.stop();
       settle();
     },
   };
@@ -242,7 +352,9 @@ async function serve(
 
 /**
  * The foreman on this host: its configuration, missing or invalid an error, then the tailnet
- * address to listen on, none an error, never another address; only then does anything listen.
+ * address to listen on, none an error, never another address, and, for a public foreman, the
+ * private address and its client secret, each missing an error; only then does anything listen.
+ * A public foreman listens on both, or on neither.
  */
 export function workerForeman(
   system: Pick<ApplySystem, "root" | "run" | "release">,
@@ -254,7 +366,9 @@ export function workerForeman(
       if (!configuration.ok) return failed(configuration.reason);
       const address = await seams.address.ipv4();
       if (!address.ok) return failed(address.reason);
-      return serve(configuration.configuration, address.address, system, seams);
+      const exposed = await publicListener(configuration.configuration.public, seams);
+      if (!exposed.ok) return failed(exposed.reason);
+      return serve(configuration.configuration, address.address, exposed.listener, system, seams);
     },
   };
 }

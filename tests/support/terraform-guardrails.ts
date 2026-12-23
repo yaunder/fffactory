@@ -12,7 +12,7 @@
  * - every root module, and only a root module, configures the AWS provider, always tagging
  *   every resource with the factory ID, and no resource overrides that tag at any depth;
  * - every module call is a local module in the checked tree, passed `var.factory_id`;
- * - root module variables have no defaults: factory.json is their only source;
+ * - root module variables have no defaults but null: factory.json is their only source;
  * - only allowlisted top-level blocks and data source types appear, and no resource holds a
  *   `provisioner` or `connection` block at any depth;
  * - the only provider is `hashicorp/aws`, the only backend `s3` in a root module, and there
@@ -411,11 +411,15 @@ const configuresAws = (module: Module): boolean =>
     blocksOf(file.body, "provider").some((provider) => provider.labels[0] === "aws"),
   );
 
+/**
+ * Root variables have no default but null: a null default supplies no value, so a section
+ * factory.json leaves out projects nothing and its inputs stay as they were.
+ */
 function checkVariables(module: Module, file: ParsedFile, findings: Findings): void {
   if (!module.root) return;
   for (const variable of blocksOf(file.body, "variable")) {
     const found = attribute(variable.body, "default");
-    if (found)
+    if (found && found.expression !== "null")
       findings.add(
         file,
         found.line,

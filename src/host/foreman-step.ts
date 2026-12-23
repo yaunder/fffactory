@@ -4,7 +4,8 @@
  * service and, with its dispatch interval, its tick's service and timer, written as root, then
  * systemd reloaded and the service enabled and restarted, so every activation serves from the
  * release it made active; it succeeds only once the service is active and its health endpoint
- * answers `ok` on the host's tailnet address within the step's budget. It never enables or starts
+ * answers `ok` on the host's tailnet address, and a public foreman's also on the host's private
+ * address, within the step's budget. It never enables or starts
  * the tick's timer: `dispatch reconcile` owns that (`systemd-trigger.ts`). Without the foreman,
  * it disables the timer and the service, and removes the units and the configuration; on a host
  * that never had the foreman it does nothing. Runs only inside locked `host apply`.
@@ -12,6 +13,7 @@
 import {
   FOREMAN_CONFIGURATION,
   FOREMAN_PORT,
+  FOREMAN_PUBLIC_PORT,
   type ForemanConfiguration,
   foremanConfigurationText,
 } from "../domain/foreman";
@@ -31,7 +33,8 @@ import type { ProcessOutcome } from "../infrastructure/local-tool-probe";
 import { ended } from "./failures";
 import { FOREMAN_HEALTH_PATH } from "./foreman-server";
 import type { WorkerSystem } from "./inspect";
-import { tailscaled } from "./tailscaled";
+import { instanceMetadata } from "./instance-metadata";
+import { type ListenAddress, tailscaled } from "./tailscaled";
 import {
   budget,
   present,
@@ -81,30 +84,54 @@ export function foremanHealthCommand(url: string, waitMs: number): readonly stri
   ];
 }
 
-/** Why the health check failed within `waitMs`, or undefined when it answered `ok`. */
-function unhealthy(outcome: ProcessOutcome, waitMs: number): string | undefined {
+/** Why the health check failed within `waitMs` on `where`, or undefined when it answered `ok`. */
+function unhealthy(outcome: ProcessOutcome, waitMs: number, where: string): string | undefined {
   if (outcome.kind === "not_found" || outcome.kind === "not_started") return ended("curl", outcome);
   if (outcome.kind === "exited" && outcome.exitCode === 0 && outcome.stdout === "ok")
     return undefined;
-  return `the foreman's health endpoint did not answer ok on the tailnet address within ${Math.ceil(waitMs / 1000)} s`;
+  return `the foreman's health endpoint did not answer ok on the ${where} within ${Math.ceil(waitMs / 1000)} s`;
 }
 
 /**
- * The service healthy: its health endpoint answering `ok` on the host's tailnet address, where it
- * listens, within the health deadline and what is left of the step's budget, then the unit active.
+ * The health endpoint answering `ok` at `address` and `port`, where a listener of the foreman's
+ * listens, within the health deadline and what is left of the step's budget.
  */
-async function healthy(system: WorkerSystem, remaining: Remaining, run: Systemctl): Promise<void> {
-  const address = await tailscaled(system.run).ipv4();
+async function answering(
+  system: WorkerSystem,
+  remaining: Remaining,
+  address: ListenAddress,
+  port: number,
+  where: string,
+): Promise<void> {
   if (!address.ok)
     throw new Refused(`the foreman's health could not be checked: ${address.reason}`);
   const waitMs = remaining(FOREMAN_HEALTH_DEADLINE_MS);
-  const url = `http://${address.address}:${FOREMAN_PORT}${FOREMAN_HEALTH_PATH}`;
+  const url = `http://${address.address}:${port}${FOREMAN_HEALTH_PATH}`;
   const outcome: ProcessOutcome =
     waitMs <= 0
       ? { kind: "timed_out" }
       : await system.run(foremanHealthCommand(url, waitMs), waitMs, { env: CURL_ENV });
-  const failure = unhealthy(outcome, Math.max(0, waitMs));
+  const failure = unhealthy(outcome, Math.max(0, waitMs), where);
   if (failure !== undefined) throw new Refused(failure);
+}
+
+/**
+ * The service healthy: its health endpoint answering `ok` on the host's tailnet address, where it
+ * listens, and a public foreman's also on the host's private address, each within the health
+ * deadline and what is left of the step's budget, then the unit active.
+ */
+async function healthy(
+  system: WorkerSystem,
+  remaining: Remaining,
+  run: Systemctl,
+  configuration: ForemanConfiguration,
+): Promise<void> {
+  const tailnet = await tailscaled(system.run).ipv4();
+  await answering(system, remaining, tailnet, FOREMAN_PORT, "tailnet address");
+  if (configuration.public !== undefined) {
+    const vpc = await instanceMetadata(system.run).ipv4();
+    await answering(system, remaining, vpc, FOREMAN_PUBLIC_PORT, "private address");
+  }
   await run("is-active", "--quiet", FOREMAN_SERVICE).catch((error: unknown) => {
     throw error instanceof Refused ? new Refused(`${FOREMAN_SERVICE} is not active`) : error;
   });
@@ -163,9 +190,9 @@ async function install(
   await run("enable", FOREMAN_SERVICE);
   await run("restart", FOREMAN_SERVICE);
   await note(`foreman: ${FOREMAN_SERVICE} enabled and restarted`);
-  await healthy(system, remaining, run);
+  await healthy(system, remaining, run, configuration);
   await note(
-    `foreman: ${FOREMAN_SERVICE} active, its health endpoint answering on the tailnet address`,
+    `foreman: ${FOREMAN_SERVICE} active, its health endpoint answering on the ${configuration.public === undefined ? "tailnet address" : "tailnet and private addresses"}`,
   );
 }
 

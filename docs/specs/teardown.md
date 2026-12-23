@@ -13,7 +13,7 @@ codes](#output-and-exit-codes) and the [permissions](#permissions) it needs.
 
 | Removed | How |
 | --- | --- |
-| Every worker's EC2 instance and root volume, the network, IAM and everything else the `factory` root's Terraform state holds | The guarded destroy plan ([provisioning §Destroy plan](provisioning.md#destroy-plan)) |
+| Every worker's EC2 instance and root volume, the network, IAM, a public foreman's front door (its load balancer, WAF web ACL and second subnet, [provisioning §A public foreman's front door](provisioning.md#a-public-foremans-front-door)) and everything else the `factory` root's Terraform state holds | The guarded destroy plan ([provisioning §Destroy plan](provisioning.md#destroy-plan)) |
 | The factory's tailnet devices | The Tailscale API, as the factory's admin client ([Devices](#devices)) |
 | The secrets the factory owns | Deleted without a recovery window, their absence confirmed ([secrets §Deleting a factory's secrets](secrets.md#deleting-a-factorys-secrets)) |
 | The foreman's tick timer, and any legacy dispatch schedule or skill | Stopped first, by each running worker's reconcile of the not-requested projection ([dispatch §Stopping dispatch](dispatch.md#stopping-dispatch)), then gone with the machines |
@@ -967,7 +967,7 @@ operator's credentials need, in the factory's account and Region:
 | `ec2:DescribeInstances`, `ec2:DescribeVpcs` | `*` (EC2 does not scope them to resources) | The inventory and the leftover check ([provisioning §Tagged VPCs](provisioning.md#tagged-vpcs)). |
 | `secretsmanager:GetSecretValue` | The secret `tailscale.admin_client_secret` refers to | The Tailscale admin client. |
 | `secretsmanager:ListSecrets`; `secretsmanager:RestoreSecret`, `secretsmanager:DeleteSecret`, `secretsmanager:DescribeSecret` | `*`; `arn:aws:secretsmanager:REGION:ACCOUNT:secret:<factory ID>/*` | Listing, deleting and confirming the absence of the owned secrets ([secrets §Permissions](secrets.md#permissions)); `DescribeSecret` also looks up each reference under `<id>/` the listing left out ([secrets §Listing](secrets.md#listing)): a denial refuses teardown. |
-| What Terraform needs to destroy the `factory` root | The state object `factory/terraform.tfstate` and Terraform's lock beside it (`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:ListBucket`); refreshing every resource the root holds, and the public Amazon Linux image parameter (`ssm:GetParameter`); deleting them: `ec2:TerminateInstances` on the factory's instances, `ec2:DeleteSecurityGroup`, `ec2:DisassociateRouteTable`, `ec2:DeleteRoute`, `ec2:DeleteRouteTable`, `ec2:DetachInternetGateway`, `ec2:DeleteInternetGateway`, `ec2:DeleteSubnet`, `ec2:DeleteVpc`, and `iam:RemoveRoleFromInstanceProfile`, `iam:DeleteInstanceProfile`, `iam:DeleteRolePolicy`, `iam:DeleteRole` on `<factory ID>-host` | The guarded destroy plan and its apply ([provisioning §Destroy plan](provisioning.md#destroy-plan)). |
+| What Terraform needs to destroy the `factory` root | The state object `factory/terraform.tfstate` and Terraform's lock beside it (`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:ListBucket`); refreshing every resource the root holds, and the public Amazon Linux image parameter (`ssm:GetParameter`); deleting them: `ec2:TerminateInstances` on the factory's instances, `ec2:DeleteSecurityGroup`, `ec2:DisassociateRouteTable`, `ec2:DeleteRoute`, `ec2:DeleteRouteTable`, `ec2:DetachInternetGateway`, `ec2:DeleteInternetGateway`, `ec2:DeleteSubnet`, `ec2:DeleteVpc`, and `iam:RemoveRoleFromInstanceProfile`, `iam:DeleteInstanceProfile`, `iam:DeleteRolePolicy`, `iam:DeleteRole` on `<factory ID>-host`; for a public foreman also `ec2:RevokeSecurityGroupIngress`, `ec2:RevokeSecurityGroupEgress`, `elasticloadbalancing:DeleteRule`, `elasticloadbalancing:DeleteListener`, `elasticloadbalancing:DeregisterTargets`, `elasticloadbalancing:DeleteTargetGroup`, `elasticloadbalancing:DeleteLoadBalancer`, `wafv2:DisassociateWebACL`, `wafv2:DeleteWebACL` and `wafv2:DeleteIPSet` on its `<factory ID>-foreman` resources | The guarded destroy plan and its apply ([provisioning §Destroy plan](provisioning.md#destroy-plan)). |
 | `s3:ListBucketVersions`, `s3:DeleteObject`, `s3:DeleteObjectVersion`, `s3:DeleteBucket` | `arn:aws:s3:::BUCKET` and `arn:aws:s3:::BUCKET/*` | Emptying and deleting the state bucket ([provisioning §Deleting the state bucket](provisioning.md#deleting-the-state-bucket)). |
 
 It also needs the factory's Tailscale admin client, an OAuth client with the
@@ -1150,7 +1150,8 @@ claiming only what it observed, the IAM it leaves to the operator,
 the tagged resources named and never a malformed host key, a bucket created
 since the review, the question about what is left, no bucket among what
 remains; the log archive kept, in both questions and in the factory.json
-advice, and that advice without it),
+advice, and that advice without it; a public foreman's front door destroyed
+with the factory, its output too, passed by `destroyPlanRefusal`),
 `tests/application/teardown-factory.test.ts` (a factory with no worker, one
 running worker, and two with one stopped, each ending with no instance,
 network, state, device, owned secret, plan or bucket, its referenced sources

@@ -1,8 +1,9 @@
 /**
  * `fffactory apply`: one plan, one approval tied to exactly that plan, then the change, all
  * under the one factory-wide lock. Apply is staged: the infrastructure stage (the log
- * archive's root when the plan creates the archive, then the factory root's Terraform), the
- * workers stage (`applyWorkers`), then repository reconciliation.
+ * archive's root when the plan creates the archive, then the factory root's Terraform, then,
+ * for a public foreman, its endpoint read from the factory root's outputs), the workers stage
+ * (`applyWorkers`), then repository reconciliation.
  * Every stage is in the approved plan and the same lock and operation record. Workers first wait
  * for any worker whose machine the infrastructure stage created to finish its first boot. On
  * a first apply, backend bootstrap comes first with its own approval. A worker whose machine
@@ -83,6 +84,7 @@ import {
   stoppedStaleness,
   plannedDispatch,
 } from "../domain/plan";
+import type { ForemanEndpoint } from "../domain/foreman-endpoint";
 import type { SchemaMigration } from "../domain/instance-migration";
 import type { PinMove } from "../domain/release-compatibility";
 import { rolloutResult, skipped, type WorkerIdentity, type WorkerOutcome } from "../domain/rollout";
@@ -131,6 +133,7 @@ import {
 import type { PlanFiles, StoredPlan } from "./plan-store";
 import { diagnosticsFileOf, type SavedPlanRequest } from "./provisioner";
 import { observeControlPlane, planControlPlane } from "./plan-control-plane";
+import { readForemanEndpoint } from "./foreman-endpoint";
 
 export interface FactoryApplyDependencies
   extends FactoryPlanDependencies,
@@ -233,6 +236,11 @@ export type FactoryApply =
       readonly bootstrapped: boolean;
       /** Whether Terraform applied changes, or the plan had none for it. */
       readonly infrastructure: "applied" | "unchanged";
+      /**
+       * A public foreman's endpoint, read from the factory root's outputs right after the
+       * infrastructure stage, applied or unchanged; absent without a public foreman.
+       */
+      readonly endpoint?: ForemanEndpoint;
       /** Each declared worker's outcome, in the order they were updated. */
       readonly workers: readonly WorkerOutcome[];
       /**
@@ -790,10 +798,16 @@ async function approveAndApply(
   }
   const infrastructure = await applyInfrastructure(deps, request, locked, tracking, review);
   if (infrastructure === "interrupted") return interruptedUnder(log);
+  // Read whether or not Terraform applied anything, so every apply shows the CNAME target.
+  const endpoint = await readForemanEndpoint(deps.provisioner, request.instance, async () =>
+    factoryTarget(locked.lock.bucket, request.terraformDirectory),
+  );
+  if (deps.interrupted()) return interruptedUnder(log);
   // Only the machines this apply just created are still booting; their first boot is waited for.
   const created = createdWorkers(changes, workers);
   return workersStage(deps, request, locked, tracking, {
     infrastructure,
+    endpoint,
     created,
     controlPlane,
     dispatch,
@@ -813,13 +827,14 @@ async function workersStage(
   { log, progress }: Tracking,
   applied: {
     readonly infrastructure: "applied" | "unchanged";
+    readonly endpoint: ForemanEndpoint | undefined;
     readonly created: readonly HostKey[];
     readonly controlPlane: readonly PlannedControlPlane[];
     readonly dispatch: readonly PlannedDispatch[];
     readonly stopped: readonly HostKey[];
   },
 ): Promise<FactoryApply> {
-  const { infrastructure, created, controlPlane } = applied;
+  const { infrastructure, endpoint, created, controlPlane } = applied;
   const { bootstrapped } = locked;
   const finished = (
     outcomes: readonly WorkerOutcome[],
@@ -830,6 +845,7 @@ async function workersStage(
       kind: "applied",
       bootstrapped,
       infrastructure,
+      ...(endpoint === undefined ? {} : { endpoint }),
       workers: outcomes,
       ...(post ?? {}),
       operation: log.location,

@@ -21,6 +21,8 @@ export const NAMED_RESOURCES: Readonly<Record<string, readonly string[]>> = {
   aws_route: [],
   aws_route_table_association: [],
   aws_security_group: ["name_prefix", "tags.Name"],
+  aws_vpc_security_group_ingress_rule: [],
+  aws_vpc_security_group_egress_rule: [],
   aws_iam_role: ["name"],
   aws_iam_role_policy: ["name"],
   aws_iam_instance_profile: ["name"],
@@ -34,6 +36,20 @@ export const NAMED_RESOURCES: Readonly<Record<string, readonly string[]>> = {
   aws_s3_bucket_versioning: [],
   aws_s3_bucket_policy: [],
   aws_s3_bucket_abac: [],
+  // A public foreman's front door (`modules/foreman-endpoint`). A web ACL's CloudWatch metric
+  // names are names too: two factories' metrics in one account must not mix.
+  aws_lb: ["name"],
+  aws_lb_target_group: ["name"],
+  aws_lb_target_group_attachment: [],
+  aws_lb_listener: [],
+  aws_lb_listener_rule: [],
+  aws_wafv2_ip_set: ["name"],
+  aws_wafv2_web_acl: [
+    "name",
+    "visibility_config.metric_name",
+    "rule.visibility_config.metric_name",
+  ],
+  aws_wafv2_web_acl_association: [],
 };
 
 export interface PlannedName {

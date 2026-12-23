@@ -1,28 +1,60 @@
 /**
  * The foreman's MCP server as a compiled executable runs it (`tests/host/foreman-server.test.ts`):
  * on loopback at the port its argument names, never a tailnet address, every peer accepted and
- * one target listed with no runs, until it is killed.
+ * one target listed with no runs, and, given a second port, a public listener on 127.0.0.2 with
+ * fastmcp's `GoogleProvider`, its client secret a placeholder, until it is killed.
  */
-import type { HostKey } from "../../src/domain/instance";
-import type { Release } from "../../src/domain/instance";
-import { startForemanServer } from "../../src/host/foreman-server";
+import type { ConfiguredPublic } from "../../src/domain/foreman";
+import type { HostKey, Release, SecretReference } from "../../src/domain/instance";
+import { SecretMaterial } from "../../src/domain/secrets";
+import { type ServerStart, startForemanServer } from "../../src/host/foreman-server";
+import { googleSignIn, googleWorkspaceAuthorization } from "../../src/host/google-identity";
 
-const port = Number(process.argv[2]);
+const [port, publicPort] = process.argv.slice(2).map(Number);
 const runs = [{ key: "builder-1" as HostKey, kind: "listed" as const, runs: [] }];
-const started = await startForemanServer({
-  reads: {
-    runsAcrossWorkers: async () => runs,
-    stuckAgents: async () => [],
-    dispatchStatus: async () => {
-      throw new Error("not read");
-    },
+const reads = {
+  runsAcrossWorkers: async () => runs,
+  stuckAgents: async () => [],
+  dispatchStatus: async () => {
+    throw new Error("not read");
   },
-  authorize: async () => ({ ok: true, login: "operator@example.com" }),
-  host: "127.0.0.1",
-  port,
-  release: "0.0.12" as Release,
-});
-if (!started.ok) {
+};
+const PUBLIC: ConfiguredPublic = {
+  domain_name: "foreman.clientco.com",
+  identity: {
+    kind: "google_workspace",
+    hosted_domain: "clientco.com",
+    client_id: "1234-abc.apps.googleusercontent.com",
+    client_secret_secret:
+      "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf" as SecretReference,
+  },
+};
+
+function exitUnless(started: ServerStart): void {
+  if (started.ok) return;
   process.stderr.write(`${started.reason}\n`);
   process.exit(1);
+}
+
+exitUnless(
+  await startForemanServer({
+    reads,
+    authorize: async () => ({ ok: true, login: "operator@example.com" }),
+    host: "127.0.0.1",
+    port: port ?? 0,
+    release: "0.0.12" as Release,
+  }),
+);
+if (publicPort !== undefined) {
+  const signIn = await googleSignIn(PUBLIC, new SecretMaterial("GOCSPX-not-a-real-secret"));
+  exitUnless(
+    await startForemanServer({
+      reads,
+      authorize: googleWorkspaceAuthorization(signIn.sessions, "clientco.com"),
+      host: "127.0.0.2",
+      port: publicPort,
+      release: "0.0.12" as Release,
+      signIn: signIn.provider,
+    }),
+  );
 }

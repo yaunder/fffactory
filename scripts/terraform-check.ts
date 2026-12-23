@@ -27,6 +27,13 @@
  *    `credentials.*_secret` set, the hosts' policy allows exactly the enrollment key, the
  *    host's Paseo password and the three credential references; and planned from the example
  *    with `log_archive` disabled, the hosts' role holds only its secret-reading policy;
+ *    and the public foreman check: the example's factory plans hold exactly the resources they
+ *    held before a public foreman could be declared, and the public foreman's example, planned
+ *    for both factory IDs, admitting its CIDR block and every source, adds exactly its front door
+ *    (`publicForemanProblems`): named by `foremanEndpointName` and `secondarySubnetName`, each in its own namespace and
+ *    none shared, HTTPS on 443 alone with the pinned TLS policy and the operator's certificate,
+ *    the foreman's port and health path, the hosts admitting that port from the load balancer's
+ *    group alone, and the hosts' policy gaining the client secret alone;
  * 6. the removal plan check (`terraform-removal-check.ts`): `worker terminate`'s scoped
  *    removal rule, `removalPlanRefusal`, judges Terraform's real removal plans, each planned
  *    from a local state for several hosts or one that `terraform-state-fixture.ts`
@@ -59,8 +66,10 @@ import {
   projectBackendVariables,
   projectFactoryVariables,
 } from "../src/application/project-terraform-inputs";
+import { FOREMAN_ENDPOINT_IDLE_TIMEOUT_S, FOREMAN_PUBLIC_PORT } from "../src/domain/foreman";
 import { type FactoryId, type FactoryInstance, parseFactoryInstance } from "../src/domain/instance";
 import { SUPPORTED_TERRAFORM } from "../src/domain/managed-terraform";
+import { foremanEndpointName, secondarySubnetName } from "../src/domain/resource-naming";
 import { managedTerraform } from "../src/infrastructure/terraform/installer";
 import {
   CLI_CONFIGURATION,
@@ -158,15 +167,22 @@ interface ExampleVariation {
   readonly credentials?: Record<string, string>;
   /** With `log_archive` disabled. */
   readonly withoutArchive?: boolean;
+  /**
+   * The public foreman's example (`examples/factory-public-foreman.json`) in place of the
+   * example: as it is, admitting its one CIDR block, or `open`, without `allowed_cidrs`.
+   */
+  readonly publicForeman?: "allowlisted" | "open";
 }
 
 /** The example's projection for `factoryId`, varied as `variation` says. */
 async function exampleVariables(
   factoryId: FactoryId,
   root: RootModule,
-  { empty = false, credentials, withoutArchive = false }: ExampleVariation = {},
+  { empty = false, credentials, withoutArchive = false, publicForeman }: ExampleVariation = {},
 ) {
-  const example = JSON.parse(await readFile(join(ROOT, "examples/factory.json"), "utf8"));
+  const file = publicForeman === undefined ? "factory.json" : "factory-public-foreman.json";
+  const example = JSON.parse(await readFile(join(ROOT, "examples", file), "utf8"));
+  if (publicForeman === "open") delete example.foreman.public.allowed_cidrs;
   const bucket = `${factoryId}-${example.state_backend.bucket.slice(example.factory_id.length + 1)}`;
   // The foreman goes with its host: factory.json may not place it on an undeclared one.
   const { foreman, ...rest } = example;
@@ -614,6 +630,268 @@ async function stateChecks(
 }
 
 /**
+ * The managed resources the example's factory plan holds: exactly those it held before a public
+ * foreman could be declared, so a factory without one plans no new resource.
+ */
+const PRIVATE_FACTORY_RESOURCES = [
+  "module.host_identity.aws_iam_instance_profile.host",
+  "module.host_identity.aws_iam_role.host",
+  "module.host_identity.aws_iam_role_policy.read_secrets",
+  "module.host_identity.aws_iam_role_policy.write_archive[0]",
+  'module.hosts.aws_instance.host["builder-1"]',
+  "module.network.aws_internet_gateway.factory",
+  "module.network.aws_route.public_internet",
+  "module.network.aws_route_table.public",
+  "module.network.aws_route_table_association.public",
+  "module.network.aws_security_group.hosts",
+  "module.network.aws_subnet.public",
+  "module.network.aws_vpc.factory",
+];
+
+/** What a public foreman adds to them, its load balancer admitting HTTPS from `source`. */
+function frontDoorResources(source: string): string[] {
+  const endpoint = (address: string) => `module.foreman_endpoint[0].${address}`;
+  return [
+    ...[
+      "aws_lb.foreman",
+      "aws_lb_listener.https",
+      "aws_lb_listener_rule.foreman",
+      "aws_lb_target_group.foreman",
+      "aws_lb_target_group_attachment.foreman",
+      "aws_security_group.endpoint",
+      `aws_vpc_security_group_ingress_rule.https["${source}"]`,
+      "aws_vpc_security_group_egress_rule.foreman",
+      "aws_wafv2_ip_set.sources",
+      "aws_wafv2_web_acl.foreman",
+      "aws_wafv2_web_acl_association.foreman",
+    ].map(endpoint),
+    "module.hosts.aws_vpc_security_group_ingress_rule.foreman_public[0]",
+    "module.network.aws_route_table_association.secondary[0]",
+    "module.network.aws_subnet.secondary[0]",
+  ];
+}
+
+/** Every managed resource a JSON plan's planned values hold, by address, sorted. */
+function managedAddresses(json: unknown): string[] {
+  return plannedAll(plannedRoot(json))
+    .filter((resource) => resource.mode === "managed")
+    .map((resource) => String(resource.address))
+    .sort();
+}
+
+/** What is wrong with a factory plan of the example: any resource but those it held before. */
+function privateFactoryProblems(json: unknown): string[] {
+  const addresses = managedAddresses(json);
+  return isDeepStrictEqual(addresses, PRIVATE_FACTORY_RESOURCES)
+    ? []
+    : [`the plan holds [${addresses.join("; ")}], not exactly the resources it held before`];
+}
+
+/** The planned values of the one resource at `address`, or undefined. */
+function valuesOf(json: unknown, address: string): Json | undefined {
+  const found = plannedAll(plannedRoot(json)).filter((resource) => resource.address === address);
+  return found.length === 1 && isJson(found[0]?.values) ? found[0].values : undefined;
+}
+
+/** The pinned TLS policy of a public foreman's HTTPS listener: TLS 1.2 and 1.3 alone. */
+const TLS_POLICY = "ELBSecurityPolicy-TLS13-1-2-Res-2021-06";
+
+/**
+ * What is wrong with the plan of the public foreman's example for `factoryId`, admitting
+ * `sources` (`variation`): its resources other than the example's and the front door's, a name
+ * other than `foremanEndpointName` or `secondarySubnetName` gives, a hosts' policy allowing anything but the enrollment key,
+ * the Paseo password and the client secret, or a front door other than its settings.
+ */
+function publicForemanProblems(
+  factoryId: FactoryId,
+  json: unknown,
+  variables: Record<string, unknown>,
+  variation: "allowlisted" | "open",
+): string[] {
+  const settings = variables.public_foreman as Json;
+  const source = variation === "open" ? "0.0.0.0/0" : "203.0.113.0/24";
+  const addresses = managedAddresses(json);
+  const expected = [...PRIVATE_FACTORY_RESOURCES, ...frontDoorResources(source)].sort();
+  const problems = isDeepStrictEqual(addresses, expected)
+    ? []
+    : [`the plan holds [${addresses.join("; ")}], not the example's and the front door's`];
+  const endpoint = (address: string) => valuesOf(json, `module.foreman_endpoint[0].${address}`);
+  const expect = (what: string, actual: unknown, wanted: unknown) => {
+    if (!isDeepStrictEqual(actual, wanted))
+      problems.push(`${what} is ${JSON.stringify(actual)}, not ${JSON.stringify(wanted)}`);
+  };
+  for (const address of [
+    "aws_lb.foreman",
+    "aws_lb_target_group.foreman",
+    "aws_wafv2_web_acl.foreman",
+  ])
+    expect(`${address}'s name`, endpoint(address)?.name, foremanEndpointName(factoryId));
+  expect(
+    "the second subnet's Name tag",
+    valueAt(valuesOf(json, "module.network.aws_subnet.secondary[0]"), "tags.Name"),
+    secondarySubnetName(factoryId),
+  );
+  const balancer = endpoint("aws_lb.foreman");
+  expect("the load balancer's internal", balancer?.internal, false);
+  expect(
+    "the load balancer's idle timeout",
+    balancer?.idle_timeout,
+    FOREMAN_ENDPOINT_IDLE_TIMEOUT_S,
+  );
+  expect("its drop_invalid_header_fields", balancer?.drop_invalid_header_fields, true);
+  const listener = endpoint("aws_lb_listener.https");
+  expect("the listener's port", listener?.port, 443);
+  expect("the listener's protocol", listener?.protocol, "HTTPS");
+  expect("the listener's TLS policy", listener?.ssl_policy, TLS_POLICY);
+  expect("the listener's certificate", listener?.certificate_arn, settings.certificate_arn);
+  const target = endpoint("aws_lb_target_group.foreman");
+  expect("the target group's port", target?.port, FOREMAN_PUBLIC_PORT);
+  expect("the target group's health check", valueAt(target, "health_check.path"), "/health");
+  const ingress = valuesOf(
+    json,
+    "module.hosts.aws_vpc_security_group_ingress_rule.foreman_public[0]",
+  );
+  expect(
+    "the hosts' ingress port",
+    [ingress?.from_port, ingress?.to_port],
+    [FOREMAN_PUBLIC_PORT, FOREMAN_PUBLIC_PORT],
+  );
+  expect("the hosts' ingress CIDR block", ingress?.cidr_ipv4, null);
+  expect(
+    "the admitted sources",
+    endpoint("aws_wafv2_ip_set.sources")?.addresses,
+    variation === "open" ? ["0.0.0.0/1", "128.0.0.0/1"] : ["203.0.113.0/24"],
+  );
+  const rules = endpoint("aws_wafv2_web_acl.foreman")?.rule;
+  const common = (Array.isArray(rules) ? rules : []).find(
+    (rule) => isJson(rule) && rule.name === "common",
+  );
+  const overrides = valueAt(common, "statement.managed_rule_group_statement.rule_action_override");
+  expect(
+    "the common rule set's overridden rules",
+    (Array.isArray(overrides) ? overrides : []).map((override: Json) => [
+      override.name,
+      Object.entries([valueAt(override, "action_to_use")].flat()[0] ?? {})
+        .filter(([, action]) => Array.isArray(action) && action.length > 0)
+        .map(([name]) => name),
+    ]),
+    [
+      ["GenericRFI_QUERYARGUMENTS", ["count"]],
+      ["GenericRFI_BODY", ["count"]],
+    ],
+  );
+  const allowed = [
+    variables.tailscale_auth_key_secret_arn,
+    ...Object.values(variables.paseo_password_secret_arns as Record<string, string>),
+    settings.client_secret_arn,
+  ].sort();
+  expect("the hosts' policy", [...(policyResources(plannedRoot(json)) ?? [])].sort(), allowed);
+  return problems;
+}
+
+/**
+ * The public foreman check: the example's factory plans, for both factory IDs, hold exactly the
+ * resources they held before a public foreman could be declared; the public foreman's example,
+ * planned for both, adds exactly its front door, every name in its own namespace and the one
+ * fffactory gives it, none shared between them, the hosts' policy gaining the client secret alone,
+ * and its settings as factory.json declares them; and planned admitting every source; then the
+ * factory root refusing a `/0` block, or one not written as its network address
+ * (`refusedSourcesCheck`, with `refused`). True when all hold.
+ */
+async function publicForemanChecks(
+  plans: readonly Plan[],
+  planned: (factoryId: FactoryId, label: string, variables: object) => Promise<unknown>,
+  refused: (label: string, variables: object) => Promise<string>,
+): Promise<boolean> {
+  const problems = plans
+    .filter((plan) => plan.root === "factory")
+    .flatMap(({ factoryId, json }) =>
+      privateFactoryProblems(json).map(
+        (problem) => `${factoryId} without a public foreman: ${problem}`,
+      ),
+    );
+  const publicPlans: { factoryId: FactoryId; json: unknown }[] = [];
+  for (const factoryId of FACTORY_IDS)
+    for (const variation of ["allowlisted", "open"] as const) {
+      const variables = await exampleVariables(factoryId, "factory", { publicForeman: variation });
+      const json = await planned(factoryId, `public-${variation}`, variables);
+      if (variation === "allowlisted") publicPlans.push({ factoryId, json });
+      problems.push(
+        ...[
+          ...publicForemanProblems(factoryId, json, { ...variables }, variation),
+          ...namespaceProblems(json, factoryId),
+        ].map((problem) => `${factoryId} public, ${variation}: ${problem}`),
+      );
+    }
+  const [ours, theirs] = publicPlans;
+  problems.push(
+    ...sharedNames(ours?.json, theirs?.json).map(
+      (name) => `both factory IDs' public foremen plan the name ${name}`,
+    ),
+  );
+  if (problems.length > 0) {
+    console.error(`Public foreman check failed:\n${problems.map((p) => `  ${p}`).join("\n")}`);
+    return false;
+  }
+  console.log(
+    "public foreman: without one, the factory plans exactly the resources it did; with one, exactly its front door more, named as fffactory names them, HTTPS on 443 alone with the pinned TLS policy, the hosts admitting its port from the load balancer alone and reading its client secret",
+  );
+  return refusedSourcesCheck(FACTORY_IDS[0] as FactoryId, refused);
+}
+
+/**
+ * The admitted sources the factory root must refuse by its `public_foreman.allowed_cidrs`
+ * validations, each beside the example's own block, and the message it must refuse with: a `/0`
+ * block, which AWS WAF's IP sets refuse only at apply, and blocks not written as their network
+ * address, which the hosts' ingress rule refuses only at plan, in the provider's words.
+ */
+const REFUSED_SOURCES: readonly { label: string; cidr: string; message: string }[] = [
+  {
+    label: "prefix-zero",
+    cidr: "0.0.0.0/0",
+    message:
+      "public_foreman.allowed_cidrs must be null or IPv4 CIDR blocks of prefix /1 or longer, at least one.",
+  },
+  ...["198.51.100.7/24", "010.0.0.0/8", "10.0.0.0/08"].map((cidr, index) => ({
+    label: `not-network-address-${index}`,
+    cidr,
+    message:
+      "public_foreman.allowed_cidrs must each be written as its network address: host bits zero, no leading zeros.",
+  })),
+];
+
+/**
+ * The factory root refuses a public foreman admitting each of `REFUSED_SOURCES`: `refused` plans
+ * it and answers Terraform's standard error, the plan having failed. True when each refusal is
+ * its `allowed_cidrs` validation's.
+ */
+async function refusedSourcesCheck(
+  factoryId: FactoryId,
+  refused: (label: string, variables: object) => Promise<string>,
+): Promise<boolean> {
+  const variables: Json = {
+    ...(await exampleVariables(factoryId, "factory", { publicForeman: "allowlisted" })),
+  };
+  const settings = variables.public_foreman as Json;
+  for (const { label, cidr, message } of REFUSED_SOURCES) {
+    const stderr = await refused(`public-${label}`, {
+      ...variables,
+      public_foreman: { ...settings, allowed_cidrs: ["203.0.113.0/24", cidr] },
+    });
+    if (!stderr.replace(/\s+/g, " ").includes(message)) {
+      console.error(
+        `Refused sources check failed:\n  the factory root's plan admitting ${cidr} failed, but not by the allowed_cidrs validation`,
+      );
+      return false;
+    }
+  }
+  console.log(
+    "refused sources: the factory root refuses a public foreman admitting a /0 block, or a block not written as its network address",
+  );
+  return true;
+}
+
+/**
  * The factory root planned from variations of the example, each with `planned`: the empty
  * factory check, the credentials check, then the archive grant check without the log archive;
  * true when all hold.
@@ -739,11 +1017,15 @@ async function main(): Promise<number> {
 
     const [factoryId] = FACTORY_IDS as [FactoryId];
     const directory = join(tree, "factory");
-    const at = session(directory, `plan-factory-${factoryId}`);
     /** The factory root planned once from `variables`, as `terraform show -json` gives it. */
-    const planned = async (label: string, variables: object): Promise<unknown> => {
-      const inputs = join(work, `factory-${factoryId}-${label}.tfvars.json`);
-      const planFile = join(work, `factory-${factoryId}-${label}.tfplan`);
+    const plannedFor = async (
+      id: FactoryId,
+      label: string,
+      variables: object,
+    ): Promise<unknown> => {
+      const at = session(directory, `plan-factory-${id}`);
+      const inputs = join(work, `factory-${id}-${label}.tfvars.json`);
+      const planFile = join(work, `factory-${id}-${label}.tfplan`);
       await writeFile(inputs, JSON.stringify(variables), { mode: 0o600 });
       await run(
         at,
@@ -760,7 +1042,21 @@ async function main(): Promise<number> {
       const { stdout } = await run(at, ["show", "-json", "-no-color", planFile], timeout);
       return JSON.parse(stdout);
     };
+    const planned = (label: string, variables: object) => plannedFor(factoryId, label, variables);
     if (!(await variationChecks(factoryId, planned))) return 1;
+    /** The factory root's plan from `variables`, failing: Terraform's standard error. */
+    const refused = async (label: string, variables: object): Promise<string> => {
+      const at = session(directory, `plan-factory-${factoryId}`);
+      const inputs = join(work, `factory-${factoryId}-${label}.tfvars.json`);
+      await writeFile(inputs, JSON.stringify(variables), { mode: 0o600 });
+      const { stderr } = await run(
+        at,
+        ["plan", "-input=false", "-no-color", "-refresh=false", `-var-file=${inputs}`],
+        { ...timeout, exitCodes: [1] },
+      );
+      return stderr;
+    };
+    if (!(await publicForemanChecks(plans, plannedFor, refused))) return 1;
     if (!(await stateChecks(work, `http://127.0.0.1:${server.port}`, session, cache))) return 1;
     return 0;
   } finally {

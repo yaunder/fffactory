@@ -46,6 +46,26 @@ export interface FactoryVariables {
    * own prefix of; null when factory.json does not enable the archive, so hosts may write none.
    */
   readonly archive_bucket: string | null;
+  /**
+   * A public foreman's front door, only while factory.json declares `foreman.public`: absent
+   * otherwise, so a factory without one projects its inputs byte for byte as before one could be
+   * declared. The root module's variable defaults to null, its one default.
+   */
+  readonly public_foreman?: PublicForemanVariable;
+}
+
+/**
+ * What the factory root builds a public foreman's front door from (`public_foreman`): the
+ * foreman's host, its certificate, the sources admitted (null for every one), the client secret
+ * the hosts' role may then read, and the second public subnet its load balancer needs.
+ */
+export interface PublicForemanVariable {
+  readonly host: string;
+  readonly certificate_arn: string;
+  readonly allowed_cidrs: readonly string[] | null;
+  readonly client_secret_arn: string;
+  readonly secondary_availability_zone: string;
+  readonly secondary_public_subnet_cidr: string;
 }
 
 /** The variables of the backend root module, `assets/terraform/backend/variables.tf`. */
@@ -126,6 +146,25 @@ export function projectFactoryVariables(
         ]),
       ),
       archive_bucket: archiveBucketName(complete) ?? null,
+      ...publicForemanOf(complete),
+    },
+  };
+}
+
+/** `public_foreman` of a complete instance declaring one; nothing for any other. */
+function publicForemanOf(complete: Required<FactoryInstance>): {
+  public_foreman?: PublicForemanVariable;
+} {
+  const { host, public: settings } = complete.foreman ?? {};
+  if (host === undefined || settings === undefined) return {};
+  return {
+    public_foreman: {
+      host,
+      certificate_arn: settings.certificate_arn,
+      allowed_cidrs: settings.allowed_cidrs ?? null,
+      client_secret_arn: settings.identity.client_secret_secret as string,
+      secondary_availability_zone: complete.network.secondary_availability_zone as string,
+      secondary_public_subnet_cidr: complete.network.secondary_public_subnet_cidr as string,
     },
   };
 }

@@ -78,7 +78,8 @@ export type SecretName =
   | "paseo-password"
   | "github-token"
   | "anthropic-api-key"
-  | "openai-api-key";
+  | "openai-api-key"
+  | "foreman-google-client";
 
 const SECRET_NAMES: readonly SecretName[] = [
   "tailscale-auth-key",
@@ -87,10 +88,11 @@ const SECRET_NAMES: readonly SecretName[] = [
   "github-token",
   "anthropic-api-key",
   "openai-api-key",
+  "foreman-google-client",
 ];
 
 /** The secrets that belong to the whole factory, under factory.json's `tailscale` or `credentials`. */
-type FactorySecretName = Exclude<SecretName, "paseo-password">;
+type FactorySecretName = Exclude<SecretName, "paseo-password" | "foreman-google-client">;
 
 /** Where a factory-wide secret's reference lives: one field of one top-level section. */
 type FactorySecretField =
@@ -180,6 +182,36 @@ function hostTarget(
   };
 }
 
+/** Where a public foreman's Google OAuth client secret is referred to. */
+const GOOGLE_CLIENT_FIELD = "foreman.public.identity.client_secret_secret";
+
+/**
+ * A public foreman's Google OAuth client secret, under `foreman.public.identity`: only a
+ * factory.json declaring that identity takes it, so setting it never leaves the document invalid.
+ */
+function googleClientTarget(
+  instance: FactoryInstance,
+  factoryId: FactoryId,
+  host: string | undefined,
+): SecretTargetResolution {
+  const name = "foreman-google-client";
+  if (host !== undefined) return refuse(`${name} belongs to the whole factory and takes no --host`);
+  if (instance.foreman?.public?.identity === undefined)
+    return refuse(
+      `${name} belongs to a public foreman: declare foreman.public in factory.json first`,
+    );
+  return {
+    ok: true,
+    target: {
+      name,
+      field: GOOGLE_CLIENT_FIELD,
+      secretName: `${factoryId}/${name}`,
+      description: `Google OAuth client of the public foreman of factory ${factoryId}`,
+      factoryId,
+    },
+  };
+}
+
 /**
  * The target of `fffactory secret set NAME [--host KEY]`. An unknown name is never echoed:
  * it may be a secret pasted where the name belongs.
@@ -197,6 +229,7 @@ export function resolveSecretTarget(
   if (factoryId === undefined)
     return refuse("factory.json needs factory_id before a secret can be named");
   if (name === "paseo-password") return hostTarget(instance, factoryId, host);
+  if (name === "foreman-google-client") return googleClientTarget(instance, factoryId, host);
   if (host !== undefined) return refuse(`${name} belongs to the whole factory and takes no --host`);
   const { section, field, what } = FACTORY_SECRETS[name];
   return {
@@ -211,9 +244,11 @@ export function resolveSecretTarget(
   };
 }
 
-/** The section and field of a factory-wide target; a host's target has none. */
+/** The section and field of a target under `tailscale` or `credentials`; any other has none. */
 function factoryField(target: SecretTarget): FactorySecretField | undefined {
-  return target.name === "paseo-password" ? undefined : FACTORY_SECRETS[target.name];
+  return target.name === "paseo-password" || target.name === "foreman-google-client"
+    ? undefined
+    : FACTORY_SECRETS[target.name];
 }
 
 /** The reference factory.json currently holds for the target, if any. */
@@ -224,6 +259,8 @@ export function secretReference(
   const factory = factoryField(target);
   if (factory?.section === "tailscale") return instance.tailscale?.[factory.field];
   if (factory?.section === "credentials") return instance.credentials?.[factory.field];
+  if (target.name === "foreman-google-client")
+    return instance.foreman?.public?.identity.client_secret_secret;
   return instance.hosts?.find((host) => host.key === target.hostKey)?.paseo_password_secret;
 }
 
@@ -246,6 +283,16 @@ export function withSecretReference(
       factory.section,
       withEntry(instance[factory.section], factory.field, arn),
     );
+  if (target.name === "foreman-google-client") {
+    const foreman = instance.foreman;
+    const settings = foreman?.public;
+    const identity = withEntry(settings?.identity, "client_secret_secret", arn);
+    return withEntry(
+      instance,
+      "foreman",
+      withEntry(foreman, "public", withEntry(settings, "identity", identity)),
+    );
+  }
   const hosts = (instance.hosts ?? []).map((host) =>
     host.key === target.hostKey ? withEntry(host, "paseo_password_secret", arn) : host,
   );
@@ -310,7 +357,8 @@ export function secretReferences(instance: FactoryInstance): readonly SecretRefe
       : instance.credentials?.[target.field],
   );
   const hosts = (instance.hosts ?? []).map((host) => host.paseo_password_secret);
-  const references = [...factoryWide, ...hosts].filter(
+  const foreman = instance.foreman?.public?.identity.client_secret_secret;
+  const references = [...factoryWide, ...hosts, foreman].filter(
     (reference): reference is SecretReference => reference !== undefined,
   );
   return [...new Set(references)];

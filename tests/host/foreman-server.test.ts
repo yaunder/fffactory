@@ -2,24 +2,32 @@
  * The foreman's MCP server (`docs/specs/foreman.md` §The MCP surface, §Authorization), bound to
  * loopback on a free port, never a tailnet or port 6768: an MCP client lists its three read-only
  * tools and calls each against fake reads; every request is authorized through a fake identity
- * source (a user accepted, a tagged node and an unresolved peer refused, a browser page refused);
+ * source (a user accepted, a tagged node and an unresolved peer refused, a browser page refused),
+ * the seam given the whole request, its peer's address and headers;
  * the health endpoint and `/ping` answer without identity, `/ready` is not served; it listens on the
  * address it is given alone.
+ * A public listener, on another loopback address, serves the OAuth routes and their metadata
+ * through fastmcp's `GoogleProvider` (Google's token endpoint answered in the test process), an
+ * account signing in there through them, and decides every request by the Google rule alone: no
+ * sign-in a 401 with the protected-resource metadata, another Workspace a 403; the tailnet listener
+ * serves no OAuth route, and neither listener asks the other's rule.
  * `host foreman serve`'s composition runs over fake seams, and the production seams over a
  * scripted runner. The server is also compiled, as `scripts/build.ts` compiles, and answers there.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UNBUNDLED } from "../../scripts/unbundled";
 import {
+  type ConfiguredPublic,
   type ConfiguredTarget,
   type DispatchStatus,
   FOREMAN_CONFIGURATION,
+  FOREMAN_ENDPOINT_IDLE_TIMEOUT_S,
   type ForemanConfiguration,
   foremanConfigurationText,
   type TargetRuns,
@@ -29,6 +37,7 @@ import { LAST_TICK, lastTickJson } from "../../src/domain/foreman-tick";
 import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
 import type { Release } from "../../src/domain/instance";
 import type { WorkerRuns } from "../../src/domain/run";
+import { SecretMaterial } from "../../src/domain/secrets";
 import type { DispatchTarget } from "../../src/host/dispatch-target";
 import { systemClock } from "../../src/host/clock";
 import type { ForemanReads } from "../../src/host/foreman-read";
@@ -41,6 +50,13 @@ import {
   workerForeman,
 } from "../../src/host/foreman-server";
 import {
+  type GoogleSignIn,
+  googleSignIn,
+  googleWorkspaceAuthorization,
+} from "../../src/host/google-identity";
+import {
+  type AuthorizationRequest,
+  type Authorize,
   type PeerIdentities,
   type PeerIdentity,
   tailnetAuthorization,
@@ -48,6 +64,7 @@ import {
 import { INSTANCE_ROLE_AWS_ENV } from "../../src/host/secret-value";
 import type { ProcessOptions, ProcessOutcome } from "../../src/infrastructure/local-tool-probe";
 import { readTarget } from "../support/fake-dispatch-target";
+import { googleAnswering, pkce, WORKSPACE_CLAIMS } from "../support/google-sign-in";
 import { systemctl } from "./worker-scenarios";
 
 const RELEASE = "0.0.12" as Release;
@@ -265,6 +282,28 @@ describe("authorization (foreman §Authorization)", () => {
     expect(new Set(identities.asked)).toEqual(new Set(["127.0.0.1"]));
   });
 
+  test("the seam is given the whole request: its peer's address and its headers", async () => {
+    const requests: AuthorizationRequest[] = [];
+    const port = await freePort();
+    const started = await startForemanServer({
+      reads: fakeReads().reads,
+      authorize: async (request) => {
+        requests.push(request);
+        return { ok: false, reason: "refused by the test" };
+      },
+      host: "127.0.0.1",
+      port,
+      release: RELEASE,
+    });
+    if (!started.ok) throw new Error(started.reason);
+    stops.push(() => started.server.stop());
+    const response = await initialize(started.server.url, { "x-fffactory-test": "carried" });
+    expect(response.status).toBe(403);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.address).toBe("127.0.0.1");
+    expect(requests[0]?.headers["x-fffactory-test"]).toBe("carried");
+  });
+
   test.each([
     [
       "a tagged node",
@@ -363,6 +402,263 @@ describe("where it listens (foreman §The MCP surface)", () => {
   });
 });
 
+const PUBLIC: ConfiguredPublic = {
+  domain_name: "foreman.clientco.com",
+  identity: {
+    kind: "google_workspace",
+    hosted_domain: "clientco.com",
+    client_id: "1234-abc.apps.googleusercontent.com",
+    client_secret_secret:
+      "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf" as SecretReference,
+  },
+};
+const CLIENT_SECRET = "GOCSPX-not-a-real-secret";
+const CALLBACK = "http://localhost:33418/callback";
+const NOT_SIGNED_IN = "the request is not signed in, or its sign-in has ended";
+
+/** A public listener on 127.0.0.2, its sign-in fastmcp's `GoogleProvider`, the Google rule unless given. */
+async function publicServing(authorize?: (signIn: GoogleSignIn) => Authorize) {
+  const { asked, reads } = fakeReads();
+  const signIn = await googleSignIn(PUBLIC, new SecretMaterial(CLIENT_SECRET));
+  const port = await freePort();
+  const started = await startForemanServer({
+    reads,
+    authorize: authorize?.(signIn) ?? googleWorkspaceAuthorization(signIn.sessions, "clientco.com"),
+    host: "127.0.0.2",
+    port,
+    release: RELEASE,
+    signIn: signIn.provider,
+  });
+  if (!started.ok) throw new Error(started.reason);
+  stops.push(async () => {
+    await started.server.stop();
+    signIn.stop();
+  });
+  return { url: started.server.url, base: `http://127.0.0.2:${port}`, asked };
+}
+
+/**
+ * A whole sign-in over a listener's own OAuth routes, as an MCP client and a browser make it:
+ * registration, the consent page and its approval, Google's callback, then the code's exchange,
+ * Google's token endpoint answering `claims`. The access token the foreman issued.
+ */
+async function signInOver(base: string, claims: Readonly<Record<string, unknown>>) {
+  const google = googleAnswering(claims);
+  try {
+    const registered = await fetch(`${base}/oauth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ redirect_uris: [CALLBACK], token_endpoint_auth_method: "none" }),
+    });
+    expect(registered.status).toBe(201);
+    const { client_id } = (await registered.json()) as { client_id: string };
+    const { verifier, challenge } = pkce();
+    const authorize = new URL(`${base}/oauth/authorize`);
+    for (const [name, value] of Object.entries({
+      client_id,
+      redirect_uri: CALLBACK,
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "client-state",
+    }))
+      authorize.searchParams.set(name, value);
+    const consent = await fetch(authorize, { redirect: "manual" });
+    expect(consent.status).toBe(200);
+    const cookie = (consent.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const transaction =
+      /name="transaction_id" value="([^"]+)"/.exec(await consent.text())?.[1] ?? "";
+    const approved = await fetch(`${base}/oauth/consent`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ transaction_id: transaction, action: "approve" }),
+    });
+    const toGoogle = new URL(approved.headers.get("location") ?? "");
+    expect(`${toGoogle.origin}${toGoogle.pathname}`).toBe(
+      "https://accounts.google.com/o/oauth2/v2/auth",
+    );
+    const state = toGoogle.searchParams.get("state") ?? "";
+    const back = await fetch(`${base}/oauth/callback?code=google-code&state=${state}`, {
+      redirect: "manual",
+      headers: { cookie },
+    });
+    const code = new URL(back.headers.get("location") ?? "").searchParams.get("code") ?? "";
+    const exchanged = await fetch(`${base}/oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id,
+        redirect_uri: CALLBACK,
+        code_verifier: verifier,
+      }),
+    });
+    expect(exchanged.status).toBe(200);
+    return ((await exchanged.json()) as { access_token: string }).access_token;
+  } finally {
+    google.restore();
+  }
+}
+
+async function connectedAs(url: string, token: string): Promise<Client> {
+  const client = new Client({ name: "fffactory-test", version: "1.0.0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(url), {
+      requestInit: { headers: { authorization: `Bearer ${token}` } },
+    }),
+  );
+  stops.push(() => client.close());
+  return client;
+}
+
+/** Every line written through `console` while `during` runs, as text. */
+async function consoleDuring<T>(during: () => Promise<T>): Promise<{ result: T; lines: string }> {
+  const lines: string[] = [];
+  const methods = ["log", "info", "warn", "error", "debug"] as const;
+  const originals = methods.map((method) => console[method]);
+  for (const method of methods)
+    console[method] = (...args: unknown[]) => {
+      lines.push(args.map((arg) => (arg instanceof Error ? arg.stack : String(arg))).join(" "));
+    };
+  try {
+    return { result: await during(), lines: lines.join("\n") };
+  } finally {
+    methods.forEach((method, index) => {
+      console[method] = originals[index] as (typeof console)[typeof method];
+    });
+  }
+}
+
+/** The `Keep-Alive` header's `timeout`, in seconds, of a keep-alive request to `host:port`'s `/health`. */
+function keepAliveOf(host: string, port: number): Promise<number | undefined> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, host);
+    let head = "";
+    socket.on("error", reject);
+    socket.on("data", (chunk) => {
+      head += chunk.toString();
+      if (!head.includes("\r\n\r\n")) return;
+      socket.destroy();
+      const timeout = /^keep-alive:\s*timeout=(\d+)/im.exec(head)?.[1];
+      resolve(timeout === undefined ? undefined : Number(timeout));
+    });
+    socket.write(`GET /health HTTP/1.1\r\nHost: ${host}\r\nConnection: keep-alive\r\n\r\n`);
+  });
+}
+
+describe("the public listener (foreman §The MCP surface, §Authorization)", () => {
+  test("keeps an idle connection open longer than its load balancer's idle timeout: no 502 on reuse", async () => {
+    const { base } = await publicServing();
+    const { hostname, port } = new URL(base);
+    const keepAlive = await keepAliveOf(hostname, Number(port));
+    expect(keepAlive).toBeGreaterThan(FOREMAN_ENDPOINT_IDLE_TIMEOUT_S);
+  });
+
+  test("serves the OAuth metadata, the resource https://<domain_name>/mcp", async () => {
+    const { base } = await publicServing();
+    const resource = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
+    expect(resource.status).toBe(200);
+    expect(await resource.json()).toEqual({
+      authorization_servers: ["https://foreman.clientco.com"],
+      resource: "https://foreman.clientco.com/mcp",
+      scopes_supported: ["openid", "profile", "email"],
+    });
+    const server = await fetch(`${base}/.well-known/oauth-authorization-server`);
+    expect(server.status).toBe(200);
+    expect(await server.json()).toMatchObject({
+      issuer: "https://foreman.clientco.com",
+      authorization_endpoint: "https://foreman.clientco.com/oauth/authorize",
+      registration_endpoint: "https://foreman.clientco.com/oauth/register",
+      token_endpoint: "https://foreman.clientco.com/oauth/token",
+      code_challenge_methods_supported: ["S256"],
+    });
+  });
+
+  test("the tailnet listener serves no OAuth route and no metadata", async () => {
+    const { port, identities } = await serving();
+    const base = `http://127.0.0.1:${port}`;
+    for (const path of [
+      "/.well-known/oauth-protected-resource/mcp",
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-authorization-server",
+      "/oauth/authorize",
+      "/oauth/callback",
+    ])
+      expect((await fetch(`${base}${path}`)).status).toBe(404);
+    for (const path of ["/oauth/register", "/oauth/token", "/oauth/consent"])
+      expect((await fetch(`${base}${path}`, { method: "POST", body: "{}" })).status).toBe(404);
+    expect(identities.asked).toEqual([]);
+  });
+
+  test("a request without a sign-in gets 401 and the protected-resource metadata, in fffactory's words", async () => {
+    const { url, asked } = await publicServing();
+    const response = await initialize(url);
+    expect(response.status).toBe(401);
+    expect(response.headers.get("www-authenticate")).toContain(
+      'resource_metadata="https://foreman.clientco.com/.well-known/oauth-protected-resource/mcp"',
+    );
+    const body = (await response.json()) as { error: { message: string } };
+    expect(body.error.message).toBe(NOT_SIGNED_IN);
+    const forged = await initialize(url, { authorization: "Bearer forged.token.value" });
+    expect(forged.status).toBe(401);
+    expect(asked).toEqual([]);
+  });
+
+  test("/mcp refuses a browser page here too, asking nothing", async () => {
+    const requests: AuthorizationRequest[] = [];
+    const { url } = await publicServing(() => async (request) => {
+      requests.push(request);
+      return { ok: true, login: "dana@clientco.com" };
+    });
+    const response = await initialize(url, { origin: "https://foreman.clientco.com" });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32001, message: "the foreman's MCP answers no browser page" },
+    });
+    expect(requests).toEqual([]);
+  });
+
+  test("a Workspace account signs in over its OAuth routes and reads the tools, logging no secret or token", async () => {
+    const { url, base, asked } = await publicServing();
+    const { result: token, lines } = await consoleDuring(async () => {
+      const token = await signInOver(base, WORKSPACE_CLAIMS);
+      const client = await connectedAs(url, token);
+      expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(
+        Object.keys(FOREMAN_TOOLS).sort(),
+      );
+      expect(textOf(await client.callTool({ name: "runs_across_workers" }))).toEqual(RUNS);
+      return token;
+    });
+    expect(asked).toEqual(["runs"]);
+    for (const value of [CLIENT_SECRET, token, "ya29.not-a-jwt"])
+      expect(lines).not.toContain(value);
+  });
+
+  test("an account of another Workspace signs in, yet is refused with 403, reading nothing", async () => {
+    const { url, base, asked } = await publicServing();
+    const token = await signInOver(base, {
+      ...WORKSPACE_CLAIMS,
+      hd: "elsewhere.com",
+      email: "eve@elsewhere.com",
+    });
+    const response = await initialize(url, { authorization: `Bearer ${token}` });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      jsonrpc: "2.0",
+      id: null,
+      error: {
+        code: -32001,
+        message: "an account outside the factory's Google Workspace is refused",
+      },
+    });
+    expect(asked).toEqual([]);
+  });
+});
+
 function configuredTarget(key: HostKey): ConfiguredTarget {
   return {
     key,
@@ -409,8 +705,60 @@ describe("host foreman serve (foreman §The MCP surface)", () => {
       targetOf: () => target,
       clock: systemClock,
       budgetMs: 1_000,
+      // A foreman that is not public asks none of these.
+      publicPort: 0,
+      privateAddress: { ipv4: notAsked },
+      clientSecret: notAsked,
+      signIn: notAsked,
       ...overrides,
     };
+  }
+
+  const notAsked = async (): Promise<never> => {
+    throw new Error("a foreman that is not public asks nothing of a public one");
+  };
+
+  const PUBLIC_CONFIGURATION: ForemanConfiguration = { ...CONFIGURATION, public: PUBLIC };
+
+  /**
+   * A public foreman's seams: the private address 127.0.0.2 on a port of its own, the client
+   * secret read by its reference, and the real sign-in, recording what its sessions are asked.
+   */
+  async function publicSeams(overrides: Partial<ForemanSeams> = {}) {
+    const identities = fakeIdentities(USER);
+    const sessionsAsked: AuthorizationRequest[] = [];
+    const secretsRead: SecretReference[] = [];
+    const given = await seams({
+      identities: identities.source,
+      publicPort: await freePort(),
+      privateAddress: { ipv4: async () => ({ ok: true, address: "127.0.0.2" }) },
+      clientSecret: async (reference) => {
+        secretsRead.push(reference);
+        return { ok: true, value: new SecretMaterial(CLIENT_SECRET) };
+      },
+      signIn: async (settings, secret) => {
+        const signIn = await googleSignIn(settings, secret);
+        return {
+          provider: signIn.provider,
+          stop: () => signIn.stop(),
+          sessions: {
+            session: async (request) => {
+              sessionsAsked.push(request);
+              return signIn.sessions.session(request);
+            },
+          },
+        };
+      },
+      ...overrides,
+    });
+    return { given, sessionsAsked, secretsRead, whois: identities.asked };
+  }
+
+  async function listening(url: string): Promise<boolean> {
+    return fetch(url).then(
+      () => true,
+      () => false,
+    );
   }
 
   function served(result: ForemanServing) {
@@ -510,6 +858,107 @@ describe("host foreman serve (foreman §The MCP surface)", () => {
     });
     await expect(fetch(`http://127.0.0.1:${given.port}/health`)).rejects.toThrow();
   });
+
+  test("without public, serves the tailnet listener alone, asking nothing of a public one", async () => {
+    const root = await worker(foremanConfigurationText(CONFIGURATION));
+    const result = served(
+      await workerForeman({ root, run: unused, release: RELEASE }, await seams()).serveForeman(),
+    );
+    expect(result.publicUrl).toBeUndefined();
+  });
+
+  test("with public, listens on the tailnet and the private addresses, each deciding by its own rule", async () => {
+    const root = await worker(foremanConfigurationText(PUBLIC_CONFIGURATION));
+    const { given, sessionsAsked, secretsRead, whois } = await publicSeams();
+    const result = served(
+      await workerForeman({ root, run: unused, release: RELEASE }, given).serveForeman(),
+    );
+    expect(result.url).toBe(`http://127.0.0.1:${given.port}/mcp`);
+    expect(result.publicUrl).toBe(`http://127.0.0.2:${given.publicPort}/mcp`);
+    expect(secretsRead).toEqual([PUBLIC.identity.client_secret_secret]);
+    for (const base of [`http://127.0.0.1:${given.port}`, `http://127.0.0.2:${given.publicPort}`])
+      expect(await (await fetch(`${base}/health`)).text()).toBe("ok");
+    // The tailnet listener asks tailscaled, never the Google rule, a bearer token or not.
+    const client = await connected(result.url);
+    await client.listTools();
+    expect((await initialize(result.url, { authorization: "Bearer any" })).status).toBe(200);
+    expect(whois.length).toBeGreaterThan(0);
+    expect(sessionsAsked).toEqual([]);
+    // The public listener asks the Google rule, never tailscaled.
+    const asked = whois.length;
+    expect((await initialize(result.publicUrl ?? "")).status).toBe(401);
+    expect(sessionsAsked).toHaveLength(1);
+    expect(whois).toHaveLength(asked);
+    // Its OAuth metadata is the public listener's alone.
+    const metadata = "/.well-known/oauth-protected-resource/mcp";
+    expect((await fetch(`http://127.0.0.2:${given.publicPort}${metadata}`)).status).toBe(200);
+    expect((await fetch(`http://127.0.0.1:${given.port}${metadata}`)).status).toBe(404);
+  });
+
+  test("stopping it closes both listeners", async () => {
+    const root = await worker(foremanConfigurationText(PUBLIC_CONFIGURATION));
+    const { given } = await publicSeams();
+    const result = served(
+      await workerForeman({ root, run: unused, release: RELEASE }, given).serveForeman(),
+    );
+    await result.stop();
+    await result.closed;
+    expect(await listening(`http://127.0.0.1:${given.port}/health`)).toBe(false);
+    expect(await listening(`http://127.0.0.2:${given.publicPort}/health`)).toBe(false);
+  });
+
+  test.each([
+    [
+      "no private address",
+      {
+        privateAddress: {
+          ipv4: async () => ({
+            ok: false as const,
+            reason: "instance metadata reported no private IPv4 address to listen on",
+          }),
+        },
+      },
+      "instance metadata reported no private IPv4 address to listen on",
+    ],
+    [
+      "a client secret it cannot read",
+      {
+        clientSecret: async () => ({
+          ok: false as const,
+          reason: "reading its secret failed (AccessDeniedException)",
+        }),
+      },
+      "Google client secret: reading its secret failed (AccessDeniedException)",
+    ],
+    [
+      "an empty client secret",
+      { clientSecret: async () => ({ ok: true as const, value: new SecretMaterial("") }) },
+      "Google client secret: it is empty",
+    ],
+  ])("with public, %s is a failure, listening nowhere", async (_, overrides, reason) => {
+    const root = await worker(foremanConfigurationText(PUBLIC_CONFIGURATION));
+    const { given } = await publicSeams(overrides as Partial<ForemanSeams>);
+    expect(
+      await workerForeman({ root, run: unused, release: RELEASE }, given).serveForeman(),
+    ).toEqual({ kind: "failed", reason });
+    expect(await listening(`http://127.0.0.1:${given.port}/health`)).toBe(false);
+    expect(await listening(`http://127.0.0.2:${given.publicPort}/health`)).toBe(false);
+  });
+
+  test("with public, its port taken is a failure, the tailnet listener stopped again", async () => {
+    const root = await worker(foremanConfigurationText(PUBLIC_CONFIGURATION));
+    const { given } = await publicSeams();
+    const taken = createServer();
+    await new Promise<void>((resolve) => taken.listen(given.publicPort, "127.0.0.2", resolve));
+    stops.push(() => new Promise<void>((resolve) => taken.close(() => resolve())));
+    expect(
+      await workerForeman({ root, run: unused, release: RELEASE }, given).serveForeman(),
+    ).toEqual({
+      kind: "failed",
+      reason: `the foreman could not listen on 127.0.0.2:${given.publicPort} (EADDRINUSE)`,
+    });
+    expect(await listening(`http://127.0.0.1:${given.port}/health`)).toBe(false);
+  });
 });
 
 const unused = async (): Promise<ProcessOutcome> => {
@@ -537,6 +986,49 @@ describe("the production seams (foreman §The MCP surface, §Reading the factory
     expect(given.port).toBe(6768);
     expect(await given.address.ipv4()).toEqual({ ok: true, address: "100.64.0.7" });
     expect(calls.map(({ argv }) => argv)).toEqual([["/usr/bin/tailscale", "ip", "-4"]]);
+  });
+
+  test("a public foreman listens on port 6769 at the private address instance metadata reports", async () => {
+    const { calls, run } = scripted((argv) =>
+      argv.at(-1)?.endsWith("/api/token")
+        ? { kind: "exited", exitCode: 0, stdout: "AQAEAKz0token==", stderr: "" }
+        : { kind: "exited", exitCode: 0, stdout: "10.78.1.20", stderr: "" },
+    );
+    const given = foremanSeams({ run });
+    expect(given.publicPort).toBe(6769);
+    expect(await given.privateAddress.ipv4()).toEqual({ ok: true, address: "10.78.1.20" });
+    expect(calls.map(({ argv }) => argv.at(-1))).toEqual([
+      "http://169.254.169.254/latest/api/token",
+      "http://169.254.169.254/latest/meta-data/local-ipv4",
+    ]);
+    expect(given.signIn).toBe(googleSignIn);
+  });
+
+  test("read a public foreman's client secret as the unprivileged service account, with the instance role alone", async () => {
+    const { calls, run } = scripted(() => ({
+      kind: "exited",
+      exitCode: 0,
+      stdout: JSON.stringify(CLIENT_SECRET),
+      stderr: "",
+    }));
+    const read = await foremanSeams({ run }).clientSecret(PUBLIC.identity.client_secret_secret);
+    expect(read.ok && read.value.reveal()).toBe(CLIENT_SECRET);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.argv).toEqual([
+      "/usr/bin/aws",
+      "secretsmanager",
+      "get-secret-value",
+      "--region",
+      "eu-west-2",
+      "--secret-id",
+      PUBLIC.identity.client_secret_secret,
+      "--query",
+      "SecretString",
+      "--output",
+      "json",
+    ]);
+    expect(calls[0]?.options).toEqual({ env: INSTANCE_ROLE_AWS_ENV });
+    expect(calls[0]?.timeoutMs).toBeLessThanOrEqual(10_000);
   });
 
   test("read a target's password as the unprivileged service account, with the instance role alone", async () => {
@@ -567,7 +1059,7 @@ describe("the production seams (foreman §The MCP surface, §Reading the factory
 });
 
 describe("the compiled server (foreman §The MCP surface)", () => {
-  test("bundles into a compiled executable, as scripts/build.ts compiles one, and answers there", async () => {
+  test("bundles into a compiled executable, as scripts/build.ts compiles one, and answers there, a public listener too", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fffactory-foreman-server-"));
     let child: ReturnType<typeof Bun.spawn> | undefined;
     try {
@@ -579,7 +1071,8 @@ describe("the compiled server (foreman §The MCP surface)", () => {
       });
       expect(built.success).toBe(true);
       const port = await freePort();
-      child = Bun.spawn([outfile, String(port)], {
+      const publicPort = await freePort();
+      child = Bun.spawn([outfile, String(port), String(publicPort)], {
         stdout: "pipe",
         stderr: "pipe",
         env: { PATH: "/usr/bin:/bin" },
@@ -600,6 +1093,13 @@ describe("the compiled server (foreman §The MCP surface)", () => {
       expect(textOf(await client.callTool({ name: "runs_across_workers" }))).toEqual([
         { key: "builder-1", kind: "listed", runs: [] },
       ]);
+      // fastmcp's GoogleProvider is bundled too: the public listener serves its metadata.
+      const base = `http://127.0.0.2:${publicPort}`;
+      const metadata = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
+      expect(((await metadata.json()) as { resource: string }).resource).toBe(
+        "https://foreman.clientco.com/mcp",
+      );
+      expect((await initialize(`${base}/mcp`)).status).toBe(401);
     } finally {
       child?.kill();
       await child?.exited;

@@ -7,7 +7,8 @@
  * Terraform plans the variables against the state so far (`-refresh=false`, so nothing is read
  * from AWS); every resource it would create, update or replace takes the plan's `after`
  * values, each value unknown until apply filled by its type in the provider's schema, and its
- * resource identity. That repeats until the plan changes no resource, references between
+ * resource identity; a resource it would create waits while a reference it is configured with is
+ * still unknown (`waitsForReferences`). That repeats until the plan changes no resource, references between
  * resources (a subnet's VPC ID, say) resolving to the values already in the state; the last
  * plan, which changes only outputs, is applied, which writes the outputs and calls no
  * provider API. The stand-in endpoint refuses any call that would.
@@ -246,6 +247,49 @@ function applied(
   };
 }
 
+/** The configuration module at a resource's module path (`module.a.module.b`), or undefined. */
+function configuredModule(json: Json, modulePath: string): Json | undefined {
+  let module = records(records(json.configuration).root_module);
+  for (const name of modulePath.split(".").filter((_, index) => index % 2 === 1)) {
+    const call = records(records(module.module_calls)[name]);
+    if (!isJson(call.module)) return undefined;
+    module = call.module;
+  }
+  return module;
+}
+
+/** The top-level attributes `change`'s resource is configured with from other objects' values. */
+function referencingAttributes(json: Json, change: Json): Set<string> {
+  const path = String(change.module_address ?? "").replace(/\[[^\]]*\]/g, "");
+  const resource = list(configuredModule(json, path)?.resources).find(
+    (each) =>
+      isJson(each) &&
+      each.mode === "managed" &&
+      each.type === change.type &&
+      each.name === change.name,
+  );
+  const expressions = records(records(resource).expressions);
+  return new Set(
+    Object.entries(expressions)
+      .filter(([, expression]) => list(records(expression).references).length > 0)
+      .map(([name]) => name),
+  );
+}
+
+/**
+ * Whether `change` creates a resource some of whose configured references are not known yet:
+ * it waits for a later round rather than taking null for them and being replaced once they are.
+ * A plugin-framework resource's plan can fail on that replacement (the AWS provider reports
+ * replacing `aws_vpc_security_group_ingress_rule` for an empty attribute path when its
+ * `referenced_security_group_id` goes from null to a value), which no real apply goes through.
+ */
+function waitsForReferences(json: Json, change: Json): boolean {
+  const { actions, after_unknown } = records(change.change);
+  if (list(actions).join() !== "create") return false;
+  const unknown = records(after_unknown);
+  return [...referencingAttributes(json, change)].some((name) => unknown[name] === true);
+}
+
 /** The managed resource changes that change something, from a JSON plan. */
 function changing(json: Json): Json[] {
   const changes = Array.isArray(json.resource_changes) ? json.resource_changes : [];
@@ -335,7 +379,7 @@ export async function synthesizedState(
       return readFile(context.statePath, "utf8");
     }
     const resources = plannedByAddress(json);
-    for (const change of changes) {
+    for (const change of changes.filter((each) => !waitsForReferences(json, each))) {
       const address = String(change.address);
       const state = applied(change, resources.get(address) ?? {}, context);
       if (state === undefined) instances.delete(address);

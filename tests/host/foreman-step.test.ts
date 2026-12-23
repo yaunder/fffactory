@@ -1,8 +1,9 @@
 /**
  * The `foreman` install step (host protocol §The foreman step) over a worker laid out in a
- * temporary directory, `systemctl`, `tailscale` and `curl` answered by a scripted runner that may
- * write to the step's log as the real `systemctl` does. Nothing reaches systemd, tailscaled or a
- * tailnet; the health check's own `curl` command runs for real only against a loopback stand-in.
+ * temporary directory, `systemctl`, `tailscale` and `curl` (the health endpoint and, for a public
+ * foreman, instance metadata) answered by a scripted runner that may write to the step's log as the
+ * real `systemctl` does. Nothing reaches systemd, tailscaled, instance metadata or a tailnet; the
+ * health check's own `curl` command runs for real only against a loopback stand-in.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { writeSync } from "node:fs";
@@ -60,6 +61,10 @@ const TICK_SERVICE_UNIT = `/etc/systemd/system/${TICK_SERVICE}`;
 const TICK_TIMER_UNIT = `/etc/systemd/system/${TICK_TIMER}`;
 const ADDRESS = "100.101.102.103";
 const HEALTH_URL = `http://${ADDRESS}:6768/health`;
+const PRIVATE_ADDRESS = "10.78.1.20";
+const PRIVATE_HEALTH_URL = `http://${PRIVATE_ADDRESS}:6769/health`;
+const IMDS_TOKEN = "http://169.254.169.254/latest/api/token";
+const IMDS_ADDRESS = "http://169.254.169.254/latest/meta-data/local-ipv4";
 const BUDGET_MS = 3 * 60_000;
 const SYSTEMCTL_ENV = { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C.UTF-8" };
 
@@ -107,6 +112,36 @@ const [FOREMAN_HOST, OTHER_HOST] = projectHosts(
   "0.3.0" as Release,
 ) as [HostProjection, HostProjection];
 const PLACED_INPUT: ForemanInput = FOREMAN_HOST;
+const CLIENT_SECRET = password("foreman-google-client");
+/** The same foreman, public. */
+const PUBLIC_INPUT: ForemanInput = (() => {
+  const foreman = PLACED.foreman;
+  if (foreman === undefined) throw new Error("expected the foreman");
+  const [projection] = projectHosts(
+    {
+      ...PLACED,
+      foreman: {
+        ...foreman,
+        public: {
+          domain_name: "foreman.clientco.com",
+          certificate_arn:
+            "arn:aws:acm:eu-west-2:123456789012:certificate/0e5f1c2a-3b4d-4e6f-8a9b-1c2d3e4f5a6b",
+          allowed_cidrs: ["203.0.113.0/24"],
+          identity: {
+            kind: "google_workspace",
+            hosted_domain: "clientco.com",
+            client_id: "1234-abc.apps.googleusercontent.com",
+            client_secret_secret: CLIENT_SECRET,
+          },
+        },
+      },
+    },
+    "fff-aaaa1111" as FactoryId,
+    "0.3.0" as Release,
+  );
+  if (projection === undefined) throw new Error("expected the foreman's host's projection");
+  return projection;
+})();
 const NOT_PLACED: ForemanInput = OTHER_HOST;
 
 let root: string;
@@ -134,10 +169,20 @@ interface Call {
   readonly options: ProcessOptions | undefined;
 }
 
+/** What the host's tools answer unless a test says otherwise. */
+function answered(argv: readonly string[]): ProcessOutcome {
+  const [tool] = argv;
+  if (tool === "/usr/bin/tailscale") return exited(0, `${ADDRESS}\n`);
+  if (tool !== "/usr/bin/curl") return exited(0);
+  if (argv.at(-1) === IMDS_TOKEN) return exited(0, "AQAEAKz0token==");
+  return exited(0, argv.at(-1) === IMDS_ADDRESS ? PRIVATE_ADDRESS : "ok");
+}
+
 /**
  * The host's tools: systemctl, answering exit 0 unless `answers` names the command (its arguments
  * joined) and writing a line of its own to the output it is given, as the real one does; tailscale
- * reporting the host's tailnet address; and curl, answering the health endpoint `ok`.
+ * reporting the host's tailnet address; and curl, answering instance metadata with a token and the
+ * host's private address, and every health endpoint `ok`.
  */
 function host(answers: Record<string, ProcessOutcome> = {}) {
   const calls: Call[] = [];
@@ -147,11 +192,7 @@ function host(answers: Record<string, ProcessOutcome> = {}) {
     const command = args.join(" ");
     if (tool === "/usr/bin/systemctl" && options?.output !== undefined)
       writeSync(options.output, `systemctl said: ${command}\n`);
-    const answer = answers[`${tool?.split("/").at(-1)} ${command}`];
-    if (answer !== undefined) return answer;
-    if (tool === "/usr/bin/tailscale") return exited(0, `${ADDRESS}\n`);
-    if (tool === "/usr/bin/curl") return exited(0, "ok");
-    return exited(0);
+    return answers[`${tool?.split("/").at(-1)} ${command}`] ?? answered(argv);
   };
   const commands = () =>
     calls.map(({ argv }) =>
@@ -160,8 +201,8 @@ function host(answers: Record<string, ProcessOutcome> = {}) {
   return { run, calls, commands };
 }
 
-const HEALTH_COMMAND = (seconds: number) =>
-  `curl ${foremanHealthCommand(HEALTH_URL, seconds * 1000)
+const HEALTH_COMMAND = (seconds: number, url = HEALTH_URL) =>
+  `curl ${foremanHealthCommand(url, seconds * 1000)
     .slice(1)
     .join(" ")}`;
 
@@ -199,6 +240,15 @@ const INSTALLED = [
   `/usr/bin/systemctl restart ${SERVICE}`,
   "/usr/bin/tailscale ip -4",
   `/usr/bin/curl ${HEALTH_URL}`,
+  `/usr/bin/systemctl is-active --quiet ${SERVICE}`,
+];
+
+/** A public foreman's: its health asked on the private address too, before the unit's state. */
+const INSTALLED_PUBLIC = [
+  ...INSTALLED.slice(0, -1),
+  `/usr/bin/curl ${IMDS_TOKEN}`,
+  `/usr/bin/curl ${IMDS_ADDRESS}`,
+  `/usr/bin/curl ${PRIVATE_HEALTH_URL}`,
   `/usr/bin/systemctl is-active --quiet ${SERVICE}`,
 ];
 
@@ -312,6 +362,55 @@ describe("the foreman step on the foreman's host (host protocol §The foreman st
       expect(text).not.toContain(value);
   });
 
+  test("tells a public foreman its settings in its configuration, ARNs only, and logs none of them", async () => {
+    const { run, commands } = host();
+    expect(await step(run, PUBLIC_INPUT)).toBeUndefined();
+    const configuration = await readFile(at(FOREMAN_CONFIGURATION), "utf8");
+    const read = parseForemanConfiguration(configuration);
+    expect(read.ok && read.document.public).toEqual({
+      domain_name: "foreman.clientco.com",
+      allowed_cidrs: ["203.0.113.0/24"],
+      identity: {
+        kind: "google_workspace",
+        hosted_domain: "clientco.com",
+        client_id: "1234-abc.apps.googleusercontent.com",
+        client_secret_secret: CLIENT_SECRET,
+      },
+    });
+    expect(configuration).not.toContain("certificate");
+    expect(commands()).toEqual(INSTALLED_PUBLIC);
+    const text = await logged();
+    for (const value of [
+      "clientco.com",
+      "203.0.113.0",
+      "googleusercontent",
+      CLIENT_SECRET,
+      ADDRESS,
+      PRIVATE_ADDRESS,
+      "AQAEAKz0token",
+    ])
+      expect(text).not.toContain(value);
+    expect(text).toContain(
+      `foreman: ${SERVICE} active, its health endpoint answering on the tailnet and private addresses\n`,
+    );
+  });
+
+  test("asks a public foreman's health on the private address as it asks the tailnet's", async () => {
+    const { run, calls } = host();
+    expect(await step(run, PUBLIC_INPUT)).toBeUndefined();
+    const health = calls.filter(
+      ({ argv }) => argv[0] === "/usr/bin/curl" && argv.at(-1)?.endsWith("/health"),
+    );
+    expect(health.map(({ argv }) => argv.join(" "))).toEqual([
+      `/usr/bin/${HEALTH_COMMAND(60)}`,
+      `/usr/bin/${HEALTH_COMMAND(60, PRIVATE_HEALTH_URL)}`,
+    ]);
+    for (const { options, timeoutMs } of health) {
+      expect(options).toEqual({ env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LANG: "C" } });
+      expect(timeoutMs).toBeLessThanOrEqual(FOREMAN_HEALTH_DEADLINE_MS);
+    }
+  });
+
   test("a rerun writes the same files and restarts the service again, so a new release serves", async () => {
     expect(await step(host().run)).toBeUndefined();
     const { run, commands } = host();
@@ -361,6 +460,29 @@ describe("the foreman step failing", () => {
     expect(commands()).toEqual(INSTALLED.slice(0, 4));
   });
 
+  test("a public foreman's health that never answers ok on the private address fails the step", async () => {
+    const { run, commands } = host({
+      [HEALTH_COMMAND(60, PRIVATE_HEALTH_URL)]: exited(7),
+    });
+    expect(await step(run, PUBLIC_INPUT)).toBe(
+      "the foreman's health endpoint did not answer ok on the private address within 60 s",
+    );
+    expect(commands()).toEqual(INSTALLED_PUBLIC.slice(0, -1));
+  });
+
+  test("a public foreman's host without a private address fails the step, that health never asked", async () => {
+    const { run: answering, commands } = host();
+    // Recorded as asked, then refused, as an unreachable metadata service is.
+    const run: ProcessRunner = async (argv, timeoutMs, options) => {
+      const answer = await answering(argv, timeoutMs, options);
+      return argv.at(-1) === IMDS_TOKEN ? exited(7) : answer;
+    };
+    expect(await step(run, PUBLIC_INPUT)).toBe(
+      "the foreman's health could not be checked: instance metadata granted no session token (curl exited with status 7)",
+    );
+    expect(commands()).toEqual(INSTALLED_PUBLIC.slice(0, 6));
+  });
+
   test("a curl that cannot start fails the step by how it ended", async () => {
     const { run } = host({ [HEALTH_COMMAND(60)]: { kind: "not_found" } });
     expect(await step(run)).toBe("curl could not be started (ENOENT)");
@@ -392,6 +514,22 @@ describe("the foreman step failing", () => {
     };
     const { run, commands } = host();
     expect(await step(run, unlaned)).toBe("the foreman's target builder-1 has no lanes");
+    expect(commands()).toEqual([]);
+    expect(await readFile(at(FOREMAN_CONFIGURATION), "utf8")).toBe(before);
+  });
+
+  test("a public identity without its client secret installs nothing and removes nothing", async () => {
+    expect(await step(host().run)).toBeUndefined();
+    const before = await readFile(at(FOREMAN_CONFIGURATION), "utf8");
+    const foreman = PUBLIC_INPUT.foreman;
+    if (foreman?.public === undefined) throw new Error("expected a public foreman");
+    const { client_secret_secret: _, ...identity } = foreman.public.identity;
+    const unsigned: ForemanInput = {
+      ...PUBLIC_INPUT,
+      foreman: { ...foreman, public: { ...foreman.public, identity } },
+    };
+    const { run, commands } = host();
+    expect(await step(run, unsigned)).toBe("the foreman's public identity has no client secret");
     expect(commands()).toEqual([]);
     expect(await readFile(at(FOREMAN_CONFIGURATION), "utf8")).toBe(before);
   });

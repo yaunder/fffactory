@@ -31,14 +31,19 @@ import {
 } from "./host-protocol";
 import {
   canonicalDispatchSettings,
+  canonicalPublicSettings,
   type DispatchSettings,
   type FactoryId,
+  type ForemanIdentity,
   type HostKey,
   type Lanes,
   parseFactoryId,
   parseHostKey,
+  type PublicSettings,
   readDispatchSettings,
+  readPublicSettings,
   type Repository,
+  type SecretReference,
 } from "./instance";
 import {
   array,
@@ -71,8 +76,19 @@ export interface ConfiguredTarget extends ForemanTarget {
   readonly lanes: Lanes;
 }
 
+/** Who signs in to a public foreman as it is configured: always with its client secret's reference. */
+export interface ConfiguredIdentity extends ForemanIdentity {
+  readonly client_secret_secret: SecretReference;
+}
+
+/** A public foreman's settings as it is configured with them: its identity's secret referenced. */
+export interface ConfiguredPublic extends PublicSettings {
+  readonly identity: ConfiguredIdentity;
+}
+
 /**
- * The foreman's configuration: the factory and the host it is placed on, its dispatch settings as
+ * The foreman's configuration: the factory and the host it is placed on, its public settings while
+ * factory.json declares them (`foreman.public` but its certificate), its dispatch settings as
  * factory.json declares them (`foreman.dispatch`, none defaulted), every repository placed on some
  * host, and the host projection's targets, every host the factory declares, the foreman's own
  * among them, each with the keys it places.
@@ -82,6 +98,8 @@ export interface ForemanConfiguration {
   readonly factory_id: FactoryId;
   /** The host the foreman is placed on: `foreman.host`. */
   readonly host_key: HostKey;
+  /** Absent, the foreman is reached on the tailnet alone. */
+  readonly public?: ConfiguredPublic;
   readonly dispatch: DispatchSettings;
   /** Every repository some host places, in factory.json's `repositories[]` order. */
   readonly repositories: readonly Repository[];
@@ -106,9 +124,22 @@ function readConfiguredTarget(
   return { ...target, lanes };
 }
 
+/** Public settings by factory.json's own rules (`readPublicSettings`), their secret referenced. */
+function readConfiguredPublic(value: unknown): ConfiguredPublic {
+  const settings = readPublicSettings(value);
+  if (settings === undefined) throw new Invalid("public is missing or malformed");
+  const { identity } = settings;
+  const { client_secret_secret } = identity;
+  if (client_secret_secret === undefined)
+    throw new Invalid("public.identity.client_secret_secret is missing or malformed");
+  return { ...settings, identity: { ...identity, client_secret_secret } };
+}
+
 function readConfiguration(document: Fields): ForemanConfiguration {
   const factoryId = parsed(parseFactoryId(asText(document.factory_id)), "factory_id");
   const hostKey = parsed(parseHostKey(asText(document.host_key)), "host_key");
+  const settings =
+    document.public === undefined ? undefined : readConfiguredPublic(document.public);
   const dispatch = readDispatchSettings(document.dispatch);
   if (dispatch === undefined) throw new Invalid("dispatch is missing or malformed");
   const repositories = readForemanRepositories(document.repositories, "repositories");
@@ -132,6 +163,7 @@ function readConfiguration(document: Fields): ForemanConfiguration {
     protocol_version: HOST_PROTOCOL_VERSION,
     factory_id: factoryId,
     host_key: hostKey,
+    ...(settings === undefined ? {} : { public: settings }),
     dispatch,
     repositories,
     targets,
@@ -146,15 +178,17 @@ export function parseForemanConfiguration(text: string): DocumentParse<ForemanCo
 }
 
 /**
- * `/etc/fffactory/foreman.json`'s text: its fields in order, the dispatch settings' in
- * factory.json's (`canonicalDispatchSettings`), the repositories and the targets canonical, with
- * one final newline.
+ * `/etc/fffactory/foreman.json`'s text: its fields in order, the public settings' while it has
+ * them and the dispatch settings' in factory.json's (`canonicalPublicSettings`,
+ * `canonicalDispatchSettings`), the repositories and the targets canonical, with one final newline.
  */
 export function foremanConfigurationText(configuration: ForemanConfiguration): string {
+  const settings = configuration.public;
   const document = {
     protocol_version: HOST_PROTOCOL_VERSION,
     factory_id: configuration.factory_id,
     host_key: configuration.host_key,
+    ...(settings === undefined ? {} : { public: canonicalPublicSettings(settings) }),
     dispatch: canonicalDispatchSettings(configuration.dispatch),
     repositories: configuration.repositories.map(canonicalRepository),
     targets: configuration.targets.map(canonicalForemanTarget),
@@ -330,6 +364,40 @@ export function tailnetListenAddress(text: string): string | undefined {
   if ([third, fourth].some((octet) => octet === undefined || octet > 255)) return undefined;
   if (first !== TAILNET_FIRST || second === undefined) return undefined;
   return second >= TAILNET_SECOND_MIN && second <= TAILNET_SECOND_MAX ? address : undefined;
+}
+
+/**
+ * The port a public foreman's second listener serves on, on its host's private VPC IPv4 address
+ * alone, where the factory's load balancer forwards to it.
+ */
+export const FOREMAN_PUBLIC_PORT = 6769;
+
+/**
+ * The idle timeout, in seconds, of a public foreman's load balancer (`modules/foreman-endpoint`'s
+ * `idle_timeout`). AWS requires the target's keep-alive to outlast it, or the load balancer may
+ * reuse a connection the foreman has just closed and answer 502: the public listener keeps an
+ * idle connection 300 s (mcp-proxy's default, which fastmcp gives no option to change). fastmcp
+ * pings an open MCP session every 5 s and a tool answers within seconds, so no stream idles this
+ * long.
+ */
+export const FOREMAN_ENDPOINT_IDLE_TIMEOUT_S = 240;
+
+/**
+ * The address a public foreman's second listener listens on, from what instance metadata reports
+ * as the host's private IPv4 address (`local-ipv4`): exactly one unicast IPv4 address. Anything
+ * else, every address (0.0.0.0/8), loopback, link-local, multicast or broadcast, an IPv6 address
+ * or several, is none: the foreman never listens there.
+ */
+export function privateListenAddress(text: string): string | undefined {
+  const lines = text.split("\n").filter((line) => line.trim() !== "");
+  if (lines.length !== 1) return undefined;
+  const address = (lines[0] ?? "").trim();
+  const parts = address.split(".");
+  if (parts.length !== 4 || !parts.every((part) => OCTET.test(part))) return undefined;
+  const [first = 0, second = 0, third = 0, fourth = 0] = parts.map(Number);
+  if ([first, second, third, fourth].some((octet) => octet > 255)) return undefined;
+  if (first === 0 || first === 127 || first >= 224) return undefined;
+  return first === 169 && second === 254 ? undefined : address;
 }
 
 /** `host foreman inspect --json`, run with the active release over SSH as `fffactory-admin`. */

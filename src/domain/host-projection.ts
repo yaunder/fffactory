@@ -14,6 +14,7 @@
 import {
   AWS_REGION,
   canonicalDispatchSettings,
+  canonicalPublicSettings,
   CREDENTIAL_SECRET_FIELDS,
   type CredentialSecretField,
   deliveredAccounts,
@@ -28,8 +29,10 @@ import {
   parseFactoryId,
   parseHostKey,
   parseRelease,
+  type PublicSettings,
   readDispatchSettings,
   readPlacement,
+  readPublicSettings,
   readRepository,
   type Release,
   type Repository,
@@ -84,11 +87,17 @@ export interface ForemanTarget {
 }
 
 /**
- * What the foreman is told (`docs/specs/foreman.md` §What the foreman is told): its dispatch
- * settings as factory.json declares them, every repository factory.json places on some host, and
- * every host factory.json declares, as its targets. Only on the foreman's host.
+ * What the foreman is told (`docs/specs/foreman.md` §What the foreman is told): its public
+ * settings while factory.json declares them, its dispatch settings as factory.json declares them,
+ * every repository factory.json places on some host, and every host factory.json declares, as its
+ * targets. Only on the foreman's host.
  */
 export interface HostForeman {
+  /**
+   * `foreman.public` but its certificate, in factory.json's field order, only while declared: its
+   * client secret a reference, never the secret.
+   */
+  readonly public?: PublicSettings;
   /** `foreman.dispatch` in factory.json's field order, `{}` when it declares none; never defaulted. */
   readonly dispatch: DispatchSettings;
   /** Every repository some host places, in `repositories[]` order; `[]` when none is placed. */
@@ -177,9 +186,9 @@ export interface HostProjection {
    */
   readonly log_archive?: HostLogArchive;
   /**
-   * The foreman's dispatch settings and targets, present only on the foreman's host's projection.
-   * Not the control plane's either: adding or removing a host, or changing the foreman's dispatch
-   * settings, changes this host's configuration, never Paseo.
+   * What the foreman is told, present only on the foreman's host's projection. Not the control
+   * plane's either: adding or removing a host, changing the foreman's dispatch settings, or
+   * declaring it public, changes this host's configuration, never Paseo.
    */
   readonly foreman?: HostForeman;
 }
@@ -211,11 +220,18 @@ export function hostProjection(
 }
 
 /**
- * The foreman's dispatch settings in factory.json's field order, then its repositories and its
- * targets, each with its fields in canonical order, and nothing else.
+ * The foreman's public settings while it has them and its dispatch settings, each in factory.json's
+ * field order, then its repositories and its targets, each with its fields in canonical order, and
+ * nothing else.
  */
-function canonicalForeman({ dispatch, repositories, targets }: HostForeman): HostForeman {
+function canonicalForeman({
+  public: settings,
+  dispatch,
+  repositories,
+  targets,
+}: HostForeman): HostForeman {
   return {
+    ...(settings === undefined ? {} : { public: canonicalPublicSettings(settings) }),
     dispatch: canonicalDispatchSettings(dispatch),
     repositories: repositories.map(canonicalRepository),
     targets: targets.map(canonicalForemanTarget),
@@ -265,8 +281,9 @@ export function controlPlaneProjection(projection: HostProjection): HostProjecti
  * itself: any value with a `key` type-checks, and a narrower one, such as a planned worker,
  * silently drops the Paseo secret reference (#132). The credential references are those
  * `deliveredAccounts` delivers to the host, the log archive is the factory's while factory.json
- * enables it, and what the foreman is told (its dispatch settings, every placed repository, and
- * every declared host as a target) is on the foreman's host alone.
+ * enables it, and what the foreman is told (its public settings while declared, its dispatch
+ * settings, every placed repository, and every declared host as a target) is on the foreman's host
+ * alone.
  */
 export function projectHost(
   instance: FactoryInstance,
@@ -292,9 +309,10 @@ export function projectHost(
 }
 
 /**
- * What the foreman is told, on the host factory.json places it on; nothing on any other. Its
- * dispatch settings are `foreman.dispatch` as declared, `{}` when it declares none; its
- * repositories every one some host places, and its targets every declared host.
+ * What the foreman is told, on the host factory.json places it on; nothing on any other. Its public
+ * settings are `foreman.public` without its certificate, only while declared, so a factory without
+ * them projects what it did; its dispatch settings are `foreman.dispatch` as declared, `{}` when it
+ * declares none; its repositories every one some host places, and its targets every declared host.
  */
 function projectedForeman(
   instance: FactoryInstance,
@@ -302,7 +320,9 @@ function projectedForeman(
   key: HostKey,
 ): HostForeman | undefined {
   if (instance.foreman?.host !== key) return undefined;
+  const settings = instance.foreman.public;
   return {
+    ...(settings === undefined ? {} : { public: canonicalPublicSettings(settings) }),
     dispatch: canonicalDispatchSettings(instance.foreman.dispatch ?? {}),
     repositories: foremanRepositoriesOf(instance),
     targets: foremanTargetsOf(instance, factoryId),
@@ -423,18 +443,22 @@ function readArchive(value: unknown): HostLogArchive {
 }
 
 /**
- * The foreman's dispatch settings by factory.json's own rule (`readDispatchSettings`), its
- * repositories by the same rule (`readRepository`), and its targets, each in the formats
- * factory.json's validation gives it and named for this factory; any other field fails the
- * canonical check.
+ * The foreman's public settings, when it has them, and its dispatch settings by factory.json's own
+ * rules (`readPublicSettings`, `readDispatchSettings`), its repositories by the same rule
+ * (`readRepository`), and its targets, each in the formats factory.json's validation gives it and
+ * named for this factory; any other field fails the canonical check.
  */
 function readForeman(value: unknown, factoryId: FactoryId): HostForeman {
   const fields = record(value, "foreman");
+  const settings = fields.public === undefined ? undefined : readPublicSettings(fields.public);
+  if (fields.public !== undefined && settings === undefined)
+    throw new Invalid("foreman.public is missing or malformed");
   const dispatch = readDispatchSettings(fields.dispatch);
   if (dispatch === undefined) throw new Invalid("foreman.dispatch is missing or malformed");
   const repositories = readForemanRepositories(fields.repositories, "foreman.repositories");
   const targets = array(fields.targets, "foreman.targets");
   return {
+    ...(settings === undefined ? {} : { public: settings }),
     dispatch,
     repositories,
     targets: targets.map((target, index) =>
