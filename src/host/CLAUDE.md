@@ -361,12 +361,17 @@ Rules:
   `domain/foreman-action.ts`'s line for each tool's call, reads and refused ones included, to
   `FOREMAN_ACTIONS` under the worker's root, in `factory`'s state directory (`FACTORY_STATE`,
   `runtime-account.ts`, the dispatch lock's too), the directory created 0700 and the file 0600, one
-  append each, flushed. A line it cannot write answers `the action log could not be written (CODE)`,
-  and one written short `(short write)`, never thrown, for the tool's answer; it never undoes the
-  call or fails a read; a time that is not a valid `Date`, or a text digest the reader would refuse,
-  builds no line and answers the same way. A prompt or message reaches it only as
+  append each, flushed, every append waiting its turn in one in-process queue. Before an append
+  that would take a log already holding any past `ACTION_LOG_MAX_BYTES` (10 MiB) it rotates, by
+  renames in the state directory alone, keeping `ACTION_LOG_KEPT` (four) rotated files, `.1` the
+  newest, the oldest deleted (§Rotation); a rotation that fails appends nothing. A line it cannot
+  write answers `the action log could not be written (CODE)`, and one written short `(short
+  write)`, never thrown, for the tool's answer; it never undoes the call or fails a read. A write
+  short, failing or not flushed is truncated back to the file's length before the append, so no
+  line joins a partial one; a close that fails changes neither outcome. A time that is not a
+  valid `Date`, or a text digest the reader would refuse, builds no line and answers the same way. A prompt or message reaches it only as
   `actionTextDigest`'s length and SHA-256, never as text. `openLog`, opening the file for one
-  append, is a test seam alone.
+  append, and `maxBytes`, the rotation's threshold, are test seams alone.
 - `tailscaled.ts` is the host's tailscaled as the foreman asks it: `tailscale whois --json` for a
   peer (IPv4 addresses only, anything else unresolved without running anything) and `tailscale
   ip -4` for the host's address, `/usr/bin/tailscale` through the injected runner with a fixed

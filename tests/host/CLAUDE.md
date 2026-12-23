@@ -118,8 +118,11 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   built in the test; `google-identity.test.ts` the Google rule over a fake sign-in source, and the
   `GoogleProvider` adapter through a whole sign-in by its proxy's own methods, which pins
   fastmcp's ID-token claim passthrough; `foreman-actions.test.ts` appends the action log under a
-  temporary worker root, a failure made by a directory or a file where the log or its directory
-  would be, or by a short write through `openLog`; `tailscaled.test.ts` the tailscaled adapter,
+  temporary worker root, a failure made by a directory, a file or a looping link where the log,
+  its directory or its oldest rotated file would be, or through `openLog` by a short write, a
+  write failing part way or a flush failing, each truncated back, and a truncation or a close
+  failing; it rotates past a small threshold given (`maxBytes`), and appends concurrently through an `openLog` writing each line in two halves, so
+  only the queue keeps them whole; `tailscaled.test.ts` the tailscaled adapter,
   and `instance-metadata.test.ts` the instance metadata adapter, over a scripted runner, never the
   host's `tailscale` or `curl` or a metadata service.
 - `apply.test.ts` runs `host apply` over fake steps: real bash scripts written into the

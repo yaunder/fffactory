@@ -1201,10 +1201,9 @@ directory beside the dispatch lock
 records who read what, not only who acted. The foreman's service writes it as
 `factory`: the directory created 0700 if missing, as the tick creates it for
 its lock, and the file 0600, so no other account reads it. Nothing installs
-it, and nothing rotates, ships or serves it
-(`TODO(re-evaluate when #255 ships): rotate it inside the foreman, now that
-every call is logged`; `TODO(re-evaluate when an operator must read the action
-log off its host): serve it to the operator role`). The server, for each read
+it, and nothing ships or serves it (`TODO(re-evaluate when an operator must
+read the action log off its host): serve it to the operator role`); the
+foreman rotates it itself ([§Rotation](#rotation)). The server, for each read
 ([§The MCP surface](#the-mcp-surface)), and the tools that act
 ([§The tools that act](#the-tools-that-act)) are its only writers.
 
@@ -1271,14 +1270,36 @@ types reach no tool and are not logged. Each line is one append, flushed to
 disk. A line that cannot be written (`the action log could not be written
 (CODE)`, with the system's code, or `short write` when fewer bytes than the
 line's were written) is said in the tool's answer, never thrown: it never
-undoes an action or fails a read. A short or interrupted write leaves a
-partial line the next append joins onto, and until that is settled a reader
-may skip it (`TODO(re-evaluate when the action log is read): truncate back to
-the length before the append, or have the reader skip and count each line it
-cannot read`).
+undoes an action or fails a read. A short or interrupted write, or one whose
+flush fails, is truncated back to the file's length before the append, so the
+next line never joins a partial one and the log keeps no line its answer
+said was not written; a truncation that fails is not said apart, and a close
+that fails changes nothing once the line is flushed or truncated back. Only
+the foreman dying mid-append, or its host losing power, can still leave a
+partial last line, which the next append joins (`TODO(re-evaluate when the action log
+is read): have the reader skip and count each line it cannot read`).
 `parseForemanAction` reads a line back exactly, refusing another version, a
 read's outcome other than `done` or `failed`, and naming a malformed field
 without quoting a value.
+
+### Rotation
+
+The foreman rotates the log itself, its only writer, so no second process or
+signal is involved
+([its decision](../roadmap/foreman-public-hardening/decisions.md)). Its
+appends, the server's and the tools that act's alike, wait their turn in one
+in-process queue, so no two lines interleave and a rotation always falls
+between whole lines. Before an append that would take a file already holding
+any past 10 MiB (`ACTION_LOG_MAX_BYTES`), the log rotates:
+`foreman-actions.jsonl.4` deleted, `.3` renamed to `.4`, `.2` to `.3`, `.1`
+to `.2` and the file to `.1`, each missing one passed over, then the line
+appended to a new file. Every rename stays in the state directory, so each
+file keeps its 0600 and the directory its 0700. Four rotated files are kept
+(`ACTION_LOG_KEPT`), `.1` the newest, so the log never holds more than 50 MiB;
+a line is a few hundred bytes, so about 150,000 calls are kept. A step that
+fails stops the rotation and the line is not appended, said as one that cannot
+be written with the step's code, so the log never grows past its bound; the
+next append rotates again. The size is not configurable.
 
 ## Layer mapping
 
@@ -1314,7 +1335,7 @@ without quoting a value.
 | The authorization seam (`Authorize` over an `AuthorizationRequest`, a refusal `unauthenticated` when no identity is presented), the caller's identity it hands on, kept with the session (`ForemanSession`), and its tailnet rule (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts`, `src/host/foreman-server.ts` |
 | The Google Workspace rule over the sign-ins held (`GoogleSessions`, `googleWorkspaceAuthorization`), and its adapter, fastmcp's `GoogleProvider` (`googleSignIn`, `SIGN_IN_REDIRECTS`) | host | `src/host/google-identity.ts` |
 | The action log's line, a read's or a tool's that acts: the caller's identity and role, a text's digest, the line's text and its reader (`CallerIdentity`, `LoggedIdentity`, `ForemanAction`, `ReadAction`, `ActingAction`, `READ_OUTCOMES`, `textDigest`, `foremanActionLine`, `parseForemanAction`, `ACTION_LOG_VERSION`, `UNRECORDED_REASON`) | domain (pure) | `src/domain/foreman-action.ts` |
-| Appending the action log as `factory` (`FOREMAN_ACTIONS`, `appendForemanAction`, `actionTextDigest`) | host | `src/host/foreman-actions.ts` |
+| Appending the action log as `factory`, serialized and rotated (`FOREMAN_ACTIONS`, `ACTION_LOG_MAX_BYTES`, `ACTION_LOG_KEPT`, `appendForemanAction`, `actionTextDigest`) | host | `src/host/foreman-actions.ts` |
 | tailscaled: a peer's identity and the host's tailnet address | host (driven adapter) | `src/host/tailscaled.ts` |
 | Instance metadata: the host's private address (`instanceMetadata`) | host (driven adapter) | `src/host/instance-metadata.ts` |
 | A target's adapter chosen in one place (`dispatchTarget`), and on a host with its password's reader and each call's budget (`hostTargets`) | host | `src/host/dispatch-target.ts` |
@@ -1519,7 +1540,14 @@ field refused),
 the worker's root and read back, a log already there kept, the file created
 0600 and its directory 0700, a text's real SHA-256, and a line it cannot write
 said with the system's code, or a short write, or a time that is not one
-writing nothing, never thrown), `tests/host/tailscaled.test.ts` (whois and
+writing nothing, never thrown; a log at a looping link said with its code; a
+short, failing or unflushed write truncated back, a failing truncation or
+close not said apart; rotation past a small threshold given, a line reaching
+it exactly not rotated, one longer than it into an empty file, four kept and
+the oldest dropped, every file 0600 and the directory 0700 after rotating, a
+rotation that cannot be made appending nothing, and concurrent appends, each
+written in halves, kept whole and in order across rotations),
+`tests/host/tailscaled.test.ts` (whois and
 `ip -4` over a scripted runner: each command, environment and timeout, a tagged
 node, a user, each unresolved reason, an address that is not IPv4 asking
 nothing), `tests/host/endpoint.test.ts` (`serveForeman` wired) and
@@ -1571,5 +1599,6 @@ run's open pull request by
 told by [#252](https://github.com/yaunder/fffactory/issues/252); each caller
 served by role by [#253](https://github.com/yaunder/fffactory/issues/253);
 every call logged with its caller's role by
-[#254](https://github.com/yaunder/fffactory/issues/254) (epic
+[#254](https://github.com/yaunder/fffactory/issues/254); the log rotated by
+[#255](https://github.com/yaunder/fffactory/issues/255) (epic
 [#250](https://github.com/yaunder/fffactory/issues/250)).
