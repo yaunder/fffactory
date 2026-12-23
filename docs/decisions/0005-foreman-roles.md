@@ -9,8 +9,9 @@ reasoning behind each choice.
 ## Decision
 
 The foreman serves each caller by **role**, and acting needs a role that
-grants it. Today every caller a listener admits may call every tool, the
-acting ones included, and the action log records that after the fact. Acting
+grants it. Before this decision every caller a listener admitted could call
+every tool, the acting ones included, and the action log recorded that after
+the fact. Acting
 runs commands on a worker with its credentials, and the reads return text
 people outside the team influence (pull request titles, permission requests,
 agent titles) into the same session, so who may act is limited to people the
