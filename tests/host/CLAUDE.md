@@ -105,9 +105,12 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   on 127.0.0.2 with the real `GoogleProvider` and a placeholder client secret; an account signs in
   over its own OAuth routes with Google's token endpoint answered by `support/google-sign-in.ts`
   (`googleAnswering`, which passes every other request to the real `fetch`), so nothing reaches
-  Google, then reads and acts there. `foreman-acts.test.ts` runs the acts over an `actingTarget`
-  on a fake clock whose deadlines a test expires, logging under a temporary worker root; one
-  injects a fresh read (`readTargets`) answering without the call's target.
+  Google, then reads there, a reader whatever its email. Roles are exercised through the client
+  (a reader's tool list, its call to a tool that acts unknown to it, an operator's seven tools,
+  a caller becoming a reader mid-session) and the acting re-check by calling `actingCall` with a
+  reader's session, which fastmcp never reaches. `foreman-acts.test.ts` runs the acts over an
+  `actingTarget` on a fake clock whose deadlines a test expires, logging under a temporary worker
+  root; one injects a fresh read (`readTargets`) answering without the call's target.
   `peer-identity.test.ts` runs the authorization seam over a fake identity source and requests
   built in the test; `google-identity.test.ts` the Google rule over a fake sign-in source, and the
   `GoogleProvider` adapter through a whole sign-in by its proxy's own methods, which pins

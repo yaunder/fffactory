@@ -133,7 +133,10 @@ The foreman's interface is an MCP server. At launch its tools only read:
 A worker the foreman cannot read is unknown, never empty. Tools that act on an
 agent followed: sending it a prompt, queued behind its turn; stopping its turn;
 and answering a permission it waits on, allowed once or denied, each call
-logged with who made it. Ticking now and pausing dispatch come later; until
+logged with who made it. Each caller is served by role: every caller the
+foreman admits reads, and only the operators factory.json names act, over the
+tailnet alone ([decision 0005](../decisions/0005-foreman-roles.md),
+[foreman §Roles](../specs/foreman.md#roles)). Ticking now and pausing dispatch come later; until
 then stopping dispatch stays with `fffactory`. The MCP gateway planned over
 Paseo
 ([research §The MCP gateway's two questions](../research/paseo-0.20.x.md#the-mcp-gateways-two-questions))

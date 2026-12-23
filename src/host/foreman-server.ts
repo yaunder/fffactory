@@ -8,13 +8,16 @@
  * call checked, its target read afresh and logged with who the seam accepted, and a health
  * endpoint of its own (fastmcp's would also serve `/ready`, the open sessions' count, to any peer).
  * A public foreman has a second listener, on the host's private VPC address
- * (`instance-metadata.ts`) and `FOREMAN_PUBLIC_PORT`, serving the same tools and health, and alone
- * the OAuth routes of its sign-in (`google-identity.ts`), its Google client secret read at start;
- * each listener has exactly one rule, tailnet identity on the first, Google Workspace identity on
- * the second, and the foreman serves on both or on neither. Every MCP request is authorized
- * through the authorization seam (`peer-identity.ts`), given its peer's address and its headers,
- * the session keeping who it accepted for each request (`ForemanSession`); a request from a
- * browser page is refused before it. fastmcp is imported only once a server starts, so no other
+ * (`instance-metadata.ts`) and `FOREMAN_PUBLIC_PORT`, registering the same tools and serving health,
+ * and alone the OAuth routes of its sign-in (`google-identity.ts`), its Google client secret read
+ * at start; each listener has exactly one rule, tailnet identity on the first, Google Workspace
+ * identity on the second, and the foreman serves on both or on neither. Every MCP request is
+ * authorized through the authorization seam (`peer-identity.ts`), given its peer's address and its
+ * headers, and given its caller's role (`domain/foreman-role.ts`'s `roleOf`, with the configured
+ * operators), the session keeping both for each request (`ForemanSession`); a request from a
+ * browser page is refused before it. Each tool is served to the roles `ROLE_TOOLS` gives it
+ * (fastmcp's `canAccess`), so a reader is never shown a tool that acts, and each call of one checks
+ * the role again before acting. fastmcp is imported only once a server starts, so no other
  * command loads it, and logs nothing: what it would say can carry a peer's request. Its
  * transport, mcp-proxy, is not given that logger and writes its own lines (a session's log ID, the
  * first 8 hex characters of the SHA-256 of its session ID, a reconnecting client's
@@ -34,6 +37,7 @@ import {
   type ForemanConfiguration,
 } from "../domain/foreman";
 import { ACTING_TOOLS, type ActingTool, type CallerIdentity } from "../domain/foreman-action";
+import { type ForemanTool, ROLE_TOOLS, type Role, roleOf } from "../domain/foreman-role";
 import type { Release, SecretReference } from "../domain/instance";
 import type { SecretMaterial } from "../domain/secrets";
 import type { ProcessRunner } from "../infrastructure/local-tool-probe";
@@ -234,6 +238,11 @@ export interface ForemanServerOptions {
   readonly reads: ForemanReads;
   readonly acts: ForemanActs;
   readonly authorize: Authorize;
+  /**
+   * The tailnet logins served as operators (the configuration's `operators`, none when absent):
+   * every other caller its rule accepts is a reader, every caller of the public listener's among them.
+   */
+  readonly operators: readonly string[];
   /** The address it listens on: the host's tailnet IPv4 address on a host, loopback in tests. */
   readonly host: string;
   readonly port: number;
@@ -270,10 +279,11 @@ const quiet = (): void => undefined;
 const SILENT = { debug: quiet, error: quiet, info: quiet, log: quiet, warn: quiet };
 
 /**
- * A session as fastmcp keeps it: who the seam accepted, handed on to every tool's call
- * (`context.session`), so a tool that acts logs it (`foreman-actions.ts`).
+ * A session as fastmcp keeps it, set afresh for each request: who the seam accepted and its role,
+ * handed on to every tool's call (`context.session`), so a tool that acts checks the role and logs
+ * the identity (`foreman-actions.ts`), and to every tool's `canAccess`.
  */
-export type ForemanSession = { readonly identity: CallerIdentity };
+export type ForemanSession = { readonly identity: CallerIdentity; readonly role: Role };
 
 /**
  * What a request's authorization gives fastmcp: the accepted session, or no identity at all, which
@@ -291,12 +301,21 @@ function answers(reads: ForemanReads): Record<ToolName, () => Promise<unknown>> 
   };
 }
 
+/**
+ * Whether `session`'s role is served `tool` (`ROLE_TOOLS`): every tool's `canAccess`, synchronous
+ * as fastmcp requires, and each acting call's check again. A session without a role is served none.
+ */
+function serves(session: Authenticated | undefined, tool: ForemanTool): boolean {
+  return session !== undefined && "role" in session && ROLE_TOOLS[session.role].includes(tool);
+}
+
 function registerTools(server: FastMCP<Authenticated>, reads: ForemanReads): void {
   for (const [name, read] of Object.entries(answers(reads))) {
     server.addTool({
       name,
       description: FOREMAN_TOOLS[name as ToolName],
       annotations: { readOnlyHint: true, openWorldHint: false },
+      canAccess: (session) => serves(session, name as ToolName),
       execute: async () => JSON.stringify(await read(), null, 2),
     });
   }
@@ -308,11 +327,40 @@ const actAnswer = (answer: ActAnswer) => ({
   isError: answer.outcome !== "done",
 });
 
+/** A call answered as an MCP error in fffactory's words, acting on nothing. */
+const unacted = (reason: string) => ({
+  content: [{ type: "text" as const, text: reason }],
+  isError: true,
+});
+
+/** Why a call of a tool that acts is refused to a reader, with its next action. */
+export const READER_REFUSED =
+  "the caller is a reader and may not act: only an operator, a tailnet login factory.json's foreman.operators names, acts";
+
 /**
- * The tools that act, beside the reads on every listener. Each takes who the seam accepted from
- * its session at the call's start, the identity its line in the action log carries.
+ * One call of a tool that acts, as its session was set for its request: who the seam accepted, the
+ * identity its line in the action log carries, and its role, checked again before anything is
+ * asked, so a role not served `tool` acts on nothing whatever fastmcp listed.
  */
-// TODO(re-evaluate when the foreman has roles): serve the acting tools to an operator role alone
+// TODO(re-evaluate when the action log carries each caller's role, #254): log a call refused for its role
+export async function actingCall(
+  acts: ForemanActs,
+  tool: ActingTool,
+  args: Readonly<Record<string, string>>,
+  session: Authenticated | undefined,
+) {
+  const identity = session !== undefined && "identity" in session ? session.identity : undefined;
+  // Unreachable: `authenticate` returns an identity, no identity (answered 401 before any tool)
+  // or throws, so every tool's session has one. It writes no line: every line carries the
+  // identity the seam accepted, and here there is none
+  if (identity === undefined) return unacted("the caller was not identified");
+  // Unreachable through fastmcp, which shows a role only the tools it is served and answers any
+  // other as unknown; checked again so acting never rests on a listing alone
+  if (!serves(session, tool)) return unacted(READER_REFUSED);
+  return actAnswer(await acts.act(identity, { tool, ...args } as ActCall));
+}
+
+/** The tools that act, registered beside the reads on every listener, each an operator's alone. */
 function registerActingTools(server: FastMCP<Authenticated>, acts: ForemanActs): void {
   for (const tool of ACTING_TOOLS) {
     server.addTool({
@@ -320,20 +368,8 @@ function registerActingTools(server: FastMCP<Authenticated>, acts: ForemanActs):
       description: FOREMAN_ACTING_TOOLS[tool],
       annotations: { readOnlyHint: false, openWorldHint: false },
       parameters: toolParameters(ACTING_PARAMETERS[tool]),
-      execute: async (args, context) => {
-        const session = context.session;
-        const identity =
-          session !== undefined && "identity" in session ? session.identity : undefined;
-        // Unreachable: `authenticate` returns an identity, no identity (answered 401 before any tool)
-        // or throws, so every tool's session has one. It writes no line: every line carries the
-        // identity the seam accepted, and here there is none
-        if (identity === undefined)
-          return {
-            content: [{ type: "text", text: "the caller was not identified" }],
-            isError: true,
-          };
-        return actAnswer(await acts.act(identity, { tool, ...args } as ActCall));
-      },
+      canAccess: (session) => serves(session, tool),
+      execute: (args, context) => actingCall(acts, tool, args, context.session),
     });
   }
 }
@@ -357,7 +393,8 @@ export async function startForemanServer(options: ForemanServerOptions): Promise
         address: request.socket.remoteAddress,
         headers: request.headers,
       });
-      if (verdict.ok) return { identity: verdict.identity };
+      if (verdict.ok)
+        return { identity: verdict.identity, role: roleOf(verdict.identity, options.operators) };
       if (verdict.unauthenticated === true) return { authenticated: false, error: verdict.reason };
       throw forbidden(verdict.reason);
     },
@@ -505,6 +542,7 @@ async function serve(
   system: Pick<ApplySystem, "root" | "run" | "release">,
   seams: ForemanSeams,
 ): Promise<ForemanServing> {
+  const operators = configuration.operators ?? [];
   const reads = foremanReads(
     configuration,
     {
@@ -528,6 +566,7 @@ async function serve(
     reads,
     acts,
     authorize: tailnetAuthorization(seams.identities),
+    operators,
     host,
     port: seams.port,
     release: system.release,
@@ -545,6 +584,7 @@ async function serve(
         signIn.sessions,
         exposed.settings.identity.hosted_domain,
       ),
+      operators,
       host: exposed.address,
       port: seams.publicPort,
       release: system.release,

@@ -70,8 +70,8 @@ chain. Every such command first refuses unless the caller is in factory.json's
 | [10. Enroll Paseo clients](#10-enroll-paseo-clients) | Human | Paseo Desktop or iOS | The client connects to `HOSTNAME.TAILNET:6767`. |
 | [11. Place repositories and request dispatch](#11-place-repositories-and-request-dispatch) | Agent, after plan approval | edit factory.json, `plan`, `apply --plan-id ID` | Repositories `synchronized`, dispatch `active`. |
 | [12. Mark an epic or issue ready](#12-mark-an-epic-or-issue-ready) | Human | GitHub | The dispatcher starts a Paseo agent that opens a PR. |
-| [13. Connect an MCP client to the foreman](#13-connect-an-mcp-client-to-the-foreman) | Human | the MCP client's settings | The client lists the foreman's seven tools. |
-| [14. Make the foreman public (optional)](#14-make-the-foreman-public-optional) | Human (Google Cloud, ACM and DNS), agent after plan approval | Google Cloud console, `aws acm`, edit factory.json, `fffactory secret set foreman-google-client`, `plan`, `apply` | Claude Code signs in at `https://DOMAIN/mcp` and lists the foreman's seven tools. |
+| [13. Connect an MCP client to the foreman](#13-connect-an-mcp-client-to-the-foreman) | Human | the MCP client's settings | The client lists the foreman's four reads, all seven tools for a login `foreman.operators` names. |
+| [14. Make the foreman public (optional)](#14-make-the-foreman-public-optional) | Human (Google Cloud, ACM and DNS), agent after plan approval | Google Cloud console, `aws acm`, edit factory.json, `fffactory secret set foreman-google-client`, `plan`, `apply` | Claude Code signs in at `https://DOMAIN/mcp` and lists the foreman's four reads, no tool that acts. |
 
 ## 0. Prerequisites
 
@@ -273,7 +273,8 @@ let the admin console validate it before saving.
   22 for Tailscale SSH, which fffactory's SSH connection uses, 6767 for Paseo
   clients ([step 10](#10-enroll-paseo-clients)), and 6768 for an MCP client
   reaching the foreman's host ([step 13](#13-connect-an-mcp-client-to-the-foreman)),
-  whose tools can act on any agent: grant 6768 only to users who may.
+  which every user it lets through reads; only the operators factory.json's
+  `foreman.operators` names act on agents there.
   Tailscale authorization is the network boundary; the Paseo password is the
   application boundary.
 - **The second grant** lets the factory's tag reach its own hosts on 6767, so
@@ -837,7 +838,9 @@ those list, dispatched or not, by its worker's key and exact ID:
 on the foreman's host with your login, a prompt or message only as its length
 and SHA-256 ([foreman §The tools that act](docs/specs/foreman.md#the-tools-that-act));
 a call with invalid arguments is refused before it reaches them, and is not.
-Every user who reaches port 6768 can act, so the grant decides who may. In the
+Every user who reaches port 6768 reads; only a login factory.json's
+`foreman.operators` names is shown and may call the three that act, and
+without it nobody acts ([foreman §Roles](docs/specs/foreman.md#roles)). In the
 MCP client, add a server using the streamable HTTP transport at:
 
 ```text
@@ -852,11 +855,14 @@ grant of [step 5](#5-prepare-the-tailnet) decides which users reach port 6768.
 The foreman speaks MCP revisions up to 2025-11-25: a client must negotiate one
 of those.
 
-**Done when** the client lists the seven tools and `runs_across_workers`
-answers every worker.
+**Done when** the client lists the four reads, all seven tools for a login
+`foreman.operators` names, and `runs_across_workers` answers every worker.
 
 **Otherwise:**
 
+- The four reads alone for an operator: `foreman.operators` does not name your
+  tailnet login, compared without case. Name it and apply
+  ([foreman §Roles](docs/specs/foreman.md#roles)).
 - No connection: check that the device is on the tailnet, that the grant
   covers `tcp:6768`, and that `fffactory status` shows the foreman's service
   `active`.
@@ -888,7 +894,7 @@ answers every worker.
   act; `unknown` that it may have: check with `runs_across_workers` before
   acting again.
 
-To let people off the tailnet read and act through the foreman, signing in
+To let people off the tailnet read through the foreman, signing in
 with their Google Workspace accounts, make it public ([step 14](#14-make-the-foreman-public-optional)).
 
 ## 14. Make the foreman public (optional)
@@ -906,9 +912,9 @@ A public foreman is read from the internet at `https://DOMAIN/mcp`, where
 The factory's own load balancer serves it, behind a WAF web ACL, and only
 accounts of one Google Workspace, `HOSTED_DOMAIN` (the client's primary
 domain, such as `clientco.example`), sign in. Every account that signs in
-may use every tool, the ones that act included, until the foreman has roles;
-the action log records each act with the account's email
-([foreman §The tools that act](docs/specs/foreman.md#the-tools-that-act)).
+is a reader, whatever its email: it is served the four reads, never a tool
+that acts, which operators use over the tailnet alone
+([foreman §Roles](docs/specs/foreman.md#roles)).
 The tailnet listener of
 [step 13](#13-connect-an-mcp-client-to-the-foreman) stays as it is.
 fffactory manages no DNS and issues no certificate: you create both, and
@@ -1115,8 +1121,9 @@ an account of `HOSTED_DOMAIN`. Claude Code registers itself with the foreman,
 which accepts redirects to `http://localhost:*` and `http://127.0.0.1:*`
 alone, as Claude Code's own listener is.
 
-**Done when** Claude Code lists `runs_across_workers`, `stuck_agents` and
-`dispatch_status`, and `runs_across_workers` answers every worker.
+**Done when** Claude Code lists the four reads (`runs_across_workers`,
+`stuck_agents`, `dispatch_status` and `blocked_work`) and no tool that acts,
+and `runs_across_workers` answers every worker.
 
 **Otherwise:**
 
@@ -1148,7 +1155,7 @@ in the AWS WAF console, under the factory's Region, web ACL
 | The rate limit, 1000 requests in 5 minutes per source, fits a real client | The same session's requests stay well under it, and `rate-limit` blocks none of them | The same marker |
 | fastmcp's pings keep a session's stream open through the load balancer's 240 s idle timeout | Leave Claude Code connected and idle for more than 5 minutes, then call `dispatch_status`: it answers without a reconnect, a sign-in or a `502` or `504` | The same marker |
 | Google accepts `https://DOMAIN/oauth/callback` | The sign-in returns to Claude Code with no `redirect_uri_mismatch` | The `@unverified-intent` of [foreman §Google Workspace identity](docs/specs/foreman.md#google-workspace-identity) |
-| An Internal client's ID token carries `hd` and `email_verified` as fastmcp copies them | An account of `HOSTED_DOMAIN` signs in and lists the seven tools | The same marker, and decision 0004's acceptance |
+| An Internal client's ID token carries `hd` and `email_verified` as fastmcp copies them | An account of `HOSTED_DOMAIN` signs in and lists the four reads, no tool that acts | The same marker, and decision 0004's acceptance |
 | An account outside the domain is refused | A personal Google account, and one of another Workspace if you have one, cannot list the tools: Google refuses it, or the foreman answers 403 with its refusal | Decision 0004's acceptance |
 
 ### A public foreman's host

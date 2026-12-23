@@ -771,11 +771,11 @@ at each call:
 | `dispatch_status` | `dispatchStatus`, with the tick read on its host ([§The last tick](#reading-it)) |
 | `blocked_work` | `blockedWork`, the last tick read on its host joined to every target's runs, each with its pull request |
 
-Beside them it serves three tools that act on an agent, each logged
+Beside them it registers three tools that act on an agent, each logged
 ([§The tools that act](#the-tools-that-act)). No tool launches, pauses or
-ticks. Every tool, read or acting, is served on every listener the foreman
-has, to every caller the seam accepts
-([§Authorization](#authorization)).
+ticks. Every listener the foreman has registers all seven, and each caller the
+seam accepts is served those its role is given ([§Roles](#roles)): a reader
+the four reads, an operator all seven.
 
 Each target is read through the one selection point,
 `dispatchTarget` ([execution backend §A remote target](execution-backend.md#a-remote-target)),
@@ -856,9 +856,10 @@ to change), longer than its load balancer's idle timeout,
 `FOREMAN_ENDPOINT_IDLE_TIMEOUT_S`, as AWS requires
 ([provisioning §A public foreman's front door](provisioning.md#a-public-foremans-front-door)).
 
-The public listener serves the same tools, the ones that act included
-([§The tools that act](#the-tools-that-act)), `/health` and `/ping`, and,
-alone, the OAuth routes of fastmcp's `GoogleProvider` (`googleSignIn` in
+The public listener registers the same tools, but every caller it accepts is
+a reader, whatever its email ([§Roles](#roles)), so it serves the four reads
+alone, never a tool that acts. It serves `/health` and `/ping`, and, alone,
+the OAuth routes of fastmcp's `GoogleProvider` (`googleSignIn` in
 `src/host/google-identity.ts`), an OAuth proxy in front of Google:
 
 - its base URL is `https://<domain_name>`, derived, never configured: the
@@ -896,7 +897,8 @@ it leaves out, by name, never a token or the secret.
 ## The tools that act
 
 Three tools act on one agent on one target, each `readOnlyHint: false` (and no
-open world), served beside the reads and authorized by the same seam
+open world), served beside the reads to an operator alone
+([§Roles](#roles)) and authorized by the same seam
 ([§Authorization](#authorization)):
 
 | Tool | Parameters | Acts through ([execution backend §Acting](execution-backend.md#acting)) |
@@ -927,9 +929,17 @@ tool's to check, and every call that reaches a tool is logged.
 
 Each call, in order, stopping at its first refusal:
 
-1. takes, as it starts, who the seam accepted for its own request, which the
-   server sets on its session for each request (`context.session.identity`,
-   `ForemanSession`);
+1. takes, as it starts, who the seam accepted for its own request and that
+   caller's role, which the server sets on its session for each request
+   (`context.session`, `ForemanSession`), and checks the role again
+   (`actingCall`): a reader is refused, `the caller is a reader and may not
+   act: only an operator, a tailnet login factory.json's foreman.operators
+   names, acts`, answered as an MCP error in those words alone, with no JSON,
+   reaching no target and writing no line
+   (`TODO(re-evaluate when the action log carries each caller's role, #254):
+   log a call refused for its role`). fastmcp runs no tool for a role it is
+   not served ([§Roles](#roles)), so this check stands behind the listing,
+   never in its place;
 2. checks what it was given, before anything is read (`admitAct`,
    `src/domain/foreman.ts`): the target a host key the foreman's configuration
    declares; the agent an agent ID (`AGENT_ID`) and the request a request ID
@@ -999,15 +1009,14 @@ it could not write, which never undoes the act. The result is an MCP error
 }
 ```
 
-Every tool, read or acting, is served on every listener the foreman has: on
-the tailnet listener to every user whose device the tailnet grant lets reach
-port 6768, and on a public foreman's listener
-([§The public listener](#the-public-listener)) to every account its Google
-rule accepts, so any of them may act, until the foreman has roles
-(`TODO(re-evaluate when the foreman has roles): serve the acting tools to an
-operator role alone`). A prompt can tell an agent to run any command on its
-worker with that worker's credentials, so every accepted user can; until roles
-exist, the action log, each line with who acted, is the control.
+These tools are served to an operator alone ([§Roles](#roles)): a user on
+the tailnet listener whose login factory.json's `foreman.operators` names.
+Every other caller, every account on a public foreman's listener
+([§The public listener](#the-public-listener)) included, is never shown them.
+A prompt can tell an agent to run any command on its worker with that
+worker's credentials, so the operators are the people trusted with that, named
+on purpose in a plan their factory's operator approves; the action log, each
+line with who acted, records what each did.
 
 `@unverified-intent`: proven over fake targets only; the acts' own proof is
 the remote adapter's against the fake daemon
@@ -1065,11 +1074,15 @@ through the same identity, `google_workspace` and the Google email
 ([§Google Workspace identity](#google-workspace-identity)), with no change to
 the log.
 
-The tailnet listener is interim, and goes whole with its rule:
-`TODO(re-evaluate when operators can sign in on the public listener): remove
-the tailnet listener`, as [decision 0004](../decisions/0004-public-foreman.md)
-intends. Each listener's rule decides every tool, the acting ones included,
-until the foreman has roles ([§The tools that act](#the-tools-that-act)).
+The tailnet listener is where operators act, and the only one
+([§Roles](#roles), [decision 0005](../decisions/0005-foreman-roles.md)), so it
+is no longer the interim listener
+[decision 0004](../decisions/0004-public-foreman.md) intended. It goes whole
+with its rule only once a public caller may be an operator:
+`TODO(re-evaluate when an operator must act without the tailnet): let a public
+caller be an operator, and remove the tailnet listener`. Each listener's rule
+decides who is admitted, for every tool alike; the caller's role decides which
+tools an admitted caller is served.
 
 `@unverified-intent`: that `factory` may ask tailscaled for whois is not yet
 proven on a live host. Both questions, whois and the host's own address, are
@@ -1130,6 +1143,45 @@ fastmcp copies them is not yet proven on a live factory; it is part of
 the first live factory
 ([machine onboarding §Checks for the first live factory](../../MACHINE_ONBOARDING.md#checks-for-the-first-live-factory)).
 
+### Roles
+
+Each caller a listener's rule accepts is given a role
+([decision 0005](../decisions/0005-foreman-roles.md)) by `roleOf`
+(`src/domain/foreman-role.ts`), over the operators the foreman is told
+([§Its configuration](#its-configuration)):
+
+- `operator`: a `tailnet` identity whose login is among `operators`, compared
+  without case;
+- `reader`: every other caller, every `google_workspace` identity on a public
+  foreman's listener included, whatever its email: a stolen Google session
+  only reads.
+
+Without `operators` in its configuration every caller is a reader and nobody
+acts, which `fffactory status` says ([status §Foreman](status.md#foreman)).
+An operator is named in factory.json's `foreman.operators`
+([instance configuration §The foreman's operators](instance-configuration.md#the-foremans-operators)),
+then planned and applied; until that apply restarts the foreman, it serves the
+operators it was started with.
+
+Each role is served its tools (`ROLE_TOOLS`): a reader the four reads, an
+operator those and the three that act. The role is resolved with the identity
+for every request, never kept from an earlier one, and the session carries
+both (`ForemanSession`: `{ identity, role }`). Both listeners register every
+tool, each with fastmcp's `canAccess` on the session's role (fastmcp 4.30.18,
+which filters a session's tools afresh at each request), with no
+listener-specific tool code:
+
+- a caller's `tools/list` holds its role's tools alone, so a reader's MCP
+  client never sees a tool that acts, and text the reads return has nothing to
+  call;
+- a call to any other tool is answered as a tool unknown to it, JSON-RPC
+  `-32602`, `Unknown tool: NAME`, reaching no tool and writing no line;
+- a session whose caller resolves to a reader on a later request is told its
+  tools changed (`notifications/tools/list_changed`) and acts no more.
+
+Each call of a tool that acts also checks the role again before acting
+([§The tools that act](#the-tools-that-act)).
+
 ## The action log
 
 Each call of a tool that acts is appended, refused calls included, as one JSON
@@ -1140,8 +1192,9 @@ directory beside the dispatch lock
 foreman's service writes it as `factory`: the directory created 0700 if
 missing, as the tick creates it for its lock, and the file 0600, so no other
 account reads it. Nothing installs it, and nothing rotates, ships or serves it
-(`TODO(re-evaluate when the foreman has roles): rotate the action log and serve
-it to an operator role`). The tools that act
+(`TODO(re-evaluate when every call is logged, #254): rotate it inside the
+foreman, #255`; `TODO(re-evaluate when an operator must read the action log
+off its host): serve it to the operator role`). The tools that act
 ([§The tools that act](#the-tools-that-act)) are its only writers.
 
 ```json
@@ -1229,7 +1282,9 @@ naming a malformed field without quoting a value.
 | `host foreman tick` | cli | `src/cli/commands/host.ts` |
 | Where it listens: port 6768 (`FOREMAN_PORT`) on the one tailnet IPv4 address (`tailnetListenAddress`), and a public foreman's port 6769 (`FOREMAN_PUBLIC_PORT`) on the one private IPv4 address (`privateListenAddress`) | domain (pure) | `src/domain/foreman.ts` |
 | The MCP server, its tools, health, refusals and a listener's sign-in routes and challenge (`startForemanServer`), and `host foreman serve`'s composition, on both listeners or neither for a public foreman (`workerForeman`, `foremanSeams`) | host (driving adapter) | `src/host/foreman-server.ts` |
-| The acting tools' parameters, their JSON Schema and type check, and each call's identity from its session (`FOREMAN_ACTING_TOOLS`) | host (driving adapter) | `src/host/foreman-server.ts` |
+| The acting tools' parameters, their JSON Schema and type check, and each call's identity and role from its session, the role checked again (`FOREMAN_ACTING_TOOLS`, `actingCall`, `READER_REFUSED`) | host (driving adapter) | `src/host/foreman-server.ts` |
+| The roles: each role's tools and a caller's role (`ROLE_TOOLS`, `READ_TOOLS`, `roleOf`) | domain (pure) | `src/domain/foreman-role.ts` |
+| Each tool served by the session's role (`canAccess`), the role resolved with the identity for each request (`ForemanSession`), the configured operators given to both listeners | host (driving adapter) | `src/host/foreman-server.ts` |
 | An acting call's refusals, before its target is read and after (`ActCall`, `admitAct`, `actRefusal`, `ACT_TEXT_LIMIT`) | domain (pure) | `src/domain/foreman.ts` |
 | An acting call checked, its target read afresh, acted on within the budget and logged (`foremanActs`, `ForemanActs`, `ActAnswer`) | host | `src/host/foreman-acts.ts` |
 | The authorization seam (`Authorize` over an `AuthorizationRequest`, a refusal `unauthenticated` when no identity is presented), the caller's identity it hands on, kept with the session (`ForemanSession`), and its tailnet rule (`PeerIdentities`, `tailnetAuthorization`) | host | `src/host/peer-identity.ts`, `src/host/foreman-server.ts` |
@@ -1341,18 +1396,28 @@ with 403 before anything is read, a peer refused mid-session reading nothing
 more, a browser page refused asking nothing, the seam given the request's
 address and headers; health and `/ping` answering without
 identity, `/ready` not served; listening on the address given alone and a taken port refused;
+by role: a tailnet user not among the operators listing the four reads alone,
+its call to a tool that acts unknown to it and reaching no act, an operator,
+its login in another case, listing all seven and acting, no operators naming
+no one who acts, a session whose caller becomes a reader acting no more, and
+each acting call refusing a reader again in fffactory's words, acting on
+nothing;
 a public listener on another loopback address with fastmcp's `GoogleProvider`:
 its keep-alive longer than `FOREMAN_ENDPOINT_IDLE_TIMEOUT_S`, its OAuth metadata naming `https://<domain_name>/mcp`, none of it or of the
 OAuth routes on the tailnet listener, no sign-in or a forged token a 401 with
 the protected-resource metadata in fffactory's words, a browser page refused
 asking nothing, a Workspace account signing in over its routes (Google's token
-endpoint answered in the test) and reading the tools with no secret or token
-written to `console`, another Workspace's account signed in yet refused with
-403;
+endpoint answered in the test) and reading the four reads alone with no
+secret or token written to `console`, an account whose email
+`foreman.operators` names a reader there too, its acting call unknown to it,
+another Workspace's account signed in yet refused with 403;
 `host foreman serve`'s composition over fake seams, `runs_across_workers`
 showing a run's pull request listed through the seams, `blocked_work` joining
 the last tick under its root to the runs read through the seams, `dispatch_status` reading
-the last tick under its root and the timer from a scripted `systemctl`, its configuration missing
+the last tick under its root and the timer from a scripted `systemctl`, a
+configuration naming no operators serving no one a tool that acts, a public
+foreman's operators acting on the tailnet listener and reading alone on the
+public one, its configuration missing
 or invalid and no tailnet address each listening nowhere; a public foreman
 listening on both addresses, each listener asking its own rule and never the
 other's, its OAuth metadata on the public one alone, both closed on stop, and
@@ -1385,9 +1450,13 @@ unreadable target, an oversized prompt, and a target's `failed` or `unknown`
 answered and logged; a log it cannot write said, the act done; an empty
 message with `allow` or `deny` sending and logging none; arguments not
 of the parameters' types refused before the tool runs, naming no value; a peer
-refused mid-session acting on nothing; the public listener serving them too,
-an account signed in there acting as its `google_workspace` email; and the
-compiled server advertising the parameters and acting there),
+refused mid-session acting on nothing; a reader's call changing nothing on the
+target and writing no line; and the compiled server advertising the
+parameters and acting there for its operator),
+`tests/domain/foreman-role.test.ts` (a tailnet login listed, exactly or in
+another case, an operator, one not listed and every caller with none named a
+reader, a Google Workspace identity a reader whatever is listed, and each
+role's tools, every tool named by exactly the roles serving it),
 `tests/host/peer-identity.test.ts` (the authorization rule over a fake identity
 source, never an error's words, deciding by the address whatever headers the
 request carries, a user's device accepted as its `tailnet` login),
@@ -1467,5 +1536,6 @@ run's open pull request by
 [#235](https://github.com/yaunder/fffactory/issues/235); the tools that act by
 [#236](https://github.com/yaunder/fffactory/issues/236) (epic
 [#229](https://github.com/yaunder/fffactory/issues/229)); the operators it is
-told by [#252](https://github.com/yaunder/fffactory/issues/252) (epic
+told by [#252](https://github.com/yaunder/fffactory/issues/252); each caller
+served by role by [#253](https://github.com/yaunder/fffactory/issues/253) (epic
 [#250](https://github.com/yaunder/fffactory/issues/250)).

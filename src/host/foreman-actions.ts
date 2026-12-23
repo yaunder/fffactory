@@ -19,7 +19,8 @@ import { errorCode } from "./failures";
 import { FACTORY_STATE } from "./runtime-account";
 
 /** The action log, beside the dispatch lock, in `factory`'s state directory. */
-// TODO(re-evaluate when the foreman has roles): rotate the action log and serve it to an operator role
+// TODO(re-evaluate when every call is logged, #254): rotate the action log inside the foreman, #255
+// TODO(re-evaluate when an operator must read the action log off its host): serve it to the operator role
 export const FOREMAN_ACTIONS = `${FACTORY_STATE}/foreman-actions.jsonl`;
 
 /** Whether a call's line was written, or why not. */

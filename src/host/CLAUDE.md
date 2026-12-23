@@ -286,9 +286,16 @@ Rules:
   act (`FOREMAN_ACTING_TOOLS`, `readOnlyHint: false`) take string parameters given as a Standard
   Schema of its own carrying their JSON Schema, so fastmcp loads no schema converter
   (`scripts/unbundled.ts`); it checks their types alone, naming a parameter, never a value or an
-  unknown field's name, and each tool takes `context.session.identity` as it starts and hands
-  the call to `foreman-acts.ts`. Every tool is served on every listener, to every caller the
-  seam accepts, until the foreman has roles (its TODO); a new listener registers them all.
+  unknown field's name, and each tool takes `context.session`'s identity and role as it starts
+  (`actingCall`), refuses a role not served it (`READER_REFUSED`, writing no line until the log
+  carries roles, its TODO) and hands the call to `foreman-acts.ts`. Every listener registers
+  every tool, each with fastmcp's `canAccess` on the session's role (`domain/foreman-role.ts`'s
+  `ROLE_TOOLS`, synchronous as fastmcp requires), never listener-specific tool code: `authenticate`
+  gives each request's accepted identity its role by `roleOf` over the operators it is given
+  (`ForemanServerOptions.operators`, the configuration's, none when absent, both listeners
+  alike), so a reader is shown the reads alone and a call to a tool that acts is unknown to it,
+  and the public listener, whose callers are all readers, serves the reads alone; a new listener
+  registers them all.
   `foremanSeams` is a host's wiring: tailscaled, `hostTargets` (`dispatchTarget`, each
   target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`,
   `secret-value.ts`, never `AWS_ENV`, whose home is root's), `systemClock`, and for a public
@@ -321,11 +328,13 @@ Rules:
   user's login), and refuses a tagged node, an unresolved peer and a failing source, in
   fffactory's words, never an error's. The server refuses a browser page (an `Origin` header)
   before asking it, on either listener, and keeps the accepted identity with the session
-  (`ForemanSession`), every tool's `context.session`. Each listener's rule decides every tool,
-  the acting ones included. A refusal is `unauthenticated` only when the request presents no
+  (`ForemanSession`, with the role the server gives it), every tool's `context.session`. Each
+  listener's rule decides who is admitted, for every tool alike; the role decides which tools an
+  admitted caller is served. A refusal is `unauthenticated` only when the request presents no
   identity at all, which the tailnet rule never answers. Replace a rule whole, never branch
-  inside it, and never compose two (its TODO: operators signing in on the public listener retire
-  the tailnet listener); a replacement hands on its own identity kind.
+  inside it, and never compose two (its TODO: once a public caller can be an operator, the
+  tailnet listener, where operators alone act, may go); a replacement hands on its own identity
+  kind.
 - `google-identity.ts` is the public listener's rule, `googleWorkspaceAuthorization`, over the
   `GoogleSessions` port (the sign-ins the foreman holds): no sign-in `unauthenticated`; then the
   `hd` claim equal to the hosted domain, compared without case, none a personal account; then
