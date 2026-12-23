@@ -429,15 +429,22 @@ the factory plans what it did before a public foreman could be declared.
   native MCP client's OAuth `redirect_uri` is one, `http://127.0.0.1:<port>/…`,
   which the foreman accepts ([foreman §The public listener](foreman.md#the-public-listener))
   and `/oauth/authorize`, `/oauth/register` and `/oauth/token` carry. No other
-  managed rule's action is overridden. Then a rate-based rule blocking a source past 1000
-  requests in 5 minutes; then an allow of the admitted sources, the IP set
+  managed rule's action is overridden. Then `oauth-rate-limit`, a rate-based
+  rule blocking a source past 100 requests in 5 minutes to a path starting
+  `/oauth/`, compared in lower case: those routes answer without identity, and
+  each registration the foreman keeps in memory, up to its bound
+  ([foreman §The public listener](foreman.md#the-public-listener)); a
+  sign-in makes a handful. Then `rate-limit`, blocking a source past 1000
+  requests in 5 minutes to any path; then an allow of the admitted sources, the IP set
   `<id>-foreman-sources`, before the default action, block. The IP set holds
   `allowed_cidrs`, or every IPv4 address when they are absent, as
   `0.0.0.0/1` and `128.0.0.0/1` (WAF takes no `/0`, so validation refuses
   one in `allowed_cidrs`), so changing
   `allowed_cidrs` updates it in place. CloudWatch metrics and sampled
   requests are on; neither the web ACL nor the load balancer logs requests
-  (`TODO(re-evaluate when an incident needs request forensics)`).
+  (`TODO(re-evaluate when an incident needs request forensics)`). No geo
+  allowlist and no anonymous-IP rule group
+  (`TODO(re-evaluate when a factory turns on foreman.public)`).
 - **Output.** `foreman_endpoint_dns_name`: the load balancer's DNS name, the
   target of the operator's CNAME for `domain_name`; null without a public
   foreman. Apply reads it after its infrastructure stage and status reads it
@@ -461,7 +468,7 @@ too.
 0004](../decisions/0004-public-foreman.md)'s acceptance): that the managed
 rule groups, the common rule set's 8 KB body rule among them, pass real MCP
 and OAuth traffic, with its two remote-file-inclusion rules only counted;
-that the rate limit fits a real client; and that fastmcp's pings keep a
+that the rate limits, the OAuth routes' and every path's, fit a real client; and that fastmcp's pings keep a
 session's stream open through the load balancer's 240 s idle timeout. The
 first live factory checks each
 ([machine onboarding §Checks for the first live factory](../../MACHINE_ONBOARDING.md#checks-for-the-first-live-factory)).
@@ -561,7 +568,9 @@ with the operator's certificate, so no port 80 listener; its TLS policy is
 pinned; only the MCP and OAuth paths are forwarded, to the target group on
 `FOREMAN_PUBLIC_PORT` with the health path `/health`, anything else a `404`;
 the web ACL is associated with the load balancer, its rules in the order
-above before its default block, and has no logging configuration; and the
+above before its default block, the OAuth routes' rate limit 100 per source
+in 300 s scoped to a URI path starting `/oauth/` in lower case, every path's
+1000 per source in 300 s unscoped, and has no logging configuration; and the
 hosts' read policy lists the client secret only for a public foreman, never
 the admin client.
 
@@ -625,8 +634,9 @@ its idle timeout and invalid headers dropped; the listener HTTPS on 443 with
 the pinned policy and the factory's certificate; the target group on
 `FOREMAN_PUBLIC_PORT` with `/health`; the hosts' one ingress rule on that
 port with no CIDR block; the IP set the example's block, or both IPv4 halves;
-the common rule set's two remote-file-inclusion rules alone overridden to
-`count`;
+the web ACL's rules in the order above, the OAuth routes' rate limit 100 per
+source on `/oauth/`; the common rule set's two remote-file-inclusion rules
+alone overridden to `count`;
 and the hosts' policy allowing exactly the enrollment key, the Paseo password
 and the client secret. Planned admitting `0.0.0.0/0` beside the example's
 block, the factory root must refuse it by the `allowed_cidrs` validation, and
@@ -1597,4 +1607,5 @@ deleting the state bucket by [#82](https://github.com/yaunder/fffactory/issues/8
 destroy plan and the tagged VPC listing by [#83](https://github.com/yaunder/fffactory/issues/83); the
 `archive/` root by [#111](https://github.com/yaunder/fffactory/issues/111); the hosts'
 archive-writing policy by [#112](https://github.com/yaunder/fffactory/issues/112); a public
-foreman's front door by [#242](https://github.com/yaunder/fffactory/issues/242).
+foreman's front door by [#242](https://github.com/yaunder/fffactory/issues/242), and its
+OAuth routes' rate limit by [#257](https://github.com/yaunder/fffactory/issues/257).

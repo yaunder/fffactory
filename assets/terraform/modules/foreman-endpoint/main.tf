@@ -130,9 +130,12 @@ resource "aws_wafv2_ip_set" "sources" {
   addresses          = local.waf_sources
 }
 
-# AWS's managed baseline and a per-source rate limit, then the admitted sources; anything else is
-# blocked. A managed group's own actions apply (override_action none), but for the common rule
-# set's two overridden below.
+# AWS's managed baseline and per-source rate limits, the OAuth routes' then every path's, then the
+# admitted sources; anything else is blocked. A managed group's own actions apply (override_action
+# none), but for the common rule set's two overridden below.
+#
+# TODO(re-evaluate when a factory turns on foreman.public): a geo allowlist and the anonymous-IP
+# managed rule group (AWSManagedRulesAnonymousIpList).
 resource "aws_wafv2_web_acl" "foreman" {
   name        = "${var.factory_id}-foreman"
   description = "Public foreman load balancer"
@@ -225,10 +228,51 @@ resource "aws_wafv2_web_acl" "foreman" {
     }
   }
 
+  # About 100 requests per source in any 5 minutes to the OAuth routes, which answer without
+  # identity and register clients the foreman keeps in memory; a sign-in makes a handful.
+  rule {
+    name     = "oauth-rate-limit"
+    priority = 3
+
+    action {
+      block {}
+    }
+
+    statement {
+      rate_based_statement {
+        limit                 = 100
+        evaluation_window_sec = 300
+        aggregate_key_type    = "IP"
+
+        scope_down_statement {
+          byte_match_statement {
+            search_string         = "/oauth/"
+            positional_constraint = "STARTS_WITH"
+
+            field_to_match {
+              uri_path {}
+            }
+
+            text_transformation {
+              priority = 0
+              type     = "LOWERCASE"
+            }
+          }
+        }
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "${var.factory_id}-foreman-oauth-rate-limit"
+      sampled_requests_enabled   = true
+    }
+  }
+
   # About 1000 requests per source in any 5 minutes; generous for one person's MCP client.
   rule {
     name     = "rate-limit"
-    priority = 3
+    priority = 4
 
     action {
       block {}
@@ -251,7 +295,7 @@ resource "aws_wafv2_web_acl" "foreman" {
 
   rule {
     name     = "admitted-sources"
-    priority = 4
+    priority = 5
 
     action {
       allow {}

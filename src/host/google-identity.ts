@@ -10,9 +10,10 @@
  *
  * `googleSignIn` is the adapter: fastmcp's `GoogleProvider`, an OAuth proxy in front of Google,
  * imported only once a public listener starts. Its client secret is handed to it in memory alone;
- * its tokens and signing key live in memory, so every restart signs everyone out.
+ * its tokens, its signing key and the clients it registers, at most `MAX_CLIENT_REGISTRATIONS`
+ * since it started, live in memory, so every restart signs everyone out.
  */
-import type { AuthProvider, OAuthSession } from "fastmcp/auth";
+import type { AuthProvider, OAuthProxy, OAuthSession } from "fastmcp/auth";
 import type { IncomingMessage } from "node:http";
 import type { ConfiguredPublic } from "../domain/foreman";
 import type { SecretMaterial } from "../domain/secrets";
@@ -76,6 +77,13 @@ export function googleWorkspaceAuthorization(
  */
 export const SIGN_IN_REDIRECTS: readonly string[] = ["http://localhost:*", "http://127.0.0.1:*"];
 
+/**
+ * The most clients a public foreman's sign-in registers since it started, each up to fastmcp's
+ * 32 KB, which it keeps twice (saved and cached), about 13 MB in all; it refuses the next until a
+ * restart, since fastmcp keeps every registration, unauthenticated, in memory with no expiry.
+ */
+export const MAX_CLIENT_REGISTRATIONS = 200;
+
 /** A public foreman's sign-in: the provider serving the OAuth routes, its sessions, and its end. */
 export interface GoogleSignIn {
   readonly provider: AuthProvider<OAuthSession>;
@@ -86,20 +94,16 @@ export interface GoogleSignIn {
 /**
  * fastmcp's `GoogleProvider` for `settings`: reached at `https://<domain_name>`, Google's callback
  * `/oauth/callback` under it, the client ID configured and its secret given, registration open to
- * `SIGN_IN_REDIRECTS` alone, PKCE by S256 alone, and a consent page before Google's (fastmcp's
- * default). Its sessions
+ * `SIGN_IN_REDIRECTS` alone and bounded (`boundRegistrations`), PKCE by S256 alone, and a consent
+ * page before Google's (fastmcp's default). Its sessions
  * are its own `authenticate`, which reads the request's bearer token alone.
  */
 // TODO(re-evaluate when re-sign-in after apply is a complaint): keep tokens and the signing key in Secrets Manager
-// TODO(re-evaluate when the foreman's memory or its rate of client registrations becomes a concern): bound
-// client registrations. fastmcp keeps each one (up to 32 KB) in memory without limit or expiry until a
-// restart; `tokenStorage` is pluggable, but the proxy also caches every registration in its own map, which
-// no option reaches, so bounding it would mean patching fastmcp (4.30.18).
 export async function googleSignIn(
   settings: ConfiguredPublic,
   clientSecret: SecretMaterial,
 ): Promise<GoogleSignIn> {
-  const { GoogleProvider } = await import("fastmcp/auth");
+  const { GoogleProvider, OAuthProxyError } = await import("fastmcp/auth");
   const provider = new GoogleProvider({
     baseUrl: `https://${settings.domain_name}`,
     clientId: settings.identity.client_id,
@@ -107,6 +111,15 @@ export async function googleSignIn(
     allowedRedirectUriPatterns: [...SIGN_IN_REDIRECTS],
     allowPlainPkce: false,
   });
+  boundRegistrations(
+    provider.getProxy(),
+    () =>
+      new OAuthProxyError(
+        "temporarily_unavailable",
+        `the foreman holds ${MAX_CLIENT_REGISTRATIONS} client registrations, as many as it keeps; it registers more once restarted`,
+        503,
+      ),
+  );
   return {
     provider,
     sessions: {
@@ -114,5 +127,28 @@ export async function googleSignIn(
         provider.authenticate({ headers } as unknown as IncomingMessage),
     },
     stop: () => provider.getProxy().destroy(),
+  };
+}
+
+/**
+ * Bounds `proxy`'s registrations to `MAX_CLIENT_REGISTRATIONS` since start, refusing each past it
+ * with `refusal()`, an OAuth error. fastmcp's `/oauth/register` route calls this very method of
+ * the provider's proxy (`tests/host/google-identity.test.ts` pins it), and no option of fastmcp's
+ * reaches the map it caches registrations in. A slot is taken before fastmcp's own checks and given
+ * back when they refuse, so concurrent registrations never pass the bound and a refused one never
+ * counts.
+ */
+function boundRegistrations(proxy: OAuthProxy, refusal: () => Error): void {
+  const register = proxy.registerClient.bind(proxy);
+  let held = 0;
+  proxy.registerClient = async (request) => {
+    if (held >= MAX_CLIENT_REGISTRATIONS) throw refusal();
+    held += 1;
+    try {
+      return await register(request);
+    } catch (error) {
+      held -= 1;
+      throw error;
+    }
   };
 }

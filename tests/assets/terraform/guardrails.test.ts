@@ -653,7 +653,7 @@ describe("a public foreman's front door (provisioning §Guardrails)", () => {
     );
   });
 
-  test("the web ACL is associated with the load balancer, its managed groups and rate limit first, the admitted sources last before its default block", async () => {
+  test("the web ACL is associated with the load balancer, its managed groups and rate limits first, the admitted sources last before its default block", async () => {
     const endpoint = await blocksOf("modules/foreman-endpoint");
     const associations = resources(endpoint, "aws_wafv2_web_acl_association");
     expect(associations.map((block) => block.labels[1])).toEqual(["foreman"]);
@@ -684,6 +684,7 @@ describe("a public foreman's front door (provisioning §Guardrails)", () => {
       ["managed_rule_group_statement", "AWSManagedRulesAmazonIpReputationList", "none"],
       ["managed_rule_group_statement", "AWSManagedRulesKnownBadInputsRuleSet", "none"],
       ["managed_rule_group_statement", "AWSManagedRulesCommonRuleSet", "none"],
+      ["rate_based_statement", "100", "block"],
       ["rate_based_statement", "1000", "block"],
       ["ip_set_reference_statement", "aws_wafv2_ip_set.sources.arn", "allow"],
     ]);
@@ -705,10 +706,24 @@ describe("a public foreman's front door (provisioning §Guardrails)", () => {
       ],
       [],
       [],
+      [],
     ]);
-    const rate = rules[3]?.statement;
+    // The unauthenticated OAuth routes first, by source, then every path.
+    const oauth = rules[3]?.statement;
+    expect(expressionOf(oauth, "aggregate_key_type")).toBe('"IP"');
+    expect(expressionOf(oauth, "evaluation_window_sec")).toBe("300");
+    const scope = nested(nested(oauth, "scope_down_statement")[0], "byte_match_statement");
+    expect(scope).toHaveLength(1);
+    expect(expressionOf(scope[0], "search_string")).toBe('"/oauth/"');
+    expect(expressionOf(scope[0], "positional_constraint")).toBe('"STARTS_WITH"');
+    expect(nested(nested(scope[0], "field_to_match")[0], "uri_path")).toHaveLength(1);
+    expect(nested(scope[0], "text_transformation").map((t) => expressionOf(t, "type"))).toEqual([
+      '"LOWERCASE"',
+    ]);
+    const rate = rules[4]?.statement;
     expect(expressionOf(rate, "aggregate_key_type")).toBe('"IP"');
     expect(expressionOf(rate, "evaluation_window_sec")).toBe("300");
+    expect(nested(rate, "scope_down_statement")).toEqual([]);
     // Every source when factory.json admits every one: WAF takes no /0, so both halves of IPv4.
     const sources = only(endpoint, "resource", "aws_wafv2_ip_set", "sources");
     expect(expressionOf(sources, "addresses")).toBe("local.waf_sources");

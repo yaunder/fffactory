@@ -117,7 +117,9 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   `peer-identity.test.ts` runs the authorization seam over a fake identity source and requests
   built in the test; `google-identity.test.ts` the Google rule over a fake sign-in source, and the
   `GoogleProvider` adapter through a whole sign-in by its proxy's own methods, which pins
-  fastmcp's ID-token claim passthrough; `foreman-actions.test.ts` appends the action log under a
+  fastmcp's ID-token claim passthrough, and its registrations' bound, fastmcp's own
+  `/oauth/register` route served by a bare `FastMCP` on loopback and a free port, which pins that
+  the route reaches the bounded method; `foreman-actions.test.ts` appends the action log under a
   temporary worker root, a failure made by a directory, a file or a looping link where the log,
   its directory or its oldest rotated file would be, or through `openLog` by a short write, a
   write failing part way or a flush failing, each truncated back, and a truncation or a close

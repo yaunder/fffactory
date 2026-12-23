@@ -351,10 +351,14 @@ Rules:
   reasons name no domain, claim or token. `googleSignIn` is its adapter, the only code naming
   fastmcp's `GoogleProvider`, imported only then: base URL `https://<domain_name>`, redirects
   `SIGN_IN_REDIRECTS` (loopback alone), PKCE by S256 alone, tokens and keys in memory (its TODO),
-  client registrations unbounded in memory, since no fastmcp option reaches its cache (its TODO),
-  and the client secret revealed to the provider alone. Its sessions are the provider's
-  `authenticate`, given the request's headers. `tests/host/google-identity.test.ts` pins that
-  fastmcp copies the ID token's claims into the session; keep it when fastmcp moves.
+  client registrations in memory too, at most `MAX_CLIENT_REGISTRATIONS` (200) since start, the
+  next refused with an OAuth error in fffactory's words: no fastmcp option reaches its cache, so
+  `boundRegistrations` wraps the proxy's own `registerClient`, a slot taken before fastmcp's checks
+  and given back when they refuse; and the client secret revealed to the provider alone. Its
+  sessions are the provider's `authenticate`, given the request's headers.
+  `tests/host/google-identity.test.ts` pins that fastmcp copies the ID token's claims into the
+  session and that its `/oauth/register` route calls the proxy's `registerClient`; keep both when
+  fastmcp moves.
 - `instance-metadata.ts` is the host's private address as EC2's instance metadata reports it,
   beside `tailscaled.ts`: IMDSv2, a token then `local-ipv4`, each with `/usr/bin/curl` through the
   injected runner with a fixed environment, no proxy and `INSTANCE_METADATA_TIMEOUT_MS`, the token

@@ -891,14 +891,22 @@ the OAuth routes of fastmcp's `GoogleProvider` (`googleSignIn` in
   live in the foreman's memory, fastmcp's defaults: every restart, so every
   apply, signs everyone out
   (`TODO(re-evaluate when re-sign-in after apply is a complaint)`);
-- its client registrations are unbounded, an accepted risk: anyone reaching
-  the listener may register a client, with no identity, and fastmcp keeps
-  each, up to 32 KB, in the foreman's memory with no limit or expiry until a
-  restart. Its token storage is pluggable, but it also caches every
-  registration in a map no option reaches, so a bound would mean patching
-  fastmcp; a rate limit in front of the listener would slow registration, not
-  stop it (`TODO(re-evaluate when the foreman's memory or its rate of client
-  registrations becomes a concern)`).
+- its client registrations are bounded: anyone reaching the listener may
+  register a client, with no identity, and fastmcp keeps each, up to 32 KB,
+  twice (saved and cached) in the foreman's memory with no expiry, in a map no
+  option of its reaches, so the foreman holds at most 200
+  (`MAX_CLIENT_REGISTRATIONS`, about 13 MB) since it started. The next is refused, `503` with the OAuth error
+  `temporarily_unavailable` and fffactory's words, `the foreman holds 200
+  client registrations, as many as it keeps; it registers more once
+  restarted`, until a restart, which signs everyone out anyway; the clients it
+  holds still sign in. The bound wraps the proxy's `registerClient`
+  (`provider.getProxy()`), the method fastmcp's `/oauth/register` route calls;
+  a registration fastmcp's own checks refuse (no redirect URI, one off
+  loopback, metadata over 32 KB) holds nothing and does not count. The front
+  door's WAF also limits each source to 100 requests to `/oauth/` paths in 5
+  minutes ([provisioning §A public foreman's front door](provisioning.md#a-public-foremans-front-door)),
+  so one source cannot spend the bound at once. Registrations are never
+  expired or evicted.
 
 Its paths, answered without identity as OAuth needs, are
 `/.well-known/oauth-protected-resource/mcp` (and without `/mcp`),
@@ -1526,8 +1534,11 @@ fastmcp's `GoogleProvider` through a whole sign-in, Google's token endpoint
 answered in the test: the ID token's claims reaching the session, the
 browser sent to Google with the client ID and the callback under
 `https://<domain_name>`, the client secret sent to Google's token endpoint
-alone, a token it did not issue no sign-in, and registration open to loopback
-redirects alone), `tests/host/instance-metadata.test.ts` (IMDSv2 over a
+alone, a token it did not issue no sign-in, registration open to loopback
+redirects alone, and bounded: 200 since start held, the 201st refused with its
+OAuth error, ones fastmcp refuses not counted, concurrent ones never past the
+bound, the clients held still signing in, and fastmcp's own `/oauth/register`
+route registering through the bounded method, an upgrade guard), `tests/host/instance-metadata.test.ts` (IMDSv2 over a
 scripted runner: each command, environment and timeout, the token on curl's
 standard input and never an argument, and each failure in fffactory's words),
 `tests/domain/foreman-action.test.ts` (each tool's line, the four reads' and
@@ -1608,5 +1619,7 @@ every call logged with its caller's role by
 [#254](https://github.com/yaunder/fffactory/issues/254); the log rotated by
 [#255](https://github.com/yaunder/fffactory/issues/255); the reads' text said
 untrusted and the acting tools destructive by
-[#256](https://github.com/yaunder/fffactory/issues/256) (epic
+[#256](https://github.com/yaunder/fffactory/issues/256); the public
+listener's client registrations bounded by
+[#257](https://github.com/yaunder/fffactory/issues/257) (epic
 [#250](https://github.com/yaunder/fffactory/issues/250)).
