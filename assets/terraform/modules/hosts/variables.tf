@@ -45,3 +45,11 @@ variable "tailscale_tag" {
   description = "The Tailscale tag every host advertises."
   type        = string
 }
+
+variable "foreman_public_listener" {
+  description = "A public foreman's listener: its port, admitted on every host's security group from its load balancer's security group alone. Null without a public foreman: nothing is admitted."
+  type = object({
+    port                     = number
+    source_security_group_id = string
+  })
+}

@@ -19,7 +19,7 @@ import { errorCode } from "./failures";
 import { FACTORY_STATE } from "./runtime-account";
 
 /** The action log, beside the dispatch lock, in `factory`'s state directory. */
-// TODO(re-evaluate when the public foreman (#237) lands): rotate the action log and serve it to an operator
+// TODO(re-evaluate when the foreman has roles): rotate the action log and serve it to an operator role
 export const FOREMAN_ACTIONS = `${FACTORY_STATE}/foreman-actions.jsonl`;
 
 /** Whether a call's line was written, or why not. */
@@ -76,7 +76,7 @@ export async function appendForemanAction(
   } catch (error) {
     return notWritten(errorCode(error));
   }
-  // TODO(re-evaluate when the action log is read (#237)): a short or interrupted write leaves a
+  // TODO(re-evaluate when the action log is read): a short or interrupted write leaves a
   // partial line the next append joins onto; truncate back to the length before the append, or
   // have the reader skip and count each line it cannot read.
   return bytesWritten === Buffer.byteLength(line, "utf8")

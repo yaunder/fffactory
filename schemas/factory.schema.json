@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/yaunder/factory/schemas/factory.schema.json",
   "title": "FFFactory instance (factory.json) schema version 2",
-  "description": "Structural rules for .fffactory/factory.json. Every field but schema_version may be absent; fffactory validate reports completeness separately and also rejects duplicate host keys, duplicate repositories, undeclared repository placement, a foreman on an undeclared host, secrets outside the factory Region and account, an enabled log archive in a Region without S3's account-regional namespace, and a state bucket named as the log archive's derived bucket, enabled or not.",
+  "description": "Structural rules for .fffactory/factory.json. Every field but schema_version may be absent; fffactory validate reports completeness separately and also rejects duplicate host keys, duplicate repositories, undeclared repository placement, a foreman on an undeclared host, secrets and a public foreman's certificate outside the factory Region and account, a second subnet in the first subnet's zone, outside the VPC or overlapping the first subnet, an enabled log archive in a Region without S3's account-regional namespace, and a state bucket named as the log archive's derived bucket, enabled or not.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version"],
@@ -46,7 +46,19 @@
       "properties": {
         "vpc_cidr": { "$ref": "#/$defs/ipv4Cidr" },
         "public_subnet_cidr": { "$ref": "#/$defs/ipv4Cidr" },
-        "availability_zone": { "type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-\\d+[a-z]$" }
+        "availability_zone": { "$ref": "#/$defs/availabilityZone" },
+        "secondary_availability_zone": {
+          "description": "The second public subnet's zone, another than availability_zone. A public foreman's load balancer needs subnets in two zones.",
+          "$ref": "#/$defs/availabilityZone"
+        },
+        "secondary_public_subnet_cidr": {
+          "description": "The second public subnet's block, inside vpc_cidr and not overlapping public_subnet_cidr.",
+          "$ref": "#/$defs/ipv4Cidr"
+        }
+      },
+      "dependentRequired": {
+        "secondary_availability_zone": ["secondary_public_subnet_cidr"],
+        "secondary_public_subnet_cidr": ["secondary_availability_zone"]
       }
     },
     "tailscale": {
@@ -84,7 +96,21 @@
           "type": "string",
           "pattern": "^(?=.{1,32}$)[a-z][a-z0-9]*(-[a-z0-9]+)*$"
         },
+        "public": { "$ref": "#/$defs/publicForeman" },
         "dispatch": { "$ref": "#/$defs/dispatchSettings" }
+      }
+    }
+  },
+  "if": {
+    "required": ["foreman"],
+    "properties": { "foreman": { "type": "object", "required": ["public"] } }
+  },
+  "then": {
+    "required": ["network"],
+    "properties": {
+      "network": {
+        "type": "object",
+        "required": ["secondary_availability_zone", "secondary_public_subnet_cidr"]
       }
     }
   },
@@ -93,6 +119,12 @@
     "ipv4Cidr": {
       "type": "string",
       "pattern": "^((25[0-5]|2[0-4]\\d|1\\d\\d|0?\\d?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|0?\\d?\\d)/(3[0-2]|[12]?\\d)$"
+    },
+    "availabilityZone": { "type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-\\d+[a-z]$" },
+    "domainName": {
+      "description": "A lowercase DNS name of two or more labels, never an IP address.",
+      "type": "string",
+      "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"
     },
     "laneSlots": { "type": "integer", "minimum": 0, "maximum": 16 },
     "secretReference": {
@@ -151,6 +183,50 @@
           "type": "array",
           "uniqueItems": true,
           "items": { "enum": ["github", "openai", "anthropic"] }
+        }
+      }
+    },
+    "publicForeman": {
+      "description": "A foreman reachable from the internet behind the factory's own load balancer, signing in one Google Workspace. Absent, it is reached on the tailnet alone. It needs network's second public subnet.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["domain_name", "certificate_arn", "identity"],
+      "properties": {
+        "domain_name": {
+          "description": "The name the foreman is reached by, https://<domain_name>, pointed at the load balancer by the operator.",
+          "$ref": "#/$defs/domainName"
+        },
+        "certificate_arn": {
+          "description": "An ACM certificate for domain_name, in the factory's Region and account.",
+          "type": "string",
+          "pattern": "^arn:aws[a-z-]*:acm:[a-z0-9-]+:\\d{12}:certificate/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "allowed_cidrs": {
+          "description": "The only sources admitted, each prefix /1 or longer (AWS WAF refuses /0) and written as its network address, host bits zero and no leading zeros (validation alone checks this). Absent, every source is.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/ipv4Cidr", "not": { "type": "string", "pattern": "/0$" } }
+        },
+        "identity": {
+          "description": "Who may sign in: the accounts of one Google Workspace, through its own OAuth client.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "hosted_domain", "client_id"],
+          "properties": {
+            "kind": { "const": "google_workspace" },
+            "hosted_domain": {
+              "description": "The Workspace's primary domain, matched against Google's hd claim.",
+              "$ref": "#/$defs/domainName"
+            },
+            "client_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9-]+\\.apps\\.googleusercontent\\.com$"
+            },
+            "client_secret_secret": {
+              "description": "The OAuth client's secret. Required for completeness; fffactory secret set foreman-google-client sets it.",
+              "$ref": "#/$defs/secretReference"
+            }
+          }
         }
       }
     },

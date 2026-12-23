@@ -323,8 +323,8 @@ async function collect(args: readonly string[], context: CliContext): Promise<nu
 
 /**
  * The foreman's MCP server, run as `factory` by its service, never through the activator: one line
- * saying where it serves, then it serves until it is stopped; a failure to start is one line on
- * standard error, exit 1.
+ * saying where it serves, a public foreman's a second for its other listener, then it serves until
+ * it is stopped; a failure to start is one line on standard error, exit 1.
  */
 async function foreman(args: readonly string[], context: CliContext): Promise<number> {
   const [action, ...rest] = args;
@@ -342,6 +342,8 @@ async function foreman(args: readonly string[], context: CliContext): Promise<nu
     return 1;
   }
   context.out(`fffactory host foreman serve: serving the foreman's MCP at ${serving.url}`);
+  if (serving.publicUrl !== undefined)
+    context.out(`fffactory host foreman serve: serving its public MCP at ${serving.publicUrl}`);
   await serving.closed;
   return 0;
 }

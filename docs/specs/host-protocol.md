@@ -541,6 +541,16 @@ and the `collector` step, to install the collector
 `foreman` is present exactly on the projection of the host `foreman.host`
 places the foreman on, and on no other host's, nor on any while factory.json
 places no foreman ([foreman §What the foreman is told](foreman.md#what-the-foreman-is-told)).
+Its `public`, first and only while factory.json declares `foreman.public`, is
+that object but `certificate_arn`, which the host has no use for:
+`domain_name`, `allowed_cidrs` when declared, and `identity` (`kind`,
+`hosted_domain`, `client_id`, and `client_secret_secret`, an ARN, when set),
+in factory.json's field order (`canonicalPublicSettings`); the worker reads it
+by factory.json's own rules (`readPublicSettings`) and refuses it missing or
+malformed, a certificate among it (`foreman.public is missing or malformed`),
+or out of order. Without it the projection is byte for byte what it was before
+public foremen, so a factory without `foreman.public` changes in no
+projection's digest, and declaring it changes the foreman's host's alone.
 Its `dispatch` is factory.json's `foreman.dispatch` as declared, its fields
 in factory.json's order (`canonicalDispatchSettings`), `{}` when it declares
 none, never defaulted; the worker reads it by factory.json's own rule
@@ -559,8 +569,8 @@ host's ARN, never the password), `lanes` (`epic`, `issue`) and
 each target's fields in this order, a field the host does not declare left
 out, never defaulted. The worker reads each target's key, ARN, lanes and
 placed keys in the formats factory.json's validation gives them, and refuses a
-`hostname` that is not the projection's factory ID and the target's key. Both
-are additions, so the protocol version is kept. On the worker, the `foreman` step reads it, to
+`hostname` that is not the projection's factory ID and the target's key. All
+three are additions, so the protocol version is kept. On the worker, the `foreman` step reads it, to
 install the foreman ([§The foreman step](#the-foreman-step)).
 The projection holds no secret material, and never appears in an argument, a
 plan or a log.
@@ -586,7 +596,8 @@ control-plane plan digests only that part
 inspect` reports its digest apart from the file's, so adding, changing or
 removing a credential reference, turning the log archive on or off, adding,
 removing or changing a host the foreman reads, changing the foreman's
-dispatch settings, or placing a repository elsewhere, plans no Paseo change.
+dispatch settings or its public settings, or placing a repository elsewhere,
+plans no Paseo change.
 `status` still compares the whole file's digest: a changed reference, the
 archive turned on or off, or a host added or removed, the foreman's dispatch
 settings changed or a placement changed (which changes the foreman's host's
@@ -890,15 +901,20 @@ With `foreman` in the projection, in order:
 1. `/etc/fffactory/foreman.json` (`FOREMAN_CONFIGURATION`): the foreman's
    configuration ([foreman §Its configuration](foreman.md#its-configuration)),
    from the projection alone (`foremanConfigurationOf`): its `factory_id` and
-   `host_key`, `foreman.dispatch` as the projection carries it,
+   `host_key`, `foreman.public` when the projection carries it,
+   `foreman.dispatch` as the projection carries it,
    `foreman.repositories` and `foreman.targets`, written by
    `foremanConfigurationText`, one final newline. It is made only as the
    foreman reads it back (`parseForemanConfiguration`): a target without
-   `lanes`, the foreman's own host not among its targets, a host named twice, a
+   `lanes`, a public identity without its client secret's reference, the
+   foreman's own host not among its targets, a host named twice, a
    repository carried twice, or a target placing one twice or one not carried
    fails the step before anything changes (`the foreman's
-   target KEY has no lanes`, `the foreman's configuration would be invalid:
-   PROBLEM`). It holds ARNs, never a secret value.
+   target KEY has no lanes`, `the foreman's public identity has no client
+   secret`, `the foreman's configuration would be invalid: PROBLEM`). It holds
+   ARNs, never a secret value, and never a public foreman's certificate. A
+   public foreman has the same service, restarted, and its health asked on
+   its private address too (5 below).
 2. `/etc/systemd/system/fffactory-foreman.service`, the text below.
 3. With `foreman.dispatch.interval` in the configuration, the tick's units
    (`foremanTickUnitsOf`), the texts below:
@@ -924,8 +940,13 @@ With `foreman` in the projection, in order:
    `200` with `ok`, each request within 5 s, a refused connection or an HTTP
    error retried every second, all within 60 s
    (`FOREMAN_HEALTH_DEADLINE_MS`) and what is left of the step's budget,
-   never through a proxy and with only `PATH` and `LANG` in its environment;
-   then `systemctl is-active --quiet fffactory-foreman.service` must succeed.
+   never through a proxy and with only `PATH` and `LANG` in its environment.
+   For a public foreman, then, the host's private address asked of instance
+   metadata as the server asks it
+   ([foreman §The public listener](foreman.md#the-public-listener)), and `GET
+   http://<private IPv4>:6769/health` the same way, within 60 s of its own
+   and what is left of the budget. Then `systemctl is-active --quiet
+   fffactory-foreman.service` must succeed.
 
 Without it, on a host where any of its files is present: `systemctl disable
 --now fffactory-foreman-tick.timer` while the timer's unit file is there (a
@@ -947,7 +968,12 @@ steps there: `writing <path> failed (<code>)`, `systemctl restart
 fffactory-foreman.service exited with status 1`, `the foreman's health could
 not be checked: <tailscaled's reason>`, `curl could not be started (ENOENT)`,
 `the foreman's health endpoint did not answer ok on the tailnet address within
-60 s`, or `fffactory-foreman.service is not active`. A failed install leaves
+60 s`, for a public foreman `the foreman's health could not be checked:
+<instance metadata's reason>` or `the foreman's health endpoint did not answer
+ok on the private address within 60 s`, or `fffactory-foreman.service is not
+active`. Its last line says where it answered: `foreman:
+fffactory-foreman.service active, its health endpoint answering on the tailnet
+address`, or, public, `on the tailnet and private addresses`. A failed install leaves
 the service as far as the step got; the next apply's rerun repairs it.
 
 The service (`FOREMAN_SERVICE_UNIT`):
@@ -1070,14 +1096,19 @@ makes the configuration from the foreman's host's
 projection, its placed repositories and each target's keys with it, read back
 by the foreman's own parser, none on another host and none from targets the
 foreman could not read, nor from a target naming a repository not carried or
-one carried twice; `tests/host/foreman-step.test.ts`
+one carried twice, nor from a public identity without its client secret's
+reference, and carries a public foreman's settings as told, its certificate
+never; `tests/host/foreman-step.test.ts`
 runs the step over a worker in a temporary directory with a scripted
 `systemctl`, `tailscale` and `curl` (installing, the tick's units written and
 the timer never named to systemd, a changed interval rewriting the timer, no
 interval removing them with the timer disabled first, a rerun restarting, the
 health wait within the budget, removing every unit with the timer disabled
 first, tick units left alone removed, a host that never had it, every failure,
-the log free of configuration values), and runs the health check's own `curl`
+the log free of configuration values, a public foreman's settings in its
+configuration and none in its log, nor either address or instance metadata's
+token, its health asked on the private address after the tailnet's, either
+failing the step, one without its client secret installing nothing), and runs the health check's own `curl`
 command against a loopback stand-in that answers `ok` only after failing, and
 against nothing listening; `tests/host/apply.test.ts` runs it last inside
 `host apply` and its record, an unhealthy service failing the install before
@@ -1739,8 +1770,8 @@ and it never takes the host-operation lock. It reads
 
 | Run | Exit and output |
 | --- | --- |
-| As `factory`, serving | One line on standard output, `fffactory host foreman serve: serving the foreman's MCP at http://<tailnet IPv4>:6768/mcp`; it then runs until it is stopped |
-| As `factory`, it could not start (its configuration missing, unreadable or invalid; no tailnet IPv4 address; the port taken) | 1; `fffactory host foreman serve: <reason>` on standard error, nothing listening |
+| As `factory`, serving | One line on standard output, `fffactory host foreman serve: serving the foreman's MCP at http://<tailnet IPv4>:6768/mcp`, and for a public foreman a second, `fffactory host foreman serve: serving its public MCP at http://<private IPv4>:6769/mcp`; it then runs until it is stopped |
+| As `factory`, it could not start (its configuration missing, unreadable or invalid; no tailnet IPv4 address; the port taken; for a public foreman, no private IPv4 address, its Google client secret unreadable or empty, or its port taken) | 1; `fffactory host foreman serve: <reason>` on standard error, nothing listening on either address |
 | As root | 1, nothing: `run it as factory, never root; its service runs it` on standard error |
 | With anything else | 1, nothing |
 
@@ -1910,7 +1941,7 @@ only.
 | Worker | `src/host/collector-step.ts` | `workerCollectorStep`: the `collector` install step ([§The collector step](#the-collector-step)), given the execution backend's private files by `host apply`. |
 | Domain | `src/domain/foreman-installation.ts` | The foreman's service text, its tick's service and timer text from the interval (`foremanTickUnitsOf`), its deadlines and the configuration from the projection (`foremanConfigurationOf`). Pure. |
 | Domain | `src/domain/foreman-tick.ts` | The last tick's record: its path (`LAST_TICK`), `lastTickJson` and `parseLastTick`. Pure. |
-| Worker | `src/host/foreman-step.ts` | `workerForemanStep`: the `foreman` install step ([§The foreman step](#the-foreman-step)), and the health check's `curl` command (`foremanHealthCommand`). |
+| Worker | `src/host/foreman-step.ts` | `workerForemanStep`: the `foreman` install step ([§The foreman step](#the-foreman-step)), and the health check's `curl` command (`foremanHealthCommand`), a public foreman's on its private address too (`instanceMetadata`, `src/host/instance-metadata.ts`). |
 | Worker | `src/host/unit-step.ts` | What the `collector` and `foreman` steps share: `systemctl` within the step's budget, and root's files written, removed and looked at. |
 | Worker | `src/host/verify.ts` | `workerVerifier`: the verifiers and enrollment checks. |
 | Worker | `src/host/dispatch.ts` | Dispatch adoption, reconciliation and checked observation through the dispatch trigger, with privilege drop, and registering the placed checkouts through the execution backend after the trigger. |
@@ -1996,8 +2027,14 @@ them; `tests/domain/host-projection.test.ts` holds the rest of `foreman`'s rule
 target, every placed repository once in `repositories[]`'s order, a host added
 or a placement changed changing the foreman's host's projection alone and never
 its control-plane part, each malformed target, repository or placement refused
-without quoting a value), and `tests/application/plan-control-plane.test.ts` a
-host added or removed, or a placement changed, planning no Paseo change.
+without quoting a value; a public foreman's settings there alone, its certificate
+never, and every host's digest of a factory without one pinned), and
+`tests/application/plan-control-plane.test.ts` a host added or removed, or a
+placement changed, planning no Paseo change.
+So is `tests/host/fixtures/projection-public-foreman.json`, the same foreman's
+host's projection with its public settings and no certificate, the same way,
+its control-plane part that of `projection-foreman.json`, and configured as it
+is told; every other host's projection is the one without them.
 `tests/host/fixtures/dispatch-registered.json`, a reconcile's inspection with
 its repository registration, goes the first way: the worker's `dispatch
 reconcile` produces it byte for byte from a scripted timer and Paseo, and the

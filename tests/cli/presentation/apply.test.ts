@@ -1035,6 +1035,89 @@ describe("the Result and its Next block (plan-apply §Apply)", () => {
   });
 });
 
+describe("a public foreman's endpoint (plan-apply §What apply prints)", () => {
+  const DOMAIN = "foreman.clientco.example";
+  const TARGET = "fff-abcd1234-foreman-1234567890.eu-west-2.elb.amazonaws.com";
+  const CNAME = `  Point a CNAME record for ${DOMAIN} at ${TARGET}, unless one already does: fffactory never reads or changes DNS.`;
+  /** builder-1 installed with nothing left to do, the foreman public. */
+  const publicRun = (endpoint: Applied["endpoint"]) =>
+    applied({
+      infrastructure: "applied",
+      ...(endpoint === undefined ? {} : { endpoint }),
+      workers: [installed("builder-1")],
+      repositories: [synchronized("builder-1")],
+      controlPlane: [appliedPlane("builder-1")],
+      dispatch: [{ ...worker("builder-1"), kind: "active", changed: true, gates: [] }],
+    });
+
+  test("the CNAME target after the infrastructure, and the CNAME to point in the Next block", () => {
+    const result = publicRun({ domainName: DOMAIN, state: "created", target: TARGET });
+    const { out, err } = streams(appliedLines(result, APPLY, PLAIN));
+    expect(err).toEqual([]);
+    expect(out).toEqual([
+      "",
+      RESULT,
+      "    Infrastructure     applied: matches factory.json",
+      `    Public foreman     ${DOMAIN} · CNAME target ${TARGET}`,
+      "  ✔ builder-1          installed and verified · every account enrolled",
+      "    ✔ Control plane   applied",
+      "    ✔ Repositories    synchronized",
+      "    ✔ Dispatch        active",
+      "  ✔ Verification       The factory is ready: every worker is verified end to end",
+      `    Operation record   ${RECORD}`,
+      "",
+      NEXT,
+      CNAME,
+      PASEO,
+    ]);
+  });
+
+  test("before the enrollment, which then no longer names the block", () => {
+    const result = applied({
+      endpoint: { domainName: DOMAIN, state: "created", target: TARGET },
+      workers: [installed("builder-1", ["github"])],
+      repositories: [synchronized("builder-1")],
+    });
+    const { out } = streams(appliedLines(result, APPLY, PLAIN));
+    const next = out.indexOf(NEXT);
+    expect(next).toBeGreaterThan(0);
+    expect(out.slice(next, next + 4)).toEqual([
+      NEXT,
+      CNAME,
+      "",
+      "  On builder-1, log in as factory (tailnet SSH policy must allow it):",
+    ]);
+  });
+
+  test("a target it could not read: why, and status to read it again", () => {
+    const reason = "Terraform's outputs could not be read: `terraform output` exited with status 1";
+    const result = publicRun({ domainName: DOMAIN, state: "unknown", reason });
+    const { out } = streams(appliedLines(result, SELECTED, PLAIN));
+    expect(out[3]).toBe(`    Public foreman     ${DOMAIN} · CNAME target unknown (${reason})`);
+    expect(out.slice(-4)).toEqual([
+      NEXT,
+      "  Read the CNAME target again with:",
+      `    $ fffactory status ${FLAGS}`,
+      PASEO,
+    ]);
+  });
+
+  test("its data shown verbatim: a reason's backticks are never inline code", () => {
+    const reason = "`terraform output` exited with status 1";
+    const result = publicRun({ domainName: DOMAIN, state: "unknown", reason });
+    const lines = appliedLines(result, APPLY, { out: ansiStyle, err: ansiStyle });
+    const row = lines.find(({ line }) => line.includes("Public foreman"))?.line ?? "";
+    expect(row).toContain(reason);
+  });
+
+  test("without one, the Result and its Next block are as they were", () => {
+    const { out } = streams(appliedLines(publicRun(undefined), APPLY, PLAIN));
+    expect(out.some((line) => line.includes("Public foreman"))).toBe(false);
+    expect(out.at(-1)).toBe(PASEO);
+    expect(out).not.toContain(NEXT);
+  });
+});
+
 describe("a failure (plan-apply §Failure)", () => {
   const failed = (
     step: Extract<FactoryApply, { readonly kind: "failed" }>["step"],

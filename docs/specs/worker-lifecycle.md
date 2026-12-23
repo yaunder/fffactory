@@ -320,8 +320,10 @@ The removal, under the same lock and record:
    isolated fixtures, reaching no AWS account and reading no factory state. A
    fixture's state is synthesized from Terraform's own plans of the example
    with several hosts (two with their own Paseo passwords, one sharing
-   another's) or with one, and every credential reference: each resource as planned, its values unknown
-   until apply filled with fake but well-formed IDs and ARNs, until Terraform
+   another's), those with a public foreman on the first, or with one, and every
+   credential reference: each resource as planned, its values unknown
+   until apply filled with fake but well-formed IDs and ARNs, a create waiting
+   while a reference it is configured with is still unknown, until Terraform
    plans no change for it. Each removal is planned as step 1 plans it (the
    recorded keys from the state's outputs, factory.json without the host
    projected, `plan -detailed-exitcode` with the state lock, though with
@@ -331,7 +333,10 @@ The removal, under the same lock and record:
    `update`, the policy then allowing the enrollment key, the remaining
    hosts' passwords and the credential references; removing one sharing its
    password with a remaining host, only the `delete`; removing the last host leaves
-   the policy allowing only the enrollment key and the credential references. Each is allowed. Refused: the same plan judged with another
+   the policy allowing only the enrollment key and the credential references;
+   removing a host beside a public foreman's plans only its machine's
+   `delete`, the front door untouched. Each is allowed. Refused: the
+   public foreman's own host, its front door going with it; the same plan judged with another
    instance listed, or none, and removals planned together with another host's
    instance type, the subnet's CIDR block, another host's Paseo password or a
    credential reference changed, the last two a policy update that is more than
@@ -441,6 +446,29 @@ factory.json changed after it was read is refused before the apply, or left
 unwritten after it, foreman and all. Removing any other host keeps `foreman` as
 it was, and the plan says nothing of it. With `--keep`, factory.json is
 untouched, host and foreman alike ([Terminate (keep)](#terminate-keep)).
+
+A public foreman's front door goes with `foreman`: its load balancer, web ACL,
+the hosts' ingress rule and the client secret in the hosts' policy
+([provisioning §A public foreman's front door](provisioning.md#a-public-foremans-front-door)).
+That is more than the host's machine, so terminate refuses the public
+foreman's host up front (`publicForemanHostRefusal`), with the other checks
+that need no AWS: before the account check, the lock or any plan, nothing
+asked of AWS or Tailscale. The next action is to move `foreman.host` to another
+declared host, or take out `foreman.public`, and run `fffactory apply` first,
+then terminate the host
+(`TODO(re-evaluate when a public foreman's host must be terminated)` in
+`src/domain/host-removal.ts`). On standard error, exit 1:
+
+```text
+Refusing to terminate the worker: Host builder-1 is the public foreman's host, and removing it would take the foreman's front door with it
+  Terminate removes only the host's machine; the load balancer, web ACL and the rest go with foreman.public, by an apply of its own.
+Next: Move `foreman.host` to another declared host in factory.json, or take out `foreman.public`, and run `fffactory apply`, then rerun `fffactory worker terminate builder-1`.
+```
+
+The scoped removal rule would refuse that plan too, as changing more than the
+host's machine. With `--keep` nothing is refused: factory.json and the front
+door stay, and the next apply creates the host's machine again. Removing any
+other host leaves the front door untouched.
 
 When factory.json could not be written (the table above), a rerun removes the
 foreman with the host as the first run would have. The next action says to
@@ -1286,10 +1314,10 @@ with the foreman's line on its host);
 `scripts/terraform-check.ts` with `scripts/terraform-removal-check.ts` and
 `scripts/terraform-state-fixture.ts` (the rule against Terraform's real
 removal plans from synthesized fixture states: a host with its own password,
-one sharing one, and the last host allowed, each plan exactly the
-removal's changes; another instance listed, none listed, and another host's
-instance type or Paseo password, or the network's change, planned together
-refused);
+one sharing one, the last host, and a host beside a public foreman's allowed,
+each plan exactly the removal's changes; another instance listed, none listed,
+another host's instance type or Paseo password, or the network's change,
+planned together, and the public foreman's own host refused);
 `tests/application/worker-lifecycle.test.ts` (a removal recorded step by step,
 its plan file removed, factory.json written by `InstanceStore`; afterwards the
 infrastructure plan shows no change and status no longer lists the host;
@@ -1304,6 +1332,8 @@ diagnostics file, never in the record; factory.json that cannot be written,
 then a rerun finishing; a machine already gone, or being terminated; a state
 still recording the key applied and checked; the gates; a device left behind;
 an interrupt during Terraform's apply and after the write; the foreman's host:
+a public foreman's refused before anything reaches AWS, Tailscale or the lock,
+and kept by `--keep`,
 the plan saying the foreman goes and factory.json written valid without it,
 another host's removal keeping it, factory.json changed after it was read
 applying and writing nothing, factory.json that cannot be written naming

@@ -1110,3 +1110,414 @@ describe("readRepository and readPlacement (foreman §Its configuration)", () =>
     expect(readPlacement([1])).toBeUndefined();
   });
 });
+
+describe("a public foreman (instance-configuration §Public foreman)", () => {
+  const CERTIFICATE_ARN =
+    "arn:aws:acm:us-east-1:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b";
+  const CLIENT_SECRET_ARN =
+    "arn:aws:secretsmanager:us-east-1:123456789012:secret:yaunder-v2/foreman-google-client-AbCdEf";
+  const IDENTITY = {
+    kind: "google_workspace",
+    hosted_domain: "clientco.com",
+    client_id: "1234-abc.apps.googleusercontent.com",
+    client_secret_secret: CLIENT_SECRET_ARN,
+  };
+  const PUBLIC = {
+    domain_name: "foreman.clientco.com",
+    certificate_arn: CERTIFICATE_ARN,
+    allowed_cidrs: ["203.0.113.0/24"],
+    identity: IDENTITY,
+  };
+  const SECONDARY = {
+    secondary_availability_zone: "us-east-1b",
+    secondary_public_subnet_cidr: "10.78.2.0/24",
+  };
+
+  /**
+   * The complete document with its foreman on builder-1 made public, `fields` over its public
+   * settings, and `network`'s fields, the second subnet unless given others, over its network.
+   */
+  function withPublic(
+    fields: Record<string, unknown> = {},
+    network: Record<string, unknown> = SECONDARY,
+  ): Record<string, unknown> {
+    const complete = completeDocument();
+    return {
+      ...complete,
+      network: { ...(complete.network as Record<string, unknown>), ...network },
+      foreman: { host: "builder-1", public: { ...PUBLIC, ...fields }, dispatch: DISPATCH },
+    };
+  }
+
+  /** `withPublic` with `fields` over its identity. */
+  const withIdentity = (fields: Record<string, unknown>) =>
+    withPublic({ identity: { ...IDENTITY, ...fields } });
+
+  /** The issues of `document`, which must carry none of `values`. */
+  function unechoed(document: unknown, ...values: string[]) {
+    const issues = issuesFor(document);
+    for (const value of values) expect(JSON.stringify(issues)).not.toContain(value);
+    return issues;
+  }
+
+  test("a public foreman with its second subnet is valid and complete", () => {
+    expect(assessCompleteness(parsed(withPublic()))).toEqual({
+      complete: true,
+      missing: [],
+      commands: {},
+    });
+  });
+
+  test("a document declaring neither is valid, complete and means what it did", () => {
+    const instance = parsed(withForeman());
+    expect(instance.foreman?.public).toBeUndefined();
+    expect(instance.network?.secondary_availability_zone).toBeUndefined();
+    expect(assessCompleteness(instance).complete).toBe(true);
+  });
+
+  test("allowed_cidrs is optional", () => {
+    expect(parseFactoryInstance(withPublic({ allowed_cidrs: undefined })).valid).toBe(true);
+  });
+
+  test.each([
+    ["foreman.public.domain_name", { domain_name: undefined }],
+    ["foreman.public.certificate_arn", { certificate_arn: undefined }],
+    ["foreman.public.identity", { identity: undefined }],
+    ["foreman.public.identity.kind", { identity: { ...IDENTITY, kind: undefined } }],
+    [
+      "foreman.public.identity.hosted_domain",
+      { identity: { ...IDENTITY, hosted_domain: undefined } },
+    ],
+    ["foreman.public.identity.client_id", { identity: { ...IDENTITY, client_id: undefined } }],
+  ])("requires %s", (path, fields) => {
+    expect(issuesFor(withPublic(fields))).toEqual([{ path, message: "is required" }]);
+  });
+
+  test.each([
+    ["foreman.public.extra", withPublic({ extra: true })],
+    ["foreman.public.identity.allowed_emails", withIdentity({ allowed_emails: ["a@b.c"] })],
+    ["foreman.public.identity.hosted_domains", withIdentity({ hosted_domains: ["b.c"] })],
+    ["network.secondary_subnet", withPublic({}, { ...SECONDARY, secondary_subnet: "x" })],
+  ])("refuses the unknown field %s", (path, document) => {
+    expect(issuesFor(document)).toEqual([{ path, message: "is not a recognized field" }]);
+  });
+
+  test("refuses public settings that are not an object", () => {
+    const document = { ...completeDocument(), foreman: { host: "builder-1", public: true } };
+    expect(issuesFor(document)).toEqual([{ path: "foreman.public", message: "must be an object" }]);
+  });
+
+  describe("domain_name and hosted_domain are domain names", () => {
+    test.each(["foreman.clientco.com", "a.b", "xn--bcher-kva.example", "x-1.y-2.example"])(
+      "accepts %p",
+      (name) => {
+        expect(parseFactoryInstance(withPublic({ domain_name: name })).valid).toBe(true);
+        expect(parseFactoryInstance(withIdentity({ hosted_domain: name })).valid).toBe(true);
+      },
+    );
+
+    test.each([
+      "foreman",
+      "Foreman.ClientCo.com",
+      "203.0.113.7",
+      "https://foreman.clientco.com",
+      "foreman.clientco.com.",
+      "foreman.clientco.com/mcp",
+      "*.clientco.com",
+      "-a.clientco.com",
+      "a-.clientco.com",
+      "a..clientco.com",
+      `${"a".repeat(64)}.clientco.com`,
+      `${"a.".repeat(127)}com`,
+      "",
+    ])("refuses %p without echoing it", (name) => {
+      expect(unechoed(withPublic({ domain_name: name }), "clientco")).toEqual([
+        {
+          path: "foreman.public.domain_name",
+          message: "must be a domain name like foreman.example.com",
+        },
+      ]);
+      expect(unechoed(withIdentity({ hosted_domain: name }), "clientco")).toEqual([
+        {
+          path: "foreman.public.identity.hosted_domain",
+          message: "must be a domain name like example.com",
+        },
+      ]);
+    });
+  });
+
+  describe("certificate_arn is an ACM certificate in the factory's Region and account", () => {
+    test.each([
+      "arn:aws:acm:us-east-1:123456789012:certificate/",
+      "arn:aws:acm:us-east-1:123456789012:certificate/not-a-certificate-id",
+      "arn:aws:acm-pca:us-east-1:123456789012:certificate-authority/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
+      CLIENT_SECRET_ARN,
+      "-----BEGIN CERTIFICATE-----",
+    ])("refuses %p without echoing it", (arn) => {
+      expect(unechoed(withPublic({ certificate_arn: arn }), "BEGIN", "foreman-google")).toEqual([
+        { path: "foreman.public.certificate_arn", message: "must be an ACM certificate ARN" },
+      ]);
+    });
+
+    test.each([
+      [
+        "Region",
+        "arn:aws:acm:eu-west-2:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
+        "must be a certificate in the factory Region, aws.region",
+      ],
+      [
+        "account",
+        "arn:aws:acm:us-east-1:210987654321:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
+        "must be a certificate in the factory account, aws.account_id",
+      ],
+    ])("refuses a certificate in another %s, without echoing it", (_kind, arn, message) => {
+      expect(unechoed(withPublic({ certificate_arn: arn }), "0f1e2d3c")).toEqual([
+        { path: "foreman.public.certificate_arn", message },
+      ]);
+    });
+
+    test("checks its Region and account only once aws declares them", () => {
+      const elsewhere =
+        "arn:aws:acm:eu-west-2:210987654321:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b";
+      const { aws: _aws, ...withoutAws } = withPublic({ certificate_arn: elsewhere });
+      expect(parseFactoryInstance(withoutAws).valid).toBe(true);
+    });
+  });
+
+  describe("allowed_cidrs, when present, lists IPv4 CIDR blocks", () => {
+    test("accepts several blocks", () => {
+      const cidrs = ["203.0.113.0/24", "198.51.100.7/32", "0.0.0.0/1"];
+      expect(parseFactoryInstance(withPublic({ allowed_cidrs: cidrs })).valid).toBe(true);
+    });
+
+    test.each(["0.0.0.0/0", "10.0.0.0/0"])(
+      "refuses the prefix /0 in %p, which AWS WAF refuses: absent admits every source",
+      (cidr) => {
+        const document = withPublic({ allowed_cidrs: ["198.51.100.0/24", cidr] });
+        expect(unechoed(document, cidr)).toEqual([
+          {
+            path: "foreman.public.allowed_cidrs[1]",
+            message:
+              "must have a prefix of at least /1: leave allowed_cidrs out to admit every source",
+          },
+        ]);
+      },
+    );
+
+    test.each(["198.51.100.7/24", "203.0.113.1/31", "10.1.0.0/8", "010.0.0.0/8", "10.0.0.00/24"])(
+      "refuses %p, not written as its network address, which AWS refuses only at plan",
+      (cidr) => {
+        const document = withPublic({ allowed_cidrs: ["203.0.113.0/24", cidr] });
+        expect(unechoed(document, cidr.split("/")[0] as string)).toEqual([
+          {
+            path: "foreman.public.allowed_cidrs[1]",
+            message: "must be written as its network address: host bits zero, no leading zeros",
+          },
+        ]);
+      },
+    );
+
+    test("refuses an empty list: absent admits every source, an empty one would admit none", () => {
+      expect(issuesFor(withPublic({ allowed_cidrs: [] }))).toEqual([
+        {
+          path: "foreman.public.allowed_cidrs",
+          message: "must list at least one IPv4 CIDR block",
+        },
+      ]);
+    });
+
+    test.each([
+      ["203.0.113.0", "foreman.public.allowed_cidrs[1]", "must be an IPv4 CIDR block"],
+      ["2001:db8::/32", "foreman.public.allowed_cidrs[1]", "must be an IPv4 CIDR block"],
+      ["203.0.113.0/33", "foreman.public.allowed_cidrs[1]", "must be an IPv4 CIDR block"],
+    ])("refuses %p without echoing it", (cidr, path, message) => {
+      const document = withPublic({ allowed_cidrs: ["198.51.100.0/24", cidr] });
+      expect(unechoed(document, cidr)).toEqual([{ path, message }]);
+    });
+
+    test("refuses a block that is not in a list", () => {
+      expect(issuesFor(withPublic({ allowed_cidrs: "203.0.113.0/24" }))).toEqual([
+        { path: "foreman.public.allowed_cidrs", message: "must be an array" },
+      ]);
+    });
+  });
+
+  describe("identity names its provider and its Google OAuth client", () => {
+    test.each(["google", "GOOGLE_WORKSPACE", "azure", ""])("refuses the kind %p", (kind) => {
+      expect(issuesFor(withIdentity({ kind }))).toEqual([
+        { path: "foreman.public.identity.kind", message: "must be google_workspace" },
+      ]);
+    });
+
+    test.each([
+      "1234-abc",
+      "1234-abc.apps.googleusercontent.com.attacker.example",
+      ".apps.googleusercontent.com",
+      "GOCSPX-pasted-client-secret",
+    ])("refuses the client ID %p without echoing it", (clientId) => {
+      expect(unechoed(withIdentity({ client_id: clientId }), "GOCSPX", "attacker")).toEqual([
+        {
+          path: "foreman.public.identity.client_id",
+          message: "must be a Google OAuth client ID ending in .apps.googleusercontent.com",
+        },
+      ]);
+    });
+
+    test("refuses a raw client secret in place of its reference, without echoing it", () => {
+      const issues = unechoed(
+        withIdentity({ client_secret_secret: "GOCSPX-pasted-client-secret" }),
+        "GOCSPX",
+      );
+      expect(issues.map((issue) => issue.path)).toEqual([
+        "foreman.public.identity.client_secret_secret",
+      ]);
+      expect(issues[0]?.message).toContain("Secrets Manager secret ARN");
+    });
+
+    test.each([
+      [
+        "arn:aws:secretsmanager:eu-west-2:123456789012:secret:x/elsewhere-AbCdEf",
+        "must be a secret in the factory Region, aws.region",
+      ],
+      [
+        "arn:aws:secretsmanager:us-east-1:210987654321:secret:x/elsewhere-AbCdEf",
+        "must be a secret in the factory account, aws.account_id",
+      ],
+    ])("refuses a client secret outside the factory's Region or account", (arn, message) => {
+      expect(unechoed(withIdentity({ client_secret_secret: arn }), "elsewhere")).toEqual([
+        { path: "foreman.public.identity.client_secret_secret", message },
+      ]);
+    });
+  });
+
+  describe("the second public subnet", () => {
+    const REQUIRED_PUBLIC =
+      "is required for a public foreman, foreman.public: its load balancer needs subnets in two availability zones";
+
+    test("a public foreman requires both of its fields", () => {
+      expect(issuesFor(withPublic({}, {}))).toEqual([
+        { path: "network.secondary_availability_zone", message: REQUIRED_PUBLIC },
+        { path: "network.secondary_public_subnet_cidr", message: REQUIRED_PUBLIC },
+      ]);
+    });
+
+    test("a public foreman requires them even before network declares anything else", () => {
+      const { network: _network, ...document } = withPublic();
+      expect(issuesFor(document).map((issue) => issue.path)).toEqual([
+        "network.secondary_availability_zone",
+        "network.secondary_public_subnet_cidr",
+      ]);
+    });
+
+    test.each([
+      [
+        { secondary_availability_zone: "us-east-1b" },
+        "network.secondary_public_subnet_cidr",
+        "is required with network.secondary_availability_zone",
+      ],
+      [
+        { secondary_public_subnet_cidr: "10.78.2.0/24" },
+        "network.secondary_availability_zone",
+        "is required with network.secondary_public_subnet_cidr",
+      ],
+    ])("its fields are set together, public or not", (network, path, message) => {
+      expect(issuesFor(withPublic({}, network))).toEqual([{ path, message }]);
+      const complete = completeDocument();
+      const tailnetOnly = {
+        ...complete,
+        network: { ...(complete.network as Record<string, unknown>), ...network },
+      };
+      expect(issuesFor(tailnetOnly)).toEqual([{ path, message }]);
+    });
+
+    test("may be declared without a public foreman", () => {
+      const complete = completeDocument();
+      const document = {
+        ...complete,
+        network: { ...(complete.network as Record<string, unknown>), ...SECONDARY },
+      };
+      expect(assessCompleteness(parsed(document)).complete).toBe(true);
+    });
+
+    test.each([
+      ["secondary_availability_zone", "us-east-1", "must be an availability zone like us-east-1b"],
+      ["secondary_public_subnet_cidr", "10.78.2.0", "must be an IPv4 CIDR block"],
+    ])("refuses a malformed %s", (field, value, message) => {
+      expect(issuesFor(withPublic({}, { ...SECONDARY, [field]: value }))).toEqual([
+        { path: `network.${field}`, message },
+      ]);
+    });
+
+    test("its zone differs from network.availability_zone, never echoed", () => {
+      const document = withPublic({}, { ...SECONDARY, secondary_availability_zone: "us-east-1a" });
+      expect(unechoed(document, "us-east-1a")).toEqual([
+        {
+          path: "network.secondary_availability_zone",
+          message:
+            "must differ from network.availability_zone: a load balancer needs subnets in two availability zones",
+        },
+      ]);
+    });
+
+    test.each(["10.79.2.0/24", "10.0.0.0/8", "10.78.0.0/15"])(
+      "its block %p must lie inside network.vpc_cidr, never echoed",
+      (cidr) => {
+        const document = withPublic({}, { ...SECONDARY, secondary_public_subnet_cidr: cidr });
+        expect(unechoed(document, "10.7")).toEqual([
+          {
+            path: "network.secondary_public_subnet_cidr",
+            message: "must be inside network.vpc_cidr",
+          },
+        ]);
+      },
+    );
+
+    test.each(["10.78.1.0/24", "10.78.1.128/25", "10.78.0.0/23", "10.78.1.7/32"])(
+      "its block %p must not overlap network.public_subnet_cidr, never echoed",
+      (cidr) => {
+        const document = withPublic({}, { ...SECONDARY, secondary_public_subnet_cidr: cidr });
+        expect(unechoed(document, "10.78")).toEqual([
+          {
+            path: "network.secondary_public_subnet_cidr",
+            message: "must not overlap network.public_subnet_cidr",
+          },
+        ]);
+      },
+    );
+
+    test.each(["10.78.0.0/24", "10.78.2.0/23", "10.78.255.240/28", "10.78.128.0/17"])(
+      "accepts the block %p, inside the VPC and beside the first subnet",
+      (cidr) => {
+        const document = withPublic({}, { ...SECONDARY, secondary_public_subnet_cidr: cidr });
+        expect(parseFactoryInstance(document).valid).toBe(true);
+      },
+    );
+
+    test("is compared with the zone and blocks only once they are declared and well formed", () => {
+      const network = {
+        vpc_cidr: "10.78.0.0/33",
+        availability_zone: "us-east-1",
+        ...SECONDARY,
+        secondary_availability_zone: "us-east-1b",
+        secondary_public_subnet_cidr: "192.168.0.0/24",
+      };
+      expect(issuesFor(withPublic({}, network)).map((issue) => issue.path)).toEqual([
+        "network.vpc_cidr",
+        "network.availability_zone",
+      ]);
+      const { network: _network, ...bare } = withPublic();
+      expect(parseFactoryInstance({ ...bare, network: SECONDARY }).valid).toBe(true);
+    });
+  });
+
+  test("without its client secret it is incomplete, naming the command that stores it", () => {
+    expect(assessCompleteness(parsed(withIdentity({ client_secret_secret: undefined })))).toEqual({
+      complete: false,
+      missing: ["foreman.public.identity.client_secret_secret"],
+      commands: {
+        "foreman.public.identity.client_secret_secret":
+          "fffactory secret set foreman-google-client",
+      },
+    });
+  });
+});

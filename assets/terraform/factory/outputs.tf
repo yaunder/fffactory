@@ -16,3 +16,8 @@ output "network" {
     security_group_id = module.network.security_group_id
   }
 }
+
+output "foreman_endpoint_dns_name" {
+  description = "A public foreman's load balancer DNS name, which the operator's CNAME for foreman.public.domain_name points at; null without a public foreman."
+  value       = one(module.foreman_endpoint[*].dns_name)
+}

@@ -13,13 +13,15 @@ export type ProvisionerCall =
 
 /**
  * Provisioner that records every call and answers from a script: the plan result, the
- * JSON plan `showPlan` returns, and an optional hook run by `applyPlan`. Runs no Terraform.
+ * JSON plan `showPlan` returns, an optional hook run by `applyPlan`, and the root outputs
+ * `output` answers, none unless given, or its failure. Runs no Terraform.
  */
 export function fakeProvisioner(
   script: {
     plan?: PlanResult;
     shown?: unknown;
     onApply?: (request: SavedPlanRequest) => void;
+    output?: () => Promise<Readonly<Record<string, unknown>>>;
   } = {},
 ) {
   const calls: ProvisionerCall[] = [];
@@ -38,11 +40,20 @@ export function fakeProvisioner(
     },
     output: async (request) => {
       calls.push({ call: "output", request });
-      return {};
+      return script.output === undefined ? {} : script.output();
     },
   };
   return { provisioner, calls };
 }
+
+/**
+ * Status's Terraform for a factory without a public foreman, which never asks it: a fresh
+ * `fakeProvisioner` answering no outputs, and a Terraform tree never materialized.
+ */
+export const statusTerraform = () => ({
+  provisioner: fakeProvisioner().provisioner,
+  terraformDirectory: async () => "/cache/releases/unused/terraform",
+});
 
 /** A planned change as the world plans it, and as `showPlan` reports it. */
 interface WorldChange {

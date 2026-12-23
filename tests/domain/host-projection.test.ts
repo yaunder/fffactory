@@ -15,9 +15,11 @@ import type {
   FactoryId,
   FactoryInstance,
   HostKey,
+  PublicForeman,
   Release,
   SecretReference,
 } from "../../src/domain/instance";
+import { sha256Text } from "../../src/infrastructure/release-tarball";
 
 const PROJECTION = hostProjection(
   "fff-abcd1234" as FactoryId,
@@ -29,6 +31,22 @@ const TEXT = hostProjectionJson(PROJECTION);
 function arn(name: string): SecretReference {
   return `arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-abcd1234/${name}-AbCdEf` as SecretReference;
 }
+
+const CERTIFICATE =
+  "arn:aws:acm:eu-west-2:123456789012:certificate/0e5f1c2a-3b4d-4e6f-8a9b-1c2d3e4f5a6b";
+
+/** factory.json's `foreman.public`, every field set. */
+const PUBLIC: PublicForeman = {
+  domain_name: "foreman.clientco.com",
+  certificate_arn: CERTIFICATE,
+  allowed_cidrs: ["203.0.113.0/24", "198.51.100.0/24"],
+  identity: {
+    kind: "google_workspace",
+    hosted_domain: "clientco.com",
+    client_id: "1234-abc.apps.googleusercontent.com",
+    client_secret_secret: arn("foreman-google-client"),
+  },
+};
 
 describe("the host's non-secret projection (host protocol §apply)", () => {
   test("names the factory, the host and its namespaced hostname, and the release", () => {
@@ -672,6 +690,157 @@ describe("the host's non-secret projection (host protocol §apply)", () => {
       for (const [text, problem] of cases)
         expect(parseHostProjection(text)).toEqual({ ok: false, kind: "invalid", problem });
     });
+
+    describe("a public foreman's settings", () => {
+      const public_: FactoryInstance = {
+        ...placed,
+        foreman: { host: "builder-2" as HostKey, public: PUBLIC },
+      };
+      const TOLD = {
+        domain_name: "foreman.clientco.com",
+        allowed_cidrs: ["203.0.113.0/24", "198.51.100.0/24"],
+        identity: {
+          kind: "google_workspace" as const,
+          hosted_domain: "clientco.com",
+          client_id: "1234-abc.apps.googleusercontent.com",
+          client_secret_secret: arn("foreman-google-client"),
+        },
+      };
+
+      test("only the foreman's host is told its name, the sources admitted and who signs in, never its certificate", () => {
+        const [worker, foreman] = projectHosts(public_, factoryId, release);
+        if (worker === undefined || foreman === undefined) throw new Error("expected projections");
+        expect("foreman" in worker).toBe(false);
+        expect(foreman.foreman).toEqual({
+          public: TOLD,
+          dispatch: {},
+          repositories: [],
+          targets: [target("builder-1", 1, 1), target("builder-2", 2, 0)],
+        });
+        const text = hostProjectionJson(foreman);
+        // The host has no use for the certificate: only the load balancer serves it.
+        expect(text).not.toContain("certificate");
+        expect(text).not.toContain(CERTIFICATE);
+        expect(parseHostProjection(text)).toEqual({ ok: true, document: foreman });
+      });
+
+      test("is canonical: in factory.json's order, before the dispatch settings", () => {
+        const [, foreman] = projectHosts(public_, factoryId, release);
+        const document = JSON.parse(hostProjectionJson(foreman as HostProjection));
+        expect(Object.keys(document.foreman)).toEqual([
+          "public",
+          "dispatch",
+          "repositories",
+          "targets",
+        ]);
+        expect(Object.keys(document.foreman.public)).toEqual([
+          "domain_name",
+          "allowed_cidrs",
+          "identity",
+        ]);
+        expect(Object.keys(document.foreman.public.identity)).toEqual([
+          "kind",
+          "hosted_domain",
+          "client_id",
+          "client_secret_secret",
+        ]);
+        // Given out of factory.json's order, it is projected in it.
+        const { identity, allowed_cidrs, domain_name, certificate_arn } = PUBLIC;
+        const shuffled: PublicForeman = {
+          identity: { ...identity },
+          allowed_cidrs,
+          certificate_arn,
+          domain_name,
+        };
+        const [, reordered] = projectHosts(
+          { ...public_, foreman: { host: "builder-2" as HostKey, public: shuffled } },
+          factoryId,
+          release,
+        );
+        expect(hostProjectionJson(reordered as HostProjection)).toBe(
+          hostProjectionJson(foreman as HostProjection),
+        );
+      });
+
+      test("leaves out what factory.json does not declare, never defaulting it", () => {
+        const { allowed_cidrs: _, ...everySource } = PUBLIC;
+        const { client_secret_secret: __, ...identity } = PUBLIC.identity;
+        const [, foreman] = projectHosts(
+          {
+            ...public_,
+            foreman: { host: "builder-2" as HostKey, public: { ...everySource, identity } },
+          },
+          factoryId,
+          release,
+        );
+        const { allowed_cidrs: ___, ...told } = TOLD;
+        const { client_secret_secret: ____, ...toldIdentity } = TOLD.identity;
+        if (foreman === undefined) throw new Error("expected the foreman's projection");
+        expect(foreman.foreman?.public).toEqual({ ...told, identity: toldIdentity });
+        const text = hostProjectionJson(foreman);
+        expect(parseHostProjection(text)).toEqual({ ok: true, document: foreman });
+      });
+
+      test("is never the control plane's: declaring it alters the foreman's host's projection alone", () => {
+        const [workerBefore, foremanBefore] = projectHosts(placed, factoryId, release);
+        const [workerAfter, foremanAfter] = projectHosts(public_, factoryId, release);
+        expect(digest(workerAfter)).toBe(digest(workerBefore));
+        expect(digest(foremanAfter)).not.toBe(digest(foremanBefore));
+        if (foremanBefore === undefined || foremanAfter === undefined)
+          throw new Error("expected the foreman's projections");
+        expect(controlPlaneProjection(foremanAfter)).toEqual(controlPlaneProjection(foremanBefore));
+        // Without it, the foreman's host's projection is what it was.
+        if (foremanAfter.foreman === undefined) throw new Error("expected the foreman");
+        const { public: _, ...told } = foremanAfter.foreman;
+        const without: HostProjection = { ...foremanAfter, foreman: told };
+        expect(without).toEqual(foremanBefore);
+      });
+
+      test("refuses settings that are malformed or not canonical, quoting no value", () => {
+        const [, foreman] = projectHosts(public_, factoryId, release);
+        const document = JSON.parse(hostProjectionJson(foreman as HostProjection));
+        const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+        const withPublic = (value: unknown) =>
+          json({ ...document, foreman: { ...document.foreman, public: value } });
+        const withIdentity = (fields: Record<string, unknown>) =>
+          withPublic({ ...TOLD, identity: { ...TOLD.identity, ...fields } });
+        expect(parseHostProjection(withPublic(TOLD)).ok).toBe(true);
+        const malformed = "foreman.public is missing or malformed";
+        const cases: [string, string][] = [
+          [withPublic("foreman.secret.example"), malformed],
+          [withPublic({ ...TOLD, domain_name: "secret..example" }), malformed],
+          [withPublic({ ...TOLD, certificate_arn: CERTIFICATE }), malformed],
+          [withPublic({ ...TOLD, allowed_cidrs: [] }), malformed],
+          [withPublic({ ...TOLD, allowed_cidrs: ["secret"] }), malformed],
+          [withPublic({ ...TOLD, identity: undefined }), malformed],
+          [withIdentity({ kind: "secret_provider" }), malformed],
+          [withIdentity({ hosted_domain: undefined }), malformed],
+          [withIdentity({ client_id: "secret-client" }), malformed],
+          [withIdentity({ client_secret_secret: "raw-secret-value" }), malformed],
+          [withIdentity({ client_secret: "raw-secret-value" }), malformed],
+          [
+            withPublic({ identity: TOLD.identity, domain_name: TOLD.domain_name }),
+            "the document is not in its canonical form",
+          ],
+          [
+            json({
+              ...document,
+              foreman: {
+                dispatch: document.foreman.dispatch,
+                public: document.foreman.public,
+                repositories: document.foreman.repositories,
+                targets: document.foreman.targets,
+              },
+            }),
+            "the document is not in its canonical form",
+          ],
+        ];
+        for (const [text, problem] of cases) {
+          expect(parseHostProjection(text)).toEqual({ ok: false, kind: "invalid", problem });
+          expect(problem).not.toContain("secret");
+        }
+      });
+    });
   });
 
   test("refuses credentials that are not canonical validated references", () => {
@@ -842,5 +1011,67 @@ describe("the foreman's targets, every declared host (foreman §What the foreman
   test("none while factory.json declares no host", () => {
     expect(foremanTargetsOf({ schema_version: 2 }, FACTORY_ID)).toEqual([]);
     expect(foremanTargetsOf({ schema_version: 2, hosts: [] }, FACTORY_ID)).toEqual([]);
+  });
+});
+
+describe("a factory without a public foreman projects what it did (foreman §What the foreman is told)", () => {
+  const FOREMAN = {
+    host: "builder-2" as HostKey,
+    dispatch: { enabled: true, interval: "15min", provider: "claude" },
+  };
+  // Every field a projection carries today: credentials, the log archive, a foreman with its
+  // dispatch settings, repositories and targets, on one host of three.
+  const instance: FactoryInstance = {
+    schema_version: 2,
+    factory_id: FACTORY_ID,
+    aws: { account_id: "123456789012", region: "eu-west-2" },
+    log_archive: { enabled: true },
+    credentials: { github_token_secret: arn("github-token") },
+    repositories: [
+      {
+        key: "product",
+        remote: "https://github.com/example/product",
+        path: "product",
+        branch: "main",
+      },
+    ],
+    hosts: [
+      {
+        key: "builder-1" as HostKey,
+        lanes: { epic: 1, issue: 1 },
+        paseo_password_secret: arn("paseo-password-builder-1"),
+        repositories: ["product"],
+      },
+      {
+        key: "builder-2" as HostKey,
+        lanes: { epic: 2, issue: 0 },
+        paseo_password_secret: arn("paseo-password-builder-2"),
+      },
+      { key: "builder-3" as HostKey, lanes: { epic: 0, issue: 1 } },
+    ],
+    foreman: FOREMAN,
+  };
+  /** Each host's projection digest, by the CLI's own SHA-256, pinned before `foreman.public`. */
+  const PINNED = [
+    "7ceb435b282e29cfebf73ef2e40cde5ea1fdef8e481da609904f6174213d516f",
+    "f587235a48fa030f40b17659f4dee603626d7f8f6ca96e8f92efc23a7655f139",
+    "6e758e0584326a5d8148cd82c0624cbae96f7a3612a6deec9c530dc905f18aaf",
+  ];
+  const digests = (factory: FactoryInstance) =>
+    projectHosts(factory, FACTORY_ID, "0.3.0" as Release).map((projection) =>
+      hostProjectionSha256(projection, sha256Text),
+    );
+
+  test("every host's projection digest is the one projected before public foremen", () => {
+    // A digest that moves is a configuration every worker of an unchanged factory.json would be
+    // told it has not got.
+    expect(digests(instance)).toEqual(PINNED);
+  });
+
+  test("declaring one changes the foreman's host's digest alone", () => {
+    const declared = digests({ ...instance, foreman: { ...FOREMAN, public: PUBLIC } });
+    expect(declared[0]).toBe(PINNED[0]);
+    expect(declared[1]).not.toBe(PINNED[1]);
+    expect(declared[2]).toBe(PINNED[2]);
   });
 });

@@ -51,3 +51,17 @@ resource "aws_instance" "host" {
     ignore_changes = [ami, user_data]
   }
 }
+
+# A public foreman's listener on its host's private address, admitted from its load balancer's
+# security group alone (docs/decisions/0004-public-foreman.md). The hosts' group admits nothing
+# else: operators reach hosts over Tailscale.
+resource "aws_vpc_security_group_ingress_rule" "foreman_public" {
+  count = var.foreman_public_listener == null ? 0 : 1
+
+  security_group_id            = var.security_group_id
+  description                  = "Public foreman listener, from its load balancer alone"
+  ip_protocol                  = "tcp"
+  from_port                    = var.foreman_public_listener.port
+  to_port                      = var.foreman_public_listener.port
+  referenced_security_group_id = var.foreman_public_listener.source_security_group_id
+}

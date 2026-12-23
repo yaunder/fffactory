@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import example from "../../examples/factory.json";
+import publicExample from "../../examples/factory-public-foreman.json";
 import {
   projectArchiveVariables,
   projectBackendVariables,
@@ -49,6 +50,91 @@ describe("factory.json projected into the factory root module's variables", () =
         hosts: { "builder-1": { instance_type: "m7i.xlarge", root_volume_gib: 200 } },
         archive_bucket: "example-logs-123456789012-us-east-1-an",
       },
+    });
+  });
+
+  test("a factory without a public foreman projects its inputs byte for byte as before one could be declared", () => {
+    const projection = projectFactoryVariables(instance(), []);
+    expect(projection.ok && JSON.stringify(projection.variables)).toBe(
+      JSON.stringify({
+        factory_id: "example",
+        account_id: "123456789012",
+        region: "us-east-1",
+        availability_zone: "us-east-1a",
+        vpc_cidr: "10.78.0.0/16",
+        public_subnet_cidr: "10.78.1.0/24",
+        tailscale_auth_key_secret_arn: TAILSCALE,
+        tailscale_tag: "tag:software-factory",
+        paseo_password_secret_arns: {
+          "builder-1": example.hosts[0]?.paseo_password_secret as string,
+        },
+        credential_secret_arns: {},
+        hosts: { "builder-1": { instance_type: "m7i.xlarge", root_volume_gib: 200 } },
+        archive_bucket: "example-logs-123456789012-us-east-1-an",
+      }),
+    );
+  });
+
+  test("the second public subnet alone, without a public foreman, reaches no input", () => {
+    const network = {
+      ...example.network,
+      secondary_availability_zone: "us-east-1b",
+      secondary_public_subnet_cidr: "10.78.2.0/24",
+    };
+    const projection = projectFactoryVariables(instance({ ...example, network }), []);
+    expect(JSON.stringify(projection)).toBe(
+      JSON.stringify(projectFactoryVariables(instance(), [])),
+    );
+  });
+
+  test("a public foreman's front door is projected from its settings, its host and the second subnet", () => {
+    const projection = projectFactoryVariables(instance(publicExample), []);
+    expect(projection.ok && projection.variables.public_foreman).toEqual({
+      host: "builder-1",
+      certificate_arn: publicExample.foreman.public.certificate_arn,
+      allowed_cidrs: ["203.0.113.0/24"],
+      client_secret_arn: publicExample.foreman.public.identity.client_secret_secret,
+      secondary_availability_zone: "us-east-1b",
+      secondary_public_subnet_cidr: "10.78.2.0/24",
+    });
+    // Its other inputs are a factory's without one.
+    const { public_foreman: _, ...rest } = projection.ok ? projection.variables : {};
+    const { public: _public, ...foreman } = publicExample.foreman;
+    const {
+      secondary_availability_zone: _zone,
+      secondary_public_subnet_cidr: _cidr,
+      ...network
+    } = publicExample.network;
+    const without = projectFactoryVariables(instance({ ...publicExample, foreman, network }), []);
+    expect(rest).toEqual(without.ok ? without.variables : {});
+  });
+
+  test("a public foreman admitting every source projects no allowed CIDR blocks: null, never empty", () => {
+    const { allowed_cidrs: _, ...open } = publicExample.foreman.public;
+    const projection = projectFactoryVariables(
+      instance({ ...publicExample, foreman: { ...publicExample.foreman, public: open } }),
+      [],
+    );
+    expect(projection.ok && projection.variables.public_foreman?.allowed_cidrs).toBeNull();
+  });
+
+  test("a public foreman without its client secret is refused, as completeness requires", () => {
+    const { client_secret_secret: _, ...identity } = publicExample.foreman.public.identity;
+    const projection = projectFactoryVariables(
+      instance({
+        ...publicExample,
+        foreman: {
+          ...publicExample.foreman,
+          public: { ...publicExample.foreman.public, identity },
+        },
+      }),
+      [],
+    );
+    expect(projection).toEqual({
+      ok: false,
+      issues: [
+        { path: "foreman.public.identity.client_secret_secret", message: "is required to plan" },
+      ],
     });
   });
 

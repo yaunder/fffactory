@@ -32,8 +32,8 @@ import { isRequestId } from "./run";
 export const ACTION_LOG_VERSION = 1;
 
 /**
- * How the caller was identified: the tailnet's login of a user's device today; a Google Workspace
- * email once the public foreman (#237) accepts one, with no change to a line.
+ * How the caller was identified: the tailnet's login of a user's device on the tailnet listener,
+ * or the verified email of a Google Workspace account on a public foreman's listener.
  */
 export const IDENTITY_KINDS = ["tailnet", "google_workspace"] as const;
 export type IdentityKind = (typeof IDENTITY_KINDS)[number];

@@ -43,6 +43,7 @@ import {
 import {
   failedAfterRemoval,
   foremanGoesWith,
+  publicForemanHostRefusal,
   recordedKeysUnreadable,
   removalApplyFailed,
   removalConfigurationChanged,
@@ -447,12 +448,10 @@ function localChecks(deps: WorkerLifecycleDependencies, request: WorkerLifecycle
   if (missing.length > 0 || !factoryId || !region || !tag || !pinned.ok || !host || !location.ok)
     return { kind: "incomplete", missing };
   const adminClient = instance.tailscale?.admin_client_secret;
-  if (terminating && adminClient === undefined)
-    return {
-      kind: "refused",
-      refusal: adminClientMissing(command as TerminateCommand, host.key),
-      operation: undefined,
-    };
+  const refused = terminating
+    ? terminateRefusal(command as TerminateCommand, host.key, instance)
+    : undefined;
+  if (refused !== undefined) return { kind: "refused", refusal: refused, operation: undefined };
   const removal = removalCheck(request, command, host.key);
   return {
     kind: "checked",
@@ -471,6 +470,20 @@ function localChecks(deps: WorkerLifecycleDependencies, request: WorkerLifecycle
       adminClient,
     },
   };
+}
+
+/**
+ * Terminate's own refusals that need no AWS: its admin client undeclared, or, removing the host,
+ * a public foreman's host, whose front door would go with it.
+ */
+function terminateRefusal(
+  command: TerminateCommand,
+  key: HostKey,
+  instance: FactoryInstance,
+): Refusal | undefined {
+  if (instance.tailscale?.admin_client_secret === undefined)
+    return adminClientMissing(command, key);
+  return removesHost(command) ? publicForemanHostRefusal(instance, key) : undefined;
 }
 
 /**

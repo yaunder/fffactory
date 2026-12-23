@@ -14,7 +14,7 @@
      - signing/encryption keys in Secrets Manager: more secrets and IAM now. Leave a TODO(re-evaluate when re-sign-in after apply is a complaint, or before public exposure).
 
 ✓ Pluggability shape
-   Chose: a port (the `Authorize` seam) with adapters compiled into the signed release, chosen by an optional `foreman.access` in factory.json; absent means tailnet, schema version 2 kept.
+   Chose: a port (the `Authorize` seam) with adapters compiled into the signed release, chosen by `foreman.public.identity.kind` in factory.json; no `foreman.public` means tailnet alone, schema version 2 kept.
    Rationale: FFFlow-cartridge shape without loading per-factory code, which the release pin and signing forbid.
    Rejected alternatives:
      - runtime-loaded auth modules per factory: breaks "change a factory only with the release it pins".

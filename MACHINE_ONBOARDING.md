@@ -71,6 +71,7 @@ chain. Every such command first refuses unless the caller is in factory.json's
 | [11. Place repositories and request dispatch](#11-place-repositories-and-request-dispatch) | Agent, after plan approval | edit factory.json, `plan`, `apply --plan-id ID` | Repositories `synchronized`, dispatch `active`. |
 | [12. Mark an epic or issue ready](#12-mark-an-epic-or-issue-ready) | Human | GitHub | The dispatcher starts a Paseo agent that opens a PR. |
 | [13. Connect an MCP client to the foreman](#13-connect-an-mcp-client-to-the-foreman) | Human | the MCP client's settings | The client lists the foreman's seven tools. |
+| [14. Make the foreman public (optional)](#14-make-the-foreman-public-optional) | Human (Google Cloud, ACM and DNS), agent after plan approval | Google Cloud console, `aws acm`, edit factory.json, `fffactory secret set foreman-google-client`, `plan`, `apply` | Claude Code signs in at `https://DOMAIN/mcp` and lists the foreman's seven tools. |
 
 ## 0. Prerequisites
 
@@ -886,6 +887,277 @@ answers every worker.
   `answer_permission` before `send_prompt`. `failed` means the worker did not
   act; `unknown` that it may have: check with `runs_across_workers` before
   acting again.
+
+To let people off the tailnet read and act through the foreman, signing in
+with their Google Workspace accounts, make it public ([step 14](#14-make-the-foreman-public-optional)).
+
+## 14. Make the foreman public (optional)
+
+**Actors:** a Google Cloud admin of the client team's organization, someone
+who can edit the DNS zone of the public name, and the operator (approves the
+plan). **Specs:** [instance configuration §Public
+foreman](docs/specs/instance-configuration.md#public-foreman),
+[provisioning §A public foreman's front door](docs/specs/provisioning.md#a-public-foremans-front-door),
+[foreman §The public listener](docs/specs/foreman.md#the-public-listener),
+[decision 0004](docs/decisions/0004-public-foreman.md).
+
+A public foreman is read from the internet at `https://DOMAIN/mcp`, where
+`DOMAIN` is the name you choose for it, such as `foreman.clientco.example`.
+The factory's own load balancer serves it, behind a WAF web ACL, and only
+accounts of one Google Workspace, `HOSTED_DOMAIN` (the client's primary
+domain, such as `clientco.example`), sign in. Every account that signs in
+may use every tool, the ones that act included, until the foreman has roles;
+the action log records each act with the account's email
+([foreman §The tools that act](docs/specs/foreman.md#the-tools-that-act)).
+The tailnet listener of
+[step 13](#13-connect-an-mcp-client-to-the-foreman) stays as it is.
+fffactory manages no DNS and issues no certificate: you create both, and
+factory.json keeps their names.
+
+The steps run in this order: `secret set foreman-google-client` is refused
+until factory.json declares `foreman.public`, and apply needs the certificate
+issued.
+
+### Create the Google OAuth client
+
+**Actor:** human, a Google Cloud admin of the client team's organization.
+
+In a project of the client's Google Cloud organization, in Google Auth
+Platform:
+
+1. Under **Audience**, set the user type to **Internal**: Google then admits
+   only that organization's accounts, a gate in front of fffactory's own
+   check of `HOSTED_DOMAIN`.
+2. Under **Clients**, create a client of type **Web application**, with one
+   authorized redirect URI, exactly:
+
+   ```text
+   https://DOMAIN/oauth/callback
+   ```
+
+   It needs no JavaScript origin. The foreman asks for the scopes `openid`,
+   `profile` and `email` alone.
+3. Keep the client ID, which ends in `.apps.googleusercontent.com`, and the
+   client secret, which you type once below and then need no more.
+
+### Request the certificate
+
+**Actor:** human, with ACM in the factory's account.
+
+The certificate must be in the factory's account and Region (`aws.account_id`,
+`aws.region`), and cover `DOMAIN`:
+
+```bash
+aws acm request-certificate --domain-name DOMAIN --validation-method DNS \
+  --region REGION --profile NAME
+aws acm describe-certificate --certificate-arn ARN --region REGION --profile NAME \
+  --query 'Certificate.DomainValidationOptions[0].ResourceRecord'
+```
+
+Create the validation record the second command prints, a CNAME, in
+`DOMAIN`'s DNS zone (ACM takes a few seconds to fill it in: if it prints
+`null`, run it again), then wait for it to be issued:
+
+```bash
+aws acm wait certificate-validated --certificate-arn ARN --region REGION --profile NAME
+```
+
+**Done when** the wait returns: the certificate is `ISSUED`. Keep its ARN.
+
+### Declare the public foreman
+
+**Actor:** agent, with the operator's choices.
+
+`foreman` must already be placed ([step 11](#11-place-repositories-and-request-dispatch)).
+Add the second public subnet to `network`, which the load balancer needs in
+another availability zone, and `public` to `foreman`:
+
+```json
+"network": {
+  "vpc_cidr": "10.78.0.0/16",
+  "public_subnet_cidr": "10.78.1.0/24",
+  "availability_zone": "us-east-1a",
+  "secondary_availability_zone": "us-east-1b",
+  "secondary_public_subnet_cidr": "10.78.2.0/24"
+},
+"foreman": {
+  "host": "builder-1",
+  "public": {
+    "domain_name": "DOMAIN",
+    "certificate_arn": "ARN",
+    "allowed_cidrs": ["203.0.113.0/24"],
+    "identity": {
+      "kind": "google_workspace",
+      "hosted_domain": "HOSTED_DOMAIN",
+      "client_id": "CLIENT_ID.apps.googleusercontent.com"
+    }
+  },
+  "dispatch": { "...": "as before" }
+}
+```
+
+- `secondary_availability_zone` differs from `availability_zone`, and
+  `secondary_public_subnet_cidr` lies inside `vpc_cidr`, clear of
+  `public_subnet_cidr`.
+- `domain_name` and `hosted_domain` are lowercase.
+- `allowed_cidrs` is optional. Set, the load balancer admits those sources
+  alone, each written as its network address and never `/0`; the browser that
+  signs in must be among them too, since Google returns it to
+  `https://DOMAIN/oauth/callback`. Leave it out for a team that works from
+  anywhere.
+- `client_secret_secret` is left out: the next step sets it.
+
+([examples/factory-public-foreman.json](examples/factory-public-foreman.json)
+is a whole factory.json declaring one.)
+
+```bash
+fffactory validate
+```
+
+**Done when** validate lists only
+``foreman.public.identity.client_secret_secret: store it with `fffactory secret set foreman-google-client` ``.
+
+**Otherwise:** each `path: message` names the field and the rule it breaks,
+such as a certificate in another Region or account.
+
+### Store the client secret
+
+**Actor:** human: the value is typed at a hidden prompt.
+**Spec:** [secrets §The public foreman's Google client](docs/specs/secrets.md#the-public-foremans-google-client).
+
+```bash
+fffactory secret set foreman-google-client --profile NAME
+fffactory validate
+```
+
+It stores the client secret as `FACTORY_ID/foreman-google-client` and writes
+its ARN into `foreman.public.identity.client_secret_secret`. The foreman reads
+it at start with the hosts' instance role; it never reaches factory.json, a
+plan or a log. To rotate it later, run the same command, then plan and apply:
+the foreman reads the new value only when apply restarts it.
+
+**Done when** validate prints `Complete: nothing further is needed.`
+
+### Plan and apply
+
+**Actor:** human at a terminal, or an agent after the operator approved the
+saved plan. **Spec:** [plan and apply](docs/specs/plan-apply.md).
+
+```bash
+fffactory plan --profile NAME
+fffactory apply --plan-id ID --profile NAME
+```
+
+Review the plan: the infrastructure creates the second subnet `FACTORY_ID-public-2`,
+the load balancer `FACTORY_ID-foreman` with its HTTPS listener, target group
+and security group, the WAF web ACL `FACTORY_ID-foreman`, the hosts' security
+group rule admitting port 6769 from the load balancer alone, and the hosts'
+read policy gaining the client secret; the foreman's host gets a new host
+configuration. Apply installs it, and the foreman's install step checks
+`/health` on both its listeners: the tailnet one, and the public one on the
+host's private address, port 6769.
+
+**Done when** apply exits 0 and its `Result` shows the endpoint after the
+infrastructure, with the CNAME to create in its Next block:
+
+```text
+    Infrastructure     applied: matches factory.json
+    Public foreman     DOMAIN · CNAME target FACTORY_ID-foreman-1234567890.REGION.elb.amazonaws.com
+  …
+── Next ─────────────────────────────────────────────
+  Point a CNAME record for DOMAIN at FACTORY_ID-foreman-1234567890.REGION.elb.amazonaws.com, unless one already does: fffactory never reads or changes DNS.
+```
+
+`fffactory status` shows the same as its foreman's `Public:` line, read from
+the factory's Terraform outputs.
+
+**Otherwise:** a Terraform failure names its diagnostics file
+([plan and apply §Failure](docs/specs/plan-apply.md#failure)); a certificate
+not yet issued is one cause. `CNAME target unknown (REASON)` means apply could
+not read the outputs; `fffactory status` reads them again.
+
+### Point the domain at the load balancer
+
+**Actor:** human, in `DOMAIN`'s DNS zone.
+
+Create a CNAME record for `DOMAIN` whose value is the CNAME target apply and
+status print. A zone apex cannot hold a CNAME: there, use your DNS provider's
+alias to the load balancer instead. fffactory never checks DNS, so apply and
+status ask for the record every time.
+
+**Done when** the foreman answers through the name, which needs no sign-in:
+
+```bash
+curl -sS https://DOMAIN/.well-known/oauth-protected-resource/mcp
+```
+
+prints its protected-resource metadata, a JSON document whose `resource` is
+`https://DOMAIN/mcp`: the certificate, the load balancer, the WAF and the
+foreman's public listener all answered.
+
+**Otherwise:** a name that does not resolve, or still resolves elsewhere,
+needs the record or time for it to spread; a TLS error means the certificate
+does not cover `DOMAIN`; `403` with no JSON body is the WAF refusing the
+source, outside `allowed_cidrs`; `502` or `503` means the load balancer cannot
+reach the foreman: check its service with `fffactory status`.
+
+### Connect Claude Code
+
+**Actor:** human, as a user of `HOSTED_DOMAIN`.
+
+```bash
+claude mcp add --transport http foreman https://DOMAIN/mcp
+```
+
+Then, in Claude Code, run `/mcp`, choose `foreman` and authenticate. The
+browser opens the foreman's consent page, then Google's sign-in; sign in with
+an account of `HOSTED_DOMAIN`. Claude Code registers itself with the foreman,
+which accepts redirects to `http://localhost:*` and `http://127.0.0.1:*`
+alone, as Claude Code's own listener is.
+
+**Done when** Claude Code lists `runs_across_workers`, `stuck_agents` and
+`dispatch_status`, and `runs_across_workers` answers every worker.
+
+**Otherwise:**
+
+- Google says `redirect_uri_mismatch`: the client's redirect URI is not
+  exactly `https://DOMAIN/oauth/callback`.
+- Google says the app can only be used within its organization: the account
+  is not in the client's organization, as the Internal client intends.
+- HTTP 403 with `a personal Google account is refused; the foreman answers its
+  Workspace's only`, `an account outside the factory's Google Workspace is
+  refused` or `an account without an email Google has verified is refused`:
+  sign in with a verified account of `HOSTED_DOMAIN`.
+- HTTP 401 with `the request is not signed in, or its sign-in has ended`, after
+  it worked: sign-ins live in the foreman's memory, so every apply that
+  restarts it signs everyone out. Authenticate again with `/mcp`.
+
+### Checks for the first live factory
+
+Parts of the public foreman are proven only against a mock of Google and a
+static check of the Terraform: each is marked `@unverified-intent` in its spec.
+On the first live factory, run each check below; once all pass, clear the
+markers and record [decision 0004](docs/decisions/0004-public-foreman.md)'s
+acceptance in the same change. The web ACL's metrics and sampled requests are
+in the AWS WAF console, under the factory's Region, web ACL
+`FACTORY_ID-foreman`, each rule's metric named `FACTORY_ID-foreman-RULE`.
+
+| Check | How | Clears |
+| --- | --- | --- |
+| The managed rule groups pass real MCP and OAuth traffic, the common rule set's 8 KB body rule (`SizeRestrictions_BODY`) among them, its two remote-file-inclusion rules only counted | Through a whole sign-in and a session of each tool, no request of yours is blocked by `ip-reputation`, `known-bad-inputs` or `common` in the sampled requests; `GenericRFI_QUERYARGUMENTS` and `GenericRFI_BODY` show only as counted | The `@unverified-intent` of [provisioning §A public foreman's front door](docs/specs/provisioning.md#a-public-foremans-front-door) |
+| The rate limit, 1000 requests in 5 minutes per source, fits a real client | The same session's requests stay well under it, and `rate-limit` blocks none of them | The same marker |
+| fastmcp's pings keep a session's stream open through the load balancer's 240 s idle timeout | Leave Claude Code connected and idle for more than 5 minutes, then call `dispatch_status`: it answers without a reconnect, a sign-in or a `502` or `504` | The same marker |
+| Google accepts `https://DOMAIN/oauth/callback` | The sign-in returns to Claude Code with no `redirect_uri_mismatch` | The `@unverified-intent` of [foreman §Google Workspace identity](docs/specs/foreman.md#google-workspace-identity) |
+| An Internal client's ID token carries `hd` and `email_verified` as fastmcp copies them | An account of `HOSTED_DOMAIN` signs in and lists the seven tools | The same marker, and decision 0004's acceptance |
+| An account outside the domain is refused | A personal Google account, and one of another Workspace if you have one, cannot list the tools: Google refuses it, or the foreman answers 403 with its refusal | Decision 0004's acceptance |
+
+### A public foreman's host
+
+`fffactory worker terminate` refuses the foreman's host while the foreman is
+public: move `foreman.host`, or take out `foreman.public`, and apply first
+([worker lifecycle §Terminate (remove)](docs/specs/worker-lifecycle.md#terminate-remove)).
+`fffactory teardown` destroys the front door with the factory; the DNS record,
+the certificate and the Google OAuth client are yours to remove.
 
 ## Operating after onboarding
 

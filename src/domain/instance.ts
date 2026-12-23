@@ -8,6 +8,7 @@ import {
   isRecord,
   itemPath,
   literal,
+  nonEmptyArrayOf,
   nonEmptyText,
   object,
   pattern,
@@ -112,11 +113,39 @@ export interface Host {
 }
 
 /**
+ * Who may sign in to a public foreman (`docs/decisions/0004-public-foreman.md`): one Google
+ * Workspace, by its hosted domain, through the client's own OAuth client. `kind` names the
+ * provider; another is added by a release, with no new schema version.
+ */
+export interface ForemanIdentity {
+  readonly kind: "google_workspace";
+  readonly hosted_domain: string;
+  readonly client_id: string;
+  /** Required for completeness; `fffactory secret set foreman-google-client` sets it. */
+  readonly client_secret_secret?: SecretReference;
+}
+
+/**
+ * A foreman reachable from the internet behind the factory's own load balancer
+ * (`docs/specs/instance-configuration.md` §Public foreman): the name it is reached by, the ACM
+ * certificate that name is served with, the sources admitted, every one when absent, and who may
+ * sign in. It needs the second public subnet, `network.secondary_*`.
+ */
+export interface PublicForeman {
+  readonly domain_name: string;
+  readonly certificate_arn: string;
+  readonly allowed_cidrs?: readonly string[];
+  readonly identity: ForemanIdentity;
+}
+
+/**
  * The factory's one foreman (`docs/specs/foreman.md` §Placement): the declared host it is placed
- * on, and the dispatch settings it runs there.
+ * on, whether it is public, and the dispatch settings it runs there.
  */
 export interface Foreman {
   readonly host: HostKey;
+  /** Absent, the foreman is reached on the tailnet alone. */
+  readonly public?: PublicForeman;
   readonly dispatch?: DispatchSettings;
 }
 
@@ -145,6 +174,9 @@ export interface FactoryInstance {
     readonly vpc_cidr?: string;
     readonly public_subnet_cidr?: string;
     readonly availability_zone?: string;
+    /** The second public subnet's, set together, which a public foreman's load balancer needs. */
+    readonly secondary_availability_zone?: string;
+    readonly secondary_public_subnet_cidr?: string;
   };
   readonly tailscale?: {
     readonly tag?: string;
@@ -187,6 +219,34 @@ const isAccountId = (value: string) => ACCOUNT_IDS.includes(value);
 const OCTET = String.raw`(25[0-5]|2[0-4]\d|1\d\d|0?\d?\d)`;
 /** Same rule as the schema's CIDR pattern: octets 0-255, prefix 0-32 without a leading zero. */
 const IPV4_CIDR = new RegExp(String.raw`^(${OCTET}\.){3}${OCTET}/(3[0-2]|[12]?\d)$`);
+const IPV4_CIDR_MESSAGE = "must be an IPv4 CIDR block";
+const AVAILABILITY_ZONE = /^[a-z]{2}(-[a-z]+)+-\d+[a-z]$/;
+/**
+ * A lowercase DNS name of two or more labels, at most 253 characters, each label 1-63 letters,
+ * digits and inner hyphens, the last starting with a letter, so never an IPv4 address.
+ */
+const DOMAIN_NAME =
+  /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** Whether `value` is a DNS name by factory.json's rule for `foreman.public.domain_name`. */
+export const isDomainName = (value: string): boolean => DOMAIN_NAME.test(value);
+const ACM_CERTIFICATE_ARN =
+  /^arn:aws[a-z-]*:acm:[a-z0-9-]+:\d{12}:certificate\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const GOOGLE_CLIENT_ID = /^[A-Za-z0-9-]+\.apps\.googleusercontent\.com$/;
+
+/** A well-formed IPv4 CIDR block's first and last addresses, as numbers. */
+function cidrRange(block: string): { readonly first: number; readonly last: number } {
+  const [address = "", prefix = ""] = block.split("/");
+  const value = address.split(".").reduce((sum, octet) => sum * 256 + Number(octet), 0);
+  const size = 2 ** (32 - Number(prefix));
+  const first = value - (value % size);
+  return { first, last: first + size - 1 };
+}
+
+type AddressRange = ReturnType<typeof cidrRange>;
+const within = (inner: AddressRange, outer: AddressRange) =>
+  inner.first >= outer.first && inner.last <= outer.last;
+const overlaps = (a: AddressRange, b: AddressRange) => a.first <= b.last && b.first <= a.last;
 
 /** A checkout path relative to the repository root: no empty, `.` or `..` segment, nothing to escape it. */
 export function isCheckoutPath(value: string): boolean {
@@ -317,9 +377,143 @@ export function readDispatchSettings(value: unknown): DispatchSettings | undefin
   return canonicalDispatchSettings(value as DispatchSettings);
 }
 
-const foremanRule = object({ host: pattern(HOST_KEY, HOST_KEY_MESSAGE), dispatch: dispatchRule }, [
-  "host",
-]);
+/**
+ * A public foreman's identity: `google_workspace` alone today, an adapter compiled into the
+ * release; its client secret is a reference, set by `secret set`, so not required here.
+ */
+const identityRule = object(
+  {
+    kind: text((value) => value === "google_workspace", "must be google_workspace"),
+    hosted_domain: pattern(DOMAIN_NAME, "must be a domain name like example.com"),
+    client_id: pattern(
+      GOOGLE_CLIENT_ID,
+      "must be a Google OAuth client ID ending in .apps.googleusercontent.com",
+    ),
+    client_secret_secret: secretReference,
+  },
+  ["kind", "hosted_domain", "client_id"],
+);
+
+const domainNameRule = pattern(DOMAIN_NAME, "must be a domain name like foreman.example.com");
+/** A well-formed IPv4 CIDR block's network address, in dotted decimal without leading zeros. */
+function networkAddress(block: string): string {
+  const { first } = cidrRange(block);
+  return [24, 16, 8, 0].map((shift) => Math.floor(first / 2 ** shift) % 256).join(".");
+}
+
+/**
+ * An admitted source: an IPv4 CIDR block, prefix /1 or longer, since AWS WAF's IP sets refuse /0,
+ * written as its network address, host bits zero and no leading zeros, since the hosts' ingress
+ * rule refuses any other at plan; absent `allowed_cidrs` admits every source.
+ */
+const admittedSourceRule: Rule = (value, path, issues) => {
+  const before = issues.length;
+  pattern(IPV4_CIDR, IPV4_CIDR_MESSAGE)(value, path, issues);
+  if (issues.length > before) return;
+  const block = value as string;
+  if (block.endsWith("/0"))
+    issues.push({
+      path,
+      message: "must have a prefix of at least /1: leave allowed_cidrs out to admit every source",
+    });
+  else if (block.split("/")[0] !== networkAddress(block))
+    issues.push({
+      path,
+      message: "must be written as its network address: host bits zero, no leading zeros",
+    });
+};
+const allowedCidrsRule = nonEmptyArrayOf(
+  admittedSourceRule,
+  "must list at least one IPv4 CIDR block",
+);
+
+/** `foreman.public`'s rule. Absent `allowed_cidrs` admits every source; an empty one would admit none. */
+const publicForemanRule = object(
+  {
+    domain_name: domainNameRule,
+    certificate_arn: pattern(ACM_CERTIFICATE_ARN, "must be an ACM certificate ARN"),
+    allowed_cidrs: allowedCidrsRule,
+    identity: identityRule,
+  },
+  ["domain_name", "certificate_arn", "identity"],
+);
+
+/** What its host is told of it (`PublicSettings`), by the same rules: a certificate is no field. */
+const publicSettingsRule = object(
+  { domain_name: domainNameRule, allowed_cidrs: allowedCidrsRule, identity: identityRule },
+  ["domain_name", "identity"],
+);
+
+/**
+ * What a public foreman's host is told of it (`docs/specs/foreman.md` §What the foreman is told):
+ * all factory.json declares but `certificate_arn`, which the load balancer alone serves.
+ */
+export type PublicSettings = Omit<PublicForeman, "certificate_arn">;
+
+/**
+ * A public foreman's settings in factory.json's field order, the certificate and anything else
+ * left out, and nothing absent defaulted: what the host projection and the foreman's configuration
+ * carry, so their text is canonical.
+ */
+export function canonicalPublicSettings({
+  domain_name,
+  allowed_cidrs,
+  identity: { kind, hosted_domain, client_id, client_secret_secret },
+}: PublicSettings): PublicSettings {
+  return {
+    domain_name,
+    ...(allowed_cidrs === undefined ? {} : { allowed_cidrs: [...allowed_cidrs] }),
+    identity: {
+      kind,
+      hosted_domain,
+      client_id,
+      ...(client_secret_secret === undefined ? {} : { client_secret_secret }),
+    },
+  };
+}
+
+/**
+ * `value` read as a public foreman's settings by factory.json's own rules, canonical
+ * (`canonicalPublicSettings`); undefined unless it passes, a certificate among them included, for
+ * the documents that carry them on (the host projection, the foreman's configuration).
+ */
+export function readPublicSettings(value: unknown): PublicSettings | undefined {
+  const issues: Issue[] = [];
+  publicSettingsRule(value, ROOT, issues);
+  if (issues.length > 0) return undefined;
+  return canonicalPublicSettings(value as PublicSettings);
+}
+
+const foremanRule = object(
+  {
+    host: pattern(HOST_KEY, HOST_KEY_MESSAGE),
+    public: publicForemanRule,
+    dispatch: dispatchRule,
+  },
+  ["host"],
+);
+
+/** The second public subnet's fields, set together, in factory.json's order. */
+const SECONDARY_SUBNET_FIELDS = [
+  "secondary_availability_zone",
+  "secondary_public_subnet_cidr",
+] as const;
+
+/** `network`'s fields every schema version has. */
+const NETWORK_FIELDS: Readonly<Record<string, Rule>> = {
+  vpc_cidr: pattern(IPV4_CIDR, IPV4_CIDR_MESSAGE),
+  public_subnet_cidr: pattern(IPV4_CIDR, IPV4_CIDR_MESSAGE),
+  availability_zone: pattern(AVAILABILITY_ZONE, "must be an availability zone like us-east-1a"),
+};
+
+/** The second public subnet's rules: version 2's alone, with the foreman it serves. */
+const SECONDARY_NETWORK_FIELDS: Readonly<Record<string, Rule>> = {
+  secondary_availability_zone: pattern(
+    AVAILABILITY_ZONE,
+    "must be an availability zone like us-east-1b",
+  ),
+  secondary_public_subnet_cidr: pattern(IPV4_CIDR, IPV4_CIDR_MESSAGE),
+};
 
 const repositoryRule = object(
   {
@@ -369,7 +563,10 @@ export interface SchemaRule {
    * The fields a host holds beyond those both versions share: version 1's `dispatch`, 2's `lanes`.
    */
   readonly hostFields: Readonly<Record<string, Rule>>;
-  /** Whether `foreman` is a field: version 2's alone. */
+  /**
+   * Whether `foreman` is a field, and with it the second public subnet a public foreman needs,
+   * `network.secondary_*`: version 2's alone.
+   */
   readonly foreman: boolean;
   /** Whether a host places each repository at most once: version 2's alone. */
   readonly placesOnce: boolean;
@@ -400,12 +597,8 @@ function documentRuleOf(schema: SchemaRule): Rule {
       }),
       log_archive: object({ enabled: boolean }, ["enabled"]),
       network: object({
-        vpc_cidr: pattern(IPV4_CIDR, "must be an IPv4 CIDR block"),
-        public_subnet_cidr: pattern(IPV4_CIDR, "must be an IPv4 CIDR block"),
-        availability_zone: pattern(
-          /^[a-z]{2}(-[a-z]+)+-\d+[a-z]$/,
-          "must be an availability zone like us-east-1a",
-        ),
+        ...NETWORK_FIELDS,
+        ...(schema.foreman ? SECONDARY_NETWORK_FIELDS : {}),
       }),
       tailscale: object({
         tag: pattern(/^tag:[A-Za-z][A-Za-z0-9-]*$/, "must be a Tailscale tag like tag:factory"),
@@ -600,10 +793,69 @@ function checkLogArchiveName(document: Record<string, unknown>, issues: Issue[])
   });
 }
 
-/** A field of one of the document's objects, or undefined. */
-function nested(document: Record<string, unknown>, parent: string, field: string): unknown {
-  const value = document[parent];
-  return isRecord(value) ? value[field] : undefined;
+/** A field of the document's nested objects, by the fields leading to it, or undefined. */
+function nested(document: Record<string, unknown>, ...path: readonly string[]): unknown {
+  let value: unknown = document;
+  for (const field of path) value = isRecord(value) ? value[field] : undefined;
+  return value;
+}
+
+const TWO_ZONES = "needs subnets in two availability zones";
+
+/** Whether `value` is a string `expression` accepts. */
+const wellFormed = (value: unknown, expression: RegExp): value is string =>
+  typeof value === "string" && expression.test(value);
+
+const networkPath = (field: string) => fieldPath("network", field);
+
+/**
+ * The second public subnet (`docs/specs/instance-configuration.md` §Public foreman): its fields
+ * set together, both required by a public foreman, whose load balancer needs subnets in two
+ * zones; its zone not the first subnet's, and its block inside the VPC's and clear of the first
+ * subnet's, each compared once both sides are well formed. Messages name fields, never values.
+ */
+function checkSecondarySubnet(document: Record<string, unknown>, issues: Issue[]): void {
+  const network = isRecord(document.network) ? document.network : {};
+  const declared = SECONDARY_SUBNET_FIELDS.filter((field) => network[field] !== undefined);
+  if (declared.length === 0 && isRecord(nested(document, "foreman", "public")))
+    for (const field of SECONDARY_SUBNET_FIELDS)
+      issues.push({
+        path: networkPath(field),
+        message: `is required for a public foreman, foreman.public: its load balancer ${TWO_ZONES}`,
+      });
+  const [present] = declared;
+  if (declared.length === 1 && present !== undefined)
+    for (const field of SECONDARY_SUBNET_FIELDS.filter((field) => field !== present))
+      issues.push({
+        path: networkPath(field),
+        message: `is required with ${networkPath(present)}`,
+      });
+  checkSecondaryZone(network, issues);
+  checkSecondaryBlock(network, issues);
+}
+
+/** The second subnet's zone is not the first's: its load balancer needs two. */
+function checkSecondaryZone(network: Record<string, unknown>, issues: Issue[]): void {
+  const zone = network.secondary_availability_zone;
+  if (wellFormed(zone, AVAILABILITY_ZONE) && zone === network.availability_zone)
+    issues.push({
+      path: networkPath("secondary_availability_zone"),
+      message: `must differ from network.availability_zone: a load balancer ${TWO_ZONES}`,
+    });
+}
+
+/** The second subnet's block lies inside the VPC's, and, once it does, clear of the first subnet's. */
+function checkSecondaryBlock(network: Record<string, unknown>, issues: Issue[]): void {
+  const block = network.secondary_public_subnet_cidr;
+  if (!wellFormed(block, IPV4_CIDR)) return;
+  const path = networkPath("secondary_public_subnet_cidr");
+  const range = cidrRange(block);
+  const vpc = network.vpc_cidr;
+  const first = network.public_subnet_cidr;
+  if (wellFormed(vpc, IPV4_CIDR) && !within(range, cidrRange(vpc)))
+    issues.push({ path, message: "must be inside network.vpc_cidr" });
+  else if (wellFormed(first, IPV4_CIDR) && overlaps(range, cidrRange(first)))
+    issues.push({ path, message: "must not overlap network.public_subnet_cidr" });
 }
 
 /** Every secret field that holds a well-formed ARN, by field path. */
@@ -624,27 +876,52 @@ function secretFields(document: Record<string, unknown>): { path: string; arn: s
       const path = fieldPath(itemPath("hosts", index), "paseo_password_secret");
       fields.push({ path, arn: host.paseo_password_secret });
     });
+  fields.push({
+    path: "foreman.public.identity.client_secret_secret",
+    arn: nested(document, "foreman", "public", "identity", "client_secret_secret"),
+  });
   return fields.flatMap(({ path, arn }) =>
     typeof arn === "string" && SECRET_ARN.test(arn) ? [{ path, arn }] : [],
   );
 }
 
 /**
+ * Each ARN in `fields` names the factory's own Region and account, once `aws` declares them well
+ * formed; `what` the ARN names. Messages name the field, never the ARN.
+ */
+function checkFactoryOwn(
+  document: Record<string, unknown>,
+  fields: readonly { readonly path: string; readonly arn: string }[],
+  what: string,
+  issues: Issue[],
+): void {
+  const region = nested(document, "aws", "region");
+  const account = nested(document, "aws", "account_id");
+  for (const { path, arn } of fields) {
+    const [, , , arnRegion, arnAccount] = arn.split(":");
+    if (wellFormed(region, REGION) && arnRegion !== region)
+      issues.push({ path, message: `must be a ${what} in the factory Region, aws.region` });
+    if (wellFormed(account, ACCOUNT_ID) && arnAccount !== account)
+      issues.push({ path, message: `must be a ${what} in the factory account, aws.account_id` });
+  }
+}
+
+/**
  * Every secret lives in the factory's own Region and account: first boot reads the Tailscale
  * key in the factory Region, and the host role has no access to another account. The
  * operator-only admin client follows the same rule, so every secret is the factory's own.
- * Messages name the field, never the ARN.
+ * So does a public foreman's certificate: its load balancer, in the factory, serves it.
  */
-function checkSecretPlacement(document: Record<string, unknown>, issues: Issue[]): void {
-  const region = nested(document, "aws", "region");
-  const account = nested(document, "aws", "account_id");
-  for (const { path, arn } of secretFields(document)) {
-    const [, , , arnRegion, arnAccount] = arn.split(":");
-    if (typeof region === "string" && REGION.test(region) && arnRegion !== region)
-      issues.push({ path, message: "must be a secret in the factory Region, aws.region" });
-    if (typeof account === "string" && ACCOUNT_ID.test(account) && arnAccount !== account)
-      issues.push({ path, message: "must be a secret in the factory account, aws.account_id" });
-  }
+function checkPlacements(document: Record<string, unknown>, issues: Issue[]): void {
+  checkFactoryOwn(document, secretFields(document), "secret", issues);
+  const certificate = nested(document, "foreman", "public", "certificate_arn");
+  if (wellFormed(certificate, ACM_CERTIFICATE_ARN))
+    checkFactoryOwn(
+      document,
+      [{ path: "foreman.public.certificate_arn", arn: certificate }],
+      "certificate",
+      issues,
+    );
 }
 
 /** An account whose credential factory.json's reference delivers to one host. */
@@ -690,9 +967,10 @@ export function documentIssues(schema: SchemaRule): (document: unknown) => Issue
       checkHosts(document, declared, schema, issues);
       checkStateBucket(document, issues);
       checkStateBucketNotArchive(document, issues);
-      checkSecretPlacement(document, issues);
+      checkPlacements(document, issues);
       checkLogArchiveRegion(document, issues);
       checkLogArchiveName(document, issues);
+      if (schema.foreman) checkSecondarySubnet(document, issues);
     }
     return issues;
   };
@@ -769,6 +1047,18 @@ function missingHostFields(hosts: readonly Host[] | undefined): MissingField[] {
   );
 }
 
+/** A public foreman signs no one in without its Google OAuth client's secret, which `secret set` stores. */
+function missingPublicForemanFields(foreman: Foreman | undefined): MissingField[] {
+  const identity = foreman?.public?.identity;
+  if (identity === undefined || identity.client_secret_secret !== undefined) return [];
+  return [
+    {
+      path: "foreman.public.identity.client_secret_secret",
+      command: "fffactory secret set foreman-google-client",
+    },
+  ];
+}
+
 /** Enabled dispatch needs its interval and every launch setting: no runtime default is ever applied. */
 function missingDispatchFields(foreman: Foreman | undefined): MissingField[] {
   const dispatch = foreman?.dispatch;
@@ -798,6 +1088,7 @@ export function assessCompleteness(instance: FactoryInstance): CompletenessRepor
       ([path]) => ({ path }),
     ),
     ...missingHostFields(instance.hosts),
+    ...missingPublicForemanFields(instance.foreman),
     ...missingDispatchFields(instance.foreman),
   ];
   return {

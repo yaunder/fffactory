@@ -9,8 +9,9 @@ Shipped in the release bundle and run only by the managed Terraform through the
   version, regenerate it with the managed Terraform:
   `terraform providers lock -platform=linux_amd64 -platform=darwin_arm64`.
 - Root variables are exactly what `src/application/project-terraform-inputs.ts` projects
-  from factory.json, and have no defaults. `tests/assets/terraform/guardrails.test.ts`
-  checks both.
+  from factory.json, and have no defaults but `null`, for a section the projection leaves out
+  when factory.json does not declare it (`public_foreman` alone), so a factory without it
+  keeps its inputs byte for byte. `tests/assets/terraform/guardrails.test.ts` checks both.
 - Every name is a template starting with `${var.factory_id}-`, and every resource type is
   classified in `NAMED_RESOURCES` (`src/infrastructure/terraform/resource-names.ts`).
 - Every root module, and only a root module, configures the AWS provider; its
@@ -31,6 +32,10 @@ Shipped in the release bundle and run only by the managed Terraform through the
   `$${aws:userid}` prefix, tag-conditioned, and a Deny without `If-None-Match`. Hosts get no
   other mutation, and never read, list or delete on the archive; `just terraform-check` asserts
   the exact statements.
+- Security group, security group rule and WAF descriptions are literals in the characters AWS
+  accepts there (no apostrophe: "public foreman", never "foreman's"), checked by
+  `guardrails.test.ts`; AWS refuses others only at apply. Never change a shipped resource's
+  description: it replaces the resource.
 - No `dynamic` blocks in resources or policy documents: the guardrails cannot read them.
   Tag keys are plain literals, never templates. No symbolic links.
 - Top-level blocks are only `terraform`, `provider`, `variable`, `output`, `locals`,
@@ -45,6 +50,16 @@ Shipped in the release bundle and run only by the managed Terraform through the
   only while the archive is missing, and apply applies it before the factory root. Its settings
   cannot change once created (`TODO(re-evaluate when retention or bucket settings must change)`
   in `archive/main.tf`).
+- A public foreman's front door (`modules/foreman-endpoint`, the second subnet in `network`,
+  the hosts' one ingress rule in `hosts`, the client secret in the hosts' read policy) exists
+  only while `var.public_foreman` is not null, every part counted on it: without it the factory
+  plans exactly what it did. The hosts' security group admits nothing else, and that only from
+  the load balancer's group; one HTTPS listener on 443 with a pinned TLS policy, no port 80;
+  the web ACL always associated, overriding to `count` only the common rule set's
+  `GenericRFI_QUERYARGUMENTS` and `GenericRFI_BODY` (an OAuth loopback `redirect_uri`); the idle
+  timeout `FOREMAN_ENDPOINT_IDLE_TIMEOUT_S`, below the foreman's keep-alive. `guardrails.test.ts` and `just terraform-check` assert each
+  (`docs/specs/provisioning.md` §A public foreman's front door). The foreman's public port is
+  the root's `local.foreman_public_port`, `FOREMAN_PUBLIC_PORT`'s value.
 - `hosts` may be empty: a factory whose last host `fffactory worker terminate` removed keeps
   its network, state and host identity, whose policy then allows only the Tailscale enrollment
   key and the factory-wide credential references (`credential_secret_arns`). No validation may require a host; `guardrails.test.ts` checks it and

@@ -7,6 +7,7 @@
  * `host/foreman-step.ts` writes them.
  */
 import {
+  type ConfiguredPublic,
   type ConfiguredTarget,
   FOREMAN_SERVICE,
   type ForemanConfiguration,
@@ -182,10 +183,12 @@ export type ForemanInstallation =
   | { readonly kind: "unconfigurable"; readonly reason: string };
 
 /**
- * The foreman's configuration for the projection's host: its placement, its dispatch settings, the
- * repositories placed and its targets, exactly as the projection tells it; absent without the
- * projection's `foreman`. Only one the foreman itself would read back (`parseForemanConfiguration`)
- * is made, and a target without lanes, whose slots the foreman could not show, makes none.
+ * The foreman's configuration for the projection's host: its placement, its public settings while
+ * it has them, its dispatch settings, the repositories placed and its targets, exactly as the
+ * projection tells it; absent without the projection's `foreman`. Only one the foreman itself would
+ * read back (`parseForemanConfiguration`) is made: a target without lanes, whose slots the foreman
+ * could not show, makes none, and nor does a public identity without its client secret's
+ * reference, with which the foreman could sign no one in.
  */
 export function foremanConfigurationOf(
   projection: Pick<HostProjection, "factory_id" | "host_key" | "foreman">,
@@ -199,10 +202,14 @@ export function foremanConfigurationOf(
       return { kind: "unconfigurable", reason: `the foreman's target ${target.key} has no lanes` };
     targets.push({ ...target, lanes });
   }
+  const settings = configuredPublic(foreman.public);
+  if (settings === null)
+    return { kind: "unconfigurable", reason: "the foreman's public identity has no client secret" };
   const configuration: ForemanConfiguration = {
     protocol_version: HOST_PROTOCOL_VERSION,
     factory_id: projection.factory_id,
     host_key: projection.host_key,
+    ...(settings === undefined ? {} : { public: settings }),
     dispatch: foreman.dispatch,
     repositories: foreman.repositories,
     targets,
@@ -214,4 +221,18 @@ export function foremanConfigurationOf(
       reason: `the foreman's configuration would be invalid: ${read.kind === "invalid" ? read.problem : "its protocol version is not supported"}`,
     };
   return { kind: "configured", configuration: read.document };
+}
+
+/**
+ * A public foreman's settings as the foreman is configured with them: undefined without any, null
+ * when its identity has no client secret's reference.
+ */
+function configuredPublic(
+  settings: NonNullable<HostProjection["foreman"]>["public"],
+): ConfiguredPublic | undefined | null {
+  if (settings === undefined) return undefined;
+  const { identity } = settings;
+  const { client_secret_secret } = identity;
+  if (client_secret_secret === undefined) return null;
+  return { ...settings, identity: { ...identity, client_secret_secret } };
 }

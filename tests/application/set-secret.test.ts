@@ -19,6 +19,30 @@ const DOCUMENT = {
   hosts: [{ key: "builder-1" }],
 };
 
+const IDENTITY = {
+  kind: "google_workspace",
+  hosted_domain: "clientco.example",
+  client_id: "1234-abc.apps.googleusercontent.com",
+};
+
+/** `DOCUMENT` with a public foreman on builder-1, its client secret not yet set. */
+const PUBLIC_DOCUMENT = {
+  ...DOCUMENT,
+  network: {
+    secondary_availability_zone: "eu-west-2b",
+    secondary_public_subnet_cidr: "10.0.2.0/24",
+  },
+  foreman: {
+    host: "builder-1",
+    public: {
+      domain_name: "foreman.clientco.example",
+      certificate_arn:
+        "arn:aws:acm:eu-west-2:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
+      identity: IDENTITY,
+    },
+  },
+};
+
 function files(document: object = DOCUMENT) {
   return new MemoryInstanceStore({ [PATH]: `${JSON.stringify(document, null, 2)}\n` });
 }
@@ -192,6 +216,62 @@ describe("setSecret", () => {
     },
   );
 
+  test("a public foreman's Google client is stored factory-wide, its ARN set in the foreman's identity", async () => {
+    const { deps, store, secrets } = setup({ store: files(PUBLIC_DOCUMENT) });
+    const arn =
+      "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-abcd1234/foreman-google-client-AbCdEf";
+    const result = await setSecret(deps, request({ name: "foreman-google-client" }));
+    expect(result).toMatchObject({ kind: "stored", arn, created: true, reference: "added" });
+    expect(secrets.writes).toEqual([
+      {
+        name: "fff-abcd1234/foreman-google-client",
+        description: "Google OAuth client of the public foreman of factory fff-abcd1234",
+        tags: { "fffactory:factory-id": "fff-abcd1234", "fffactory:managed-by": "fffactory" },
+        region: "eu-west-2",
+        credentials: { source: "chain" },
+        value: VALUE,
+      },
+    ]);
+    const written = store.files[PATH] ?? "";
+    const foreman = PUBLIC_DOCUMENT.foreman;
+    expect(JSON.parse(written)).toEqual({
+      ...PUBLIC_DOCUMENT,
+      foreman: {
+        ...foreman,
+        public: { ...foreman.public, identity: { ...IDENTITY, client_secret_secret: arn } },
+      },
+    });
+    expect(written).not.toContain(VALUE);
+    expect(JSON.stringify(result)).not.toContain(VALUE);
+  });
+
+  test.each([
+    [
+      "a foreman that is not public",
+      DOCUMENT,
+      undefined,
+      "foreman-google-client belongs to a public foreman: declare foreman.public in factory.json first",
+    ],
+    [
+      "a host given",
+      PUBLIC_DOCUMENT,
+      "builder-1",
+      "foreman-google-client belongs to the whole factory and takes no --host",
+    ],
+  ])(
+    "a Google client for %s is refused before reaching AWS",
+    async (_, document, host, message) => {
+      const { deps, identity, secrets, store } = setup({ store: files(document) });
+      expect(await setSecret(deps, request({ name: "foreman-google-client", host }))).toEqual({
+        kind: "refused",
+        message,
+      });
+      expect(identity.requests).toEqual([]);
+      expect(secrets.writes).toEqual([]);
+      expect(store.writes).toEqual([]);
+    },
+  );
+
   test("setting it again stores a new value and leaves factory.json as it is", async () => {
     const { deps, store } = setup();
     await setSecret(deps, request());
@@ -316,6 +396,24 @@ describe("setSecret", () => {
     const result = await setSecret(racing, request());
     expect(result).toMatchObject({ kind: "stored_unreferenced", arn: ARN });
     expect(store.files[PATH]).toBe(invalid);
+  });
+
+  test("a public foreman withdrawn meanwhile keeps factory.json as it is; the ARN is reported", async () => {
+    const { deps, store } = setup({ store: files(PUBLIC_DOCUMENT) });
+    const write = deps.secrets.write;
+    const racing = {
+      ...deps,
+      secrets: {
+        ...deps.secrets,
+        write: async (...args: Parameters<typeof write>) => {
+          store.files[PATH] = `${JSON.stringify(DOCUMENT)}\n`;
+          return write(...args);
+        },
+      },
+    };
+    const result = await setSecret(racing, request({ name: "foreman-google-client" }));
+    expect(result.kind).toBe("stored_unreferenced");
+    expect(store.writes).toEqual([]);
   });
 
   test("a host removed meanwhile keeps factory.json as it is; the ARN is reported", async () => {
