@@ -11,7 +11,7 @@ import {
   foremanEndpointOf,
 } from "../../src/domain/foreman-endpoint";
 
-const DOMAIN = "foreman.clientco.example";
+const DOMAIN = "foreman.example.org";
 const TARGET = "example-foreman-1234567890.us-east-1.elb.amazonaws.com";
 
 describe("a public foreman's endpoint (status §Foreman)", () => {

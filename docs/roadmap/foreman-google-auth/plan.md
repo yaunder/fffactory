@@ -8,8 +8,8 @@
 
 ### Problem statement (confirmed 2026-12-21)
 
-A client team needs to read a factory's foreman MCP while signing in with
-their own company Google Workspace accounts. Today the foreman authorizes
+External users need to read a factory's foreman MCP while signing in with
+the Google Workspace accounts of their hosted domain. Today the foreman authorizes
 every request by tailnet identity alone (`tailnetAuthorization`,
 `src/host/peer-identity.ts`; `docs/specs/foreman.md` §Authorization), and
 that rule is the same for every factory.
@@ -20,7 +20,7 @@ a factory may instead declare Google Workspace sign-in restricted to one
 hosted domain. Adapters ship compiled into the signed release; a factory
 supplies only data (domain, OAuth client ID, a secret reference).
 
-Who benefits: the client team (sign in with the identity their company
+Who benefits: external users (sign in with the identity their hosted domain
 manages and offboards); the operator (per-factory choice without forking).
 
 ### Current state (read before asking)
@@ -56,7 +56,7 @@ manages and offboards); the operator (per-factory choice without forking).
 
 ### Constraints
 
-- The foreman must be reachable publicly, by the client team off our
+- The foreman must be reachable publicly, by external users off our
   tailnet, behind a clearly protected endpoint built from AWS resources the
   factory's Terraform owns (scope change 2026-12-21; supersedes "stay on
   the tailnet").
@@ -107,12 +107,12 @@ operator ──tailnet──▶ foreman host: tailnet IPv4:6768 ─▶ tailnet r
 "foreman": {
   "host": "builder-1",
   "public": {
-    "domain_name": "foreman.clientco.com",
+    "domain_name": "foreman.example.org",
     "certificate_arn": "arn:aws:acm:us-east-1:123456789012:certificate/…",
     "allowed_cidrs": ["203.0.113.0/24"],
     "identity": {
       "kind": "google_workspace",
-      "hosted_domain": "clientco.com",
+      "hosted_domain": "example.org",
       "client_id": "1234-abc.apps.googleusercontent.com",
       "client_secret_secret": "arn:aws:secretsmanager:us-east-1:123456789012:secret:fff-x/foreman-google-client-AbCdEf"
     }

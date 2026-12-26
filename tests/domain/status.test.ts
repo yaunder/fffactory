@@ -545,7 +545,9 @@ describe("the foreman (status §Foreman)", () => {
         reason: "Paseo could not be reached",
       },
     ];
-    expect(foremanStatus(FOREMAN, { kind: "inspected", inspection: inspected(targets) })).toEqual({
+    expect(
+      foremanStatus(FOREMAN, { kind: "inspected", inspection: inspected(targets) }, []),
+    ).toEqual({
       key: KEY,
       hostname: HOSTNAME,
       state: "inspected",
@@ -553,6 +555,7 @@ describe("the foreman (status §Foreman)", () => {
       reason: null,
       targets,
       tick: null,
+      operators: [],
     });
   });
 
@@ -567,9 +570,9 @@ describe("the foreman (status §Foreman)", () => {
       timer: { enabled: true, active: "active", next: "2026-12-13T10:15:03.000Z" },
     };
     const inspection = { ...inspected([]), tick };
-    expect(foremanStatus(FOREMAN, { kind: "inspected", inspection }).tick).toEqual(tick);
+    expect(foremanStatus(FOREMAN, { kind: "inspected", inspection }, []).tick).toEqual(tick);
     expect(
-      foremanStatus(FOREMAN, { kind: "inspected", inspection: inspected([]) }).tick,
+      foremanStatus(FOREMAN, { kind: "inspected", inspection: inspected([]) }, []).tick,
     ).toBeNull();
   });
 
@@ -587,7 +590,7 @@ describe("the foreman (status §Foreman)", () => {
         timer: { enabled: false, active: "failed", next: null },
       },
     };
-    const foreman = foremanStatus(FOREMAN, { kind: "inspected", inspection });
+    const foreman = foremanStatus(FOREMAN, { kind: "inspected", inspection }, []);
     expect(statusReport([check], [], foreman).status).toBe("ready");
   });
 
@@ -597,7 +600,7 @@ describe("the foreman (status §Foreman)", () => {
       { state: "unreadable", reason: "/etc/fffactory/foreman.json is missing" },
       "inactive",
     );
-    expect(foremanStatus(FOREMAN, { kind: "inspected", inspection })).toEqual({
+    expect(foremanStatus(FOREMAN, { kind: "inspected", inspection }, [])).toEqual({
       key: KEY,
       hostname: HOSTNAME,
       state: "inspected",
@@ -605,12 +608,13 @@ describe("the foreman (status §Foreman)", () => {
       reason: "/etc/fffactory/foreman.json is missing",
       targets: null,
       tick: null,
+      operators: [],
     });
   });
 
   test("a foreman not inspected is unknown, never empty", () => {
     expect(
-      foremanStatus(FOREMAN, { kind: "not_read", reason: "SSH could not reach it: timed out" }),
+      foremanStatus(FOREMAN, { kind: "not_read", reason: "SSH could not reach it: timed out" }, []),
     ).toEqual({
       key: KEY,
       hostname: HOSTNAME,
@@ -619,7 +623,21 @@ describe("the foreman (status §Foreman)", () => {
       reason: "SSH could not reach it: timed out",
       targets: null,
       tick: null,
+      operators: [],
     });
+  });
+
+  test("its operators, as factory.json names them, whether or not it was inspected", () => {
+    const operators = ["alice@example.com", "Bob@github"];
+    const read = { kind: "inspected", inspection: inspected([]) } as const;
+    expect(foremanStatus(FOREMAN, read, operators).operators).toEqual(operators);
+    const unread = { kind: "not_read", reason: "its host is stopped" } as const;
+    expect(foremanStatus(FOREMAN, unread, operators).operators).toEqual(operators);
+    // None named: nobody acts through the foreman, which is reported, never judged.
+    const check = ready({ id: "x", title: "X" }, "fine");
+    const unnamed = foremanStatus(FOREMAN, read, []);
+    expect(unnamed.operators).toEqual([]);
+    expect(statusReport([check], [], unnamed).status).toBe("ready");
   });
 
   test("why the foreman's host was not asked: stopped, not inspected, or without a release", () => {
@@ -639,7 +657,7 @@ describe("the foreman (status §Foreman)", () => {
 
   test("the report carries the foreman, null when none is placed, and is never judged by it", () => {
     const check = ready({ id: "x", title: "X" }, "fine");
-    const foreman = foremanStatus(FOREMAN, { kind: "not_read", reason: "its host is stopped" });
+    const foreman = foremanStatus(FOREMAN, { kind: "not_read", reason: "its host is stopped" }, []);
     expect(statusReport([check], []).foreman).toBeNull();
     expect(statusReport([check], [], foreman)).toEqual({
       status: "ready",

@@ -801,12 +801,12 @@ describe("the foreman's host's projection with its targets, both sides (host pro
     foreman: {
       ...foreman,
       public: {
-        domain_name: "foreman.clientco.com",
+        domain_name: "foreman.example.org",
         certificate_arn: CERTIFICATE,
         allowed_cidrs: ["203.0.113.0/24"],
         identity: {
           kind: "google_workspace",
-          hosted_domain: "clientco.com",
+          hosted_domain: "example.org",
           client_id: "1234-abc.apps.googleusercontent.com",
           client_secret_secret: CLIENT_SECRET,
         },

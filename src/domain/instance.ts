@@ -140,12 +140,18 @@ export interface PublicForeman {
 
 /**
  * The factory's one foreman (`docs/specs/foreman.md` §Placement): the declared host it is placed
- * on, whether it is public, and the dispatch settings it runs there.
+ * on, whether it is public, who acts through it, and the dispatch settings it runs there.
  */
 export interface Foreman {
   readonly host: HostKey;
   /** Absent, the foreman is reached on the tailnet alone. */
   readonly public?: PublicForeman;
+  /**
+   * The tailnet logins of the callers the foreman serves as operators (`roleOf`,
+   * [decision 0005](../../docs/decisions/0005-foreman-roles.md)), distinct without case. Absent,
+   * it names none, and nobody acts through the foreman.
+   */
+  readonly operators?: readonly string[];
   readonly dispatch?: DispatchSettings;
 }
 
@@ -484,10 +490,58 @@ export function readPublicSettings(value: unknown): PublicSettings | undefined {
   return canonicalPublicSettings(value as PublicSettings);
 }
 
+/**
+ * A login or email: one token without blanks, at most 320 characters: an operator's tailnet login,
+ * and the action log's caller's.
+ */
+const LOGIN = /^\S{1,320}$/u;
+
+/** Whether `value` is a login by factory.json's rule for `foreman.operators`, the action log's. */
+export const isLogin = (value: string): boolean => LOGIN.test(value);
+
+const loginsRule = nonEmptyArrayOf(
+  text(isLogin, "must be a tailnet login: one token without blanks, at most 320 characters"),
+  "must list at least one tailnet login",
+);
+
+/**
+ * `foreman.operators`' rule: at least one login, none named twice, compared without case. A
+ * duplicate names the entry it repeats by its index: a login is never quoted.
+ */
+const operatorsRule: Rule = (value, path, issues) => {
+  const before = issues.length;
+  loginsRule(value, path, issues);
+  if (issues.length > before) return;
+  const first = new Map<string, number>();
+  (value as string[]).forEach((login, index) => {
+    const folded = login.toLowerCase();
+    const earlier = first.get(folded);
+    if (earlier === undefined) first.set(folded, index);
+    else
+      issues.push({
+        path: itemPath(path, index),
+        message: `duplicates ${itemPath(path, earlier)}: logins compare without case`,
+      });
+  });
+};
+
+/**
+ * `value` read as the foreman's operators by factory.json's own rule, in order; undefined unless
+ * it passes, for the documents that carry them on (the host projection, the foreman's
+ * configuration).
+ */
+export function readOperators(value: unknown): string[] | undefined {
+  const issues: Issue[] = [];
+  operatorsRule(value, ROOT, issues);
+  if (issues.length > 0) return undefined;
+  return [...(value as string[])];
+}
+
 const foremanRule = object(
   {
     host: pattern(HOST_KEY, HOST_KEY_MESSAGE),
     public: publicForemanRule,
+    operators: operatorsRule,
     dispatch: dispatchRule,
   },
   ["host"],

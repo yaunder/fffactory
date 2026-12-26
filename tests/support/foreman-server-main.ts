@@ -9,7 +9,7 @@ import type { ConfiguredPublic } from "../../src/domain/foreman";
 import type { HostKey, Release, SecretReference } from "../../src/domain/instance";
 import { SecretMaterial } from "../../src/domain/secrets";
 import type { ForemanActs } from "../../src/host/foreman-acts";
-import { type ServerStart, startForemanServer } from "../../src/host/foreman-server";
+import { type ReadLog, type ServerStart, startForemanServer } from "../../src/host/foreman-server";
 import { googleSignIn, googleWorkspaceAuthorization } from "../../src/host/google-identity";
 
 const [port, publicPort] = process.argv.slice(2).map(Number);
@@ -24,17 +24,19 @@ const reads = {
     throw new Error("not read");
   },
 };
+/** Every read's line kept nowhere, said written. */
+const log: ReadLog = { now: () => new Date(), append: async () => ({ written: true }) };
 const acts: ForemanActs = {
-  act: async (identity) =>
+  act: async ({ identity }) =>
     identity.login === "operator@example.com"
       ? { outcome: "done", log: { written: true } }
       : { outcome: "refused", reason: "not the operator", log: { written: true } },
 };
 const PUBLIC: ConfiguredPublic = {
-  domain_name: "foreman.clientco.com",
+  domain_name: "foreman.example.org",
   identity: {
     kind: "google_workspace",
-    hosted_domain: "clientco.com",
+    hosted_domain: "example.org",
     client_id: "1234-abc.apps.googleusercontent.com",
     client_secret_secret:
       "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf" as SecretReference,
@@ -51,10 +53,12 @@ exitUnless(
   await startForemanServer({
     reads,
     acts,
+    log,
     authorize: async () => ({
       ok: true,
       identity: { kind: "tailnet", login: "operator@example.com" },
     }),
+    operators: ["operator@example.com"],
     host: "127.0.0.1",
     port: port ?? 0,
     release: "0.0.12" as Release,
@@ -66,7 +70,9 @@ if (publicPort !== undefined) {
     await startForemanServer({
       reads,
       acts,
-      authorize: googleWorkspaceAuthorization(signIn.sessions, "clientco.com"),
+      log,
+      authorize: googleWorkspaceAuthorization(signIn.sessions, "example.org"),
+      operators: ["operator@example.com"],
       host: "127.0.0.2",
       port: publicPort,
       release: "0.0.12" as Release,

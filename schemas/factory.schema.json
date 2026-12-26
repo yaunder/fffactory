@@ -86,7 +86,7 @@
     "repositories": { "type": "array", "items": { "$ref": "#/$defs/repository" } },
     "hosts": { "type": "array", "items": { "$ref": "#/$defs/host" } },
     "foreman": {
-      "description": "The factory's one foreman: the declared host it is placed on, and the dispatch settings it runs there. Absent, dispatch is requested on no host.",
+      "description": "The factory's one foreman: the declared host it is placed on, who acts through it, and the dispatch settings it runs there. Absent, dispatch is requested on no host.",
       "type": "object",
       "additionalProperties": false,
       "required": ["host"],
@@ -97,6 +97,13 @@
           "pattern": "^(?=.{1,32}$)[a-z][a-z0-9]*(-[a-z0-9]+)*$"
         },
         "public": { "$ref": "#/$defs/publicForeman" },
+        "operators": {
+          "description": "The tailnet logins of the callers the foreman serves as operators, every other admitted caller a reader. Distinct without case, which validation alone checks. Absent, nobody acts through the foreman.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^\\S{1,320}$" }
+        },
         "dispatch": { "$ref": "#/$defs/dispatchSettings" }
       }
     }

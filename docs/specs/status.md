@@ -138,9 +138,18 @@ with why, never empty (`foremanUnread`):
 | The foreman's inspection was not had | the CLI side's words, such as `the foreman's inspection exited with status N` |
 | Its configuration was not read | its service's state, and the inspection's reason, such as `/etc/fffactory/foreman.json is missing` |
 
+It shows, too, the foreman's operators as factory.json names them,
+`foreman.operators`, in its order, whether or not the foreman was inspected
+([instance configuration §The foreman's operators](instance-configuration.md#the-foremans-operators)),
+or, when it names none, that none is named and so nobody can act through the
+foreman ([decision 0005](../decisions/0005-foreman-roles.md)). They are
+factory.json's, never the foreman's configuration's: one named since the last
+apply is shown before the foreman serves it, as its host's configuration not
+current says.
+
 The foreman is reported, never judged: it never changes a worker's status, the
 report's status or the exit code, nor does its tick, whatever its outcome, its
-age or its timer's state. A target the foreman cannot read is apply's
+age or its timer's state, nor its operators, none named included. A target the foreman cannot read is apply's
 to fail ([plan and apply §Verifying the foreman](plan-apply.md#verifying-the-foreman)),
 which names the tailnet grant it needs. Without a foreman placed, nothing is
 asked and the report says `none placed`.
@@ -176,12 +185,13 @@ Terraform is never run and nothing of it is shown: the report is what it was.
 ```text
 Foreman: builder-1 · service active · reads 2/2 workers
   Tick: none yet · timer not enabled, inactive, no next run
-  Public: foreman.clientco.example · CNAME target example-foreman-1234567890.us-east-1.elb.amazonaws.com
-  Next: Point a CNAME record for foreman.clientco.example at example-foreman-1234567890.us-east-1.elb.amazonaws.com, unless one already does: fffactory never reads or changes DNS.
+  Operators: none named · nobody can act through the foreman
+  Public: foreman.example.org · CNAME target example-foreman-1234567890.us-east-1.elb.amazonaws.com
+  Next: Point a CNAME record for foreman.example.org at example-foreman-1234567890.us-east-1.elb.amazonaws.com, unless one already does: fffactory never reads or changes DNS.
 ```
 
-The `Public:` line and its `Next:` follow the foreman's other lines, under an
-unknown foreman too.
+The `Public:` line and its `Next:` follow the foreman's other lines, its
+`Operators:` line among them, under an unknown foreman too.
 
 ## Readiness
 
@@ -293,6 +303,7 @@ Workers:
              Agents: 1 working, 2 finished (busy)
 
 Foreman: builder-1 · unknown (its host was not inspected: Offline in the tailnet)
+  Operators: none named · nobody can act through the foreman
 
 Not ready: 1 of 4 entries needs attention.
 ```
@@ -305,14 +316,21 @@ such as `unknown (its release predates fffactory's agent states)`.
 
 After the workers, one `Foreman:` line: its host's key, its service and how
 many of the workers its configuration names it reads; then one `Tick:` line;
-then each worker it cannot read, unknown with why; then, for a public foreman,
-its `Public:` line and what it leaves to do ([§A public foreman](#a-public-foreman)):
+then each worker it cannot read, unknown with why; then one `Operators:` line;
+then, for a public foreman, its `Public:` line and what it leaves to do
+([§A public foreman](#a-public-foreman)):
 
 ```text
 Foreman: builder-1 · service active · reads 1/2 workers
   Tick: last dispatched, finished 2026-12-13T10:00:42.000Z · timer enabled, active, next 2026-12-13T10:15:42.000Z
   builder-2: unknown (Paseo could not be reached)
+  Operators: alice@example.com, bob@github
 ```
+
+The `Operators:` line lists the logins factory.json names, comma-separated,
+in its order, or says `Operators: none named · nobody can act through the
+foreman`; it is shown under an unknown foreman too, since it is
+factory.json's.
 
 The `Tick:` line says the last tick, `last OUTCOME, finished TIME`, `none yet`
 before the first, or `last unknown (REASON)` for a record it cannot read; then
@@ -322,8 +340,8 @@ inspection that does not report the tick, as from a release before it, says
 `Tick: unknown (its inspection does not report the tick)`.
 
 `reads unknown (REASON)` when its configuration was not read, the `Tick:` line
-still under it, and `unknown (REASON)` alone, with no `Tick:` line, when the
-foreman was not inspected ([§Foreman](#foreman)); `Foreman: none placed`
+still under it, and `unknown (REASON)` with no `Tick:` line, its `Operators:`
+line alone under it, when the foreman was not inspected ([§Foreman](#foreman)); `Foreman: none placed`
 without one. It is never counted among the entries that need attention.
 
 A stopped worker is labelled `stopped` and needs no attention; with every other
@@ -338,6 +356,7 @@ entry ready, the last line counts it:
              ...
 
 Foreman: builder-1 · unknown (its host is stopped)
+  Operators: none named · nobody can act through the foreman
 
 Ready: 1 of 2 workers is ready; 1 is stopped.
 ```
@@ -391,7 +410,9 @@ nothing else. Its structure is published as
   `none`, `recorded` or `unreadable`; `outcome`, `started` and `finished`,
   null unless recorded; `reason`, why an unreadable record could not be read,
   else null) and `timer` (`enabled`, true, false or null; `active`; `next`, its
-  next run or null) ([§Foreman](#foreman)); and, only for a public foreman,
+  next run or null) ([§Foreman](#foreman)), and `operators`: the logins
+  factory.json names, in its order, `[]` when it names none; and, only for a
+  public foreman,
   `public`: `domain_name`, `state` (`created`, `not_created` or `unknown`),
   `target`, the load balancer's DNS name, null unless created, and `reason`,
   null unless unknown ([§A public foreman](#a-public-foreman)). Absent
@@ -404,8 +425,9 @@ worker status `stopped` is such an addition
 ([#7](https://github.com/yaunder/fffactory/issues/7)), and so are `activity`
 ([#101](https://github.com/yaunder/fffactory/issues/101)), `foreman`
 ([#201](https://github.com/yaunder/fffactory/issues/201)), its `tick`
-([#218](https://github.com/yaunder/fffactory/issues/218)) and its `public`
-([#243](https://github.com/yaunder/fffactory/issues/243)). Version 2 redefined an
+([#218](https://github.com/yaunder/fffactory/issues/218)), its `public`
+([#243](https://github.com/yaunder/fffactory/issues/243)) and its `operators`
+([#252](https://github.com/yaunder/fffactory/issues/252)). Version 2 redefined an
 enrollment `next_action`'s `login` as nullable, for delivered accounts, and
 dropped the tailnet-policy caveat from its `summary`
 ([#70](https://github.com/yaunder/fffactory/issues/70)). This deliberately
@@ -417,9 +439,11 @@ the report's top-level `status`, whose enum stays `ready`, `not_ready` and
 ### What status never prints
 
 Configuration values other than the factory ID, a key that passed its format
-check, `aws.account_id`, `aws.region` and a public foreman's
+check, `aws.account_id`, `aws.region`, a public foreman's
 `foreman.public.domain_name`, a validated domain name that DNS and its
-certificate publish anyway; the Tailscale tag is named only as
+certificate publish anyway, and `foreman.operators`' logins, which status
+names on purpose: who can act is what the operator reviews
+([§Foreman](#foreman)); the Tailscale tag is named only as
 `tailscale.tag`. Tool output: not `tailscale`'s (it describes other devices),
 not `ssh`'s standard error, not a worker's output that failed to parse. AWS or
 SDK messages. It prints hostnames it derived, instance IDs, EC2 states, release
@@ -435,15 +459,15 @@ output text or standard error, whose diagnostics file it names.
 | Layer | Module | Responsibility |
 | --- | --- | --- |
 | Domain | `src/domain/status.ts` | Machines and the EC2 inventory, worker inspections, facts and verdicts (`WorkerState`, with `stopped`); the inventory checks; `machineVerdict`, `stoppedWorkers`, `poweredDownWorkers` (the resize guard's stopped or stopping workers), `locateWorker`, `readinessVerdict`, `inspectionVerdict`; `SUPPORTED_BASE`, `MIN_AVAILABLE_BYTES`; the report, a stopped worker counted ready. Pure. |
-| Domain | `src/domain/status.ts` | The foreman as status reports it (`ForemanStatus`, `foremanStatus`) and why it was not asked (`foremanUnread`); the report carrying it, never judged by it. Pure. |
+| Domain | `src/domain/status.ts` | The foreman as status reports it (`ForemanStatus`, `foremanStatus`), with the operators factory.json names, and why it was not asked (`foremanUnread`); the report carrying it, never judged by it. Pure. |
 | Domain | `src/domain/control-plane.ts` | `agentActivity`: a worker's agents as status reports them. Pure. |
 | Domain | `src/domain/foreman-endpoint.ts` | A public foreman's endpoint from the factory root's outputs (`ForemanEndpoint`, `foremanEndpointOf`, `endpointUnread`, `FOREMAN_ENDPOINT_OUTPUT`), carried on `ForemanStatus.endpoint`. Pure. |
 | Application | `src/application/foreman-endpoint.ts` | `readForemanEndpoint`: the outputs through `Provisioner.output` at the factory root (`factoryTarget`), a failure the endpoint unknown with why; nothing without a public foreman. Shared with apply. |
-| Application | `src/application/status.ts` | `factoryStatus`: completeness, the account check, the inventories, each worker, its agents read through `readAgents` (`src/application/control-plane.ts`) once dispatch has been, and on the foreman's host the foreman's inspection through `inspectForeman` (`src/application/inspect-foreman.ts`) beside its repositories and dispatch. |
+| Application | `src/application/status.ts` | `factoryStatus`: completeness, the account check, the inventories, each worker, its agents read through `readAgents` (`src/application/control-plane.ts`) once dispatch has been, and on the foreman's host the foreman's inspection through `inspectForeman` (`src/application/inspect-foreman.ts`) beside its repositories and dispatch, with factory.json's `foreman.operators`. |
 | Application | `src/application/inspect-dispatch.ts` | Reads dispatch through the fixed activator operation. |
 | Application | `src/application/machine-inventory.ts` | The `MachineInventorySource` port. |
 | Infrastructure | `src/infrastructure/ec2-inventory.ts` | `ec2MachineInventory` over `DescribeInstances` (AWS SDK for JavaScript v3), paged, within one deadline; also teardown's tagged VPC listing over `DescribeVpcs` ([provisioning §Tagged VPCs](provisioning.md#tagged-vpcs)). |
-| CLI adapter | `src/cli/commands/status.ts` | Arguments, the refusals, the human and JSON reports, the exit code, this release's Terraform tree for a public foreman's outputs (`terraformDirectory`, `src/cli/commands/planning.ts`); the `Agents:` line laid out by `src/cli/presentation/agents.ts`, the `Foreman:` lines and the `Public:` line by `src/cli/presentation/foreman.ts`. |
+| CLI adapter | `src/cli/commands/status.ts` | Arguments, the refusals, the human and JSON reports, the exit code, this release's Terraform tree for a public foreman's outputs (`terraformDirectory`, `src/cli/commands/planning.ts`); the `Agents:` line laid out by `src/cli/presentation/agents.ts`, the `Foreman:` lines, the `Operators:` line and the `Public:` line by `src/cli/presentation/foreman.ts`. |
 
 Tests: `tests/domain/status.test.ts` (every finding and its order, a drifted
 configuration, every install record state, a running one that may still be
@@ -455,7 +479,8 @@ verdict, the workers stopped and those stopped or stopping, the inventory
 checks, the report's status and a stopped worker keeping it ready, the
 foreman inspected, its configuration not read, not inspected, why its host was
 not asked, its tick as its inspection reports it or none from a release before
-it, and the report carrying it unjudged, a failed tick too),
+it, its operators as given whether or not inspected, and the report carrying
+it unjudged, a failed tick and none named too),
 `tests/application/status.test.ts` (a ready factory; a duplicate and a missing
 hostname, and a device without the factory's tag, refused with the next action
 and never connected to; the tag read from factory.json; each worker's
@@ -473,6 +498,8 @@ the foreman inspected on its host beside its repositories and dispatch, a
 target it cannot read unknown with why and the report still ready, none placed
 and no host asked, its host offline, stopped or without a release reading
 unknown and never asked, and an inspection not had unknown in fffactory's words;
+the foreman's operators factory.json's, its host reached or not, none named
+`[]`, the report still ready;
 a public foreman's endpoint read once from the factory root's outputs at the
 state bucket, created, not created yet, and unknown with why and its
 diagnostics file, or with its Terraform tree unmaterialized, the report still
@@ -500,7 +527,9 @@ inspection without it and for a record it cannot read; a public foreman's
 `Public:` line and its `Next:`, created, not created and unknown, each exiting
 0, its JSON `public` against the schema, the schema refusing one that breaks
 its rules, and, without one, Terraform never asked and both reports as they
-were), and `tests/cli/status-executable.test.ts` (the
+were; the `Operators:` line and the JSON `operators`, named in order and none
+named, against the schema, the schema refusing operators that break their
+rules), and `tests/cli/status-executable.test.ts` (the
 spawned executable with stand-in `tailscale` and `ssh` on a private PATH, STS
 and EC2 stubs: an offline worker exits 2 with an unknown release and is never
 connected to; a device with the worker's name but not the factory's tag exits
@@ -511,8 +540,9 @@ foreman inspected as `fffactory-admin`, its tick carried; one without a release 
 `tests/cli/presentation/foreman.test.ts` (the `Foreman:` lines and the `Tick:`
 line: each outcome, none yet, an unreadable record, a timer unknown or not
 enabled, before the workers it cannot read, and an inspection without it; the
-`Public:` line and its `Next:` for each endpoint state, under an unknown
-foreman too).
+`Operators:` line, named in order or none named, after the workers it cannot
+read, under an unknown foreman too; the `Public:` line and its `Next:` for
+each endpoint state, under an unknown foreman too).
 
 Introduced by v2 epic E2 ([phase 2](../roadmap/fffactory-v2-roadmap/phases/phase-2.md)), with the
 configuration comparison, install record and enrollment; the `stopped` verdict by
@@ -524,4 +554,6 @@ agents by [#101](https://github.com/yaunder/fffactory/issues/101); the foreman b
 [#218](https://github.com/yaunder/fffactory/issues/218)
 ([foreman phase 6](../roadmap/factory-foreman/phases/phase-6.md)); a public
 foreman's endpoint by [#243](https://github.com/yaunder/fffactory/issues/243)
-([decision 0004](../decisions/0004-public-foreman.md)).
+([decision 0004](../decisions/0004-public-foreman.md)); its operators by
+[#252](https://github.com/yaunder/fffactory/issues/252)
+([decision 0005](../decisions/0005-foreman-roles.md)).

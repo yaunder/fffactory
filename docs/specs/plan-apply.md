@@ -1537,12 +1537,12 @@ enrollment, which then no longer titles the Next block; all on standard output:
 ```text
 ── Result ───────────────────────────────────────────
     Infrastructure     applied: matches factory.json
-    Public foreman     foreman.clientco.example · CNAME target fff-abcd1234-foreman-1234567890.eu-west-2.elb.amazonaws.com
+    Public foreman     foreman.example.org · CNAME target fff-abcd1234-foreman-1234567890.eu-west-2.elb.amazonaws.com
   ✔ builder-1          installed and verified · every account enrolled
     ...
 
 ── Next ─────────────────────────────────────────────
-  Point a CNAME record for foreman.clientco.example at fff-abcd1234-foreman-1234567890.eu-west-2.elb.amazonaws.com, unless one already does: fffactory never reads or changes DNS.
+  Point a CNAME record for foreman.example.org at fff-abcd1234-foreman-1234567890.eu-west-2.elb.amazonaws.com, unless one already does: fffactory never reads or changes DNS.
   Paseo clients: enrollment is checked from each client, not the worker
 ```
 

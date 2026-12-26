@@ -89,8 +89,9 @@ function endpointJson(endpoint: ForemanEndpoint) {
 }
 
 /**
- * The foreman as the JSON report carries it; null when factory.json places none. `public` only
- * for a public foreman, so a report without one is as it was.
+ * The foreman as the JSON report carries it; null when factory.json places none. Its operators
+ * factory.json's, `[]` when it names none; `public` only for a public foreman, so a report without
+ * one is as it was.
  */
 function foremanJson(foreman: ForemanStatus | null) {
   if (foreman === null) return null;
@@ -107,6 +108,7 @@ function foremanJson(foreman: ForemanStatus | null) {
         reason: target.state === "readable" ? null : target.reason,
       })) ?? null,
     tick: tickJson(foreman.tick),
+    operators: [...foreman.operators],
     ...(foreman.endpoint === undefined ? {} : { public: endpointJson(foreman.endpoint) }),
   };
 }

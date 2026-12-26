@@ -209,7 +209,7 @@
     "foreman": {
       "description": "state inspected: its service as systemd reports it and each target its configuration names, or targets null and reason why the configuration was not read. state unknown: not inspected, reason saying why. reason is null exactly when targets is a list.",
       "type": "object",
-      "required": ["key", "hostname", "state", "service", "reason", "targets", "tick"],
+      "required": ["key", "hostname", "state", "service", "reason", "targets", "tick", "operators"],
       "properties": {
         "key": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
         "hostname": { "type": "string", "minLength": 1 },
@@ -232,6 +232,12 @@
         "tick": {
           "description": "Its last tick and its timer, reported and never judged; null when the foreman was not inspected or its inspection does not report the tick.",
           "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/foreman_tick" }]
+        },
+        "operators": {
+          "description": "The tailnet logins factory.json names as the foreman's operators, in its order, whether or not the foreman was inspected; empty when it names none, so nobody can act through the foreman. Reported, never judged.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^\\S{1,320}$" }
         },
         "public": {
           "description": "A public foreman's endpoint, from the factory's Terraform outputs whether or not the foreman was inspected; absent without a public foreman. Reported, never judged.",

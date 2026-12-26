@@ -417,7 +417,7 @@ describe("fffactory apply, phase-3 report (plan-apply §Apply)", () => {
 });
 
 describe("fffactory apply, a public foreman's endpoint (plan-apply §What apply prints)", () => {
-  const DOMAIN = "foreman.clientco.example";
+  const DOMAIN = "foreman.example.org";
   const TARGET = "fff-abcd1234-foreman-1234567890.eu-west-2.elb.amazonaws.com";
 
   test("its row and the CNAME on standard output; never judged, so the exit code is unchanged", () => {

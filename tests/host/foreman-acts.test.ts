@@ -1,6 +1,6 @@
 /**
  * The foreman's tools that act, as its host runs them (`docs/specs/foreman.md` §The tools that act):
- * each call checked before anything is read, its target read afresh, acted on through a fake
+ * each call's role checked first, then the call before anything is read, its target read afresh, acted on through a fake
  * `DispatchTarget` within the budget on a fake clock, and logged under a temporary worker root,
  * one line per call, whatever its outcome.
  */
@@ -13,7 +13,8 @@ import { parseForemanAction } from "../../src/domain/foreman-action";
 import type { FactoryId, HostKey, SecretReference } from "../../src/domain/instance";
 import type { RunActOutcome, WorkerRuns } from "../../src/domain/run";
 import type { Clock } from "../../src/host/clock";
-import { foremanActs } from "../../src/host/foreman-acts";
+import type { Caller } from "../../src/domain/foreman-role";
+import { foremanActs, READER_REFUSED } from "../../src/host/foreman-acts";
 import { FOREMAN_ACTIONS } from "../../src/host/foreman-actions";
 import { actingTarget } from "../support/fake-dispatch-target";
 
@@ -34,7 +35,8 @@ const CONFIGURATION: ForemanConfiguration = {
   targets: [BUILDER],
 };
 
-const OPERATOR = { kind: "tailnet", login: "operator@example.com" } as const;
+const OPERATOR_IDENTITY = { kind: "tailnet", login: "operator@example.com" } as const;
+const OPERATOR: Caller = { identity: OPERATOR_IDENTITY, role: "operator" };
 const AT = new Date("2026-12-22T10:00:00.000Z");
 const LISTED: WorkerRuns = {
   kind: "listed",
@@ -111,6 +113,42 @@ describe("acting on an agent (foreman §The tools that act)", () => {
     expect(await logged()).toHaveLength(2);
   });
 
+  test("a reader's call is refused before anything is read, answered and logged with its role", async () => {
+    const { made, acted, reads } = acts();
+    const reader: Caller = {
+      identity: { kind: "tailnet", login: "reader@example.com" },
+      role: "reader",
+    };
+    const prompt: ActCall = { tool: "send_prompt", target: "builder-1", agent: "a1", text: "hi" };
+    for (const call of [STOP, prompt])
+      expect(await made.act(reader, call)).toEqual({
+        outcome: "refused",
+        reason: READER_REFUSED,
+        log: { written: true },
+      });
+    expect(READER_REFUSED).toBe(
+      "the caller is a reader and may not act: only an operator, a tailnet login factory.json's foreman.operators names, acts",
+    );
+    expect(reads()).toBe(0);
+    expect(acted).toEqual([]);
+    expect(await logged()).toEqual([
+      { at: AT, ...reader, ...STOP, outcome: "refused", reason: READER_REFUSED },
+      {
+        at: AT,
+        ...reader,
+        tool: "send_prompt",
+        target: "builder-1",
+        agent: "a1",
+        outcome: "refused",
+        reason: READER_REFUSED,
+        text: {
+          length: 2,
+          sha256: "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+        },
+      },
+    ]);
+  });
+
   test("a call refused by its own fields reads nothing, and is logged", async () => {
     const { made, acted, reads } = acts();
     const answer = await made.act(OPERATOR, { ...STOP, agent: "-rf" });
@@ -124,7 +162,8 @@ describe("acting on an agent (foreman §The tools that act)", () => {
     expect(await logged()).toEqual([
       {
         at: AT,
-        identity: OPERATOR,
+        identity: OPERATOR_IDENTITY,
+        role: "operator",
         tool: "stop_agent",
         target: "builder-1",
         agent: "-rf",
@@ -170,7 +209,8 @@ describe("acting on an agent (foreman §The tools that act)", () => {
     expect(await logged()).toEqual([
       {
         at: AT,
-        identity: OPERATOR,
+        identity: OPERATOR_IDENTITY,
+        role: "operator",
         tool: "stop_agent",
         target: "builder-1",
         agent: "a1",
@@ -234,7 +274,8 @@ describe("acting on an agent (foreman §The tools that act)", () => {
     ]);
     expect((await logged())[0]).toEqual({
       at: AT,
-      identity: OPERATOR,
+      identity: OPERATOR_IDENTITY,
+      role: "operator",
       tool: "answer_permission",
       target: "builder-1",
       agent: "a1",
@@ -273,7 +314,8 @@ describe("acting on an agent (foreman §The tools that act)", () => {
       ]);
       expect((await logged())[0]).toEqual({
         at: AT,
-        identity: OPERATOR,
+        identity: OPERATOR_IDENTITY,
+        role: "operator",
         tool: "answer_permission",
         target: "builder-1",
         agent: "a1",

@@ -41,7 +41,7 @@ const GOOGLE_CLIENT_ARN =
   "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-abcd1234/foreman-google-client-AbCdEf" as SecretReference;
 const IDENTITY = {
   kind: "google_workspace",
-  hosted_domain: "clientco.example",
+  hosted_domain: "example.org",
   client_id: "1234-abc.apps.googleusercontent.com",
 };
 
@@ -56,7 +56,7 @@ const PUBLIC_FACTORY = instance({
   foreman: {
     host: "builder-1",
     public: {
-      domain_name: "foreman.clientco.example",
+      domain_name: "foreman.example.org",
       certificate_arn:
         "arn:aws:acm:eu-west-2:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
       identity: IDENTITY,

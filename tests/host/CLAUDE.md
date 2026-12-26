@@ -92,11 +92,12 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   under a temporary worker root, and the production seams as `fffactory-admin` over a scripted
   runner.
 - `foreman-server.test.ts` runs the foreman's MCP server on loopback and a free port, never a
-  tailnet address or 6768, against fake reads, fake acts recording each call with its identity,
-  and a fake identity source, through `@modelcontextprotocol/sdk`'s client (a dev dependency
+  tailnet address or 6768, against fake reads, fake acts recording each call with its caller
+  (identity and role), a fake action log for the reads keeping each line (`fakeLog`), and a fake
+  identity source, through `@modelcontextprotocol/sdk`'s client (a dev dependency
   pinned to the version fastmcp resolves) and raw `fetch` for refusals and health. It runs `host
   foreman serve`'s composition over fake seams (each repository's pull requests from a fake
-  source, a fixed time for each act, and for the tools that act `support/fake-dispatch-target.ts`'s
+  source, a fixed time for each call, and for the tools that act `support/fake-dispatch-target.ts`'s
   `actingTarget`, its runs as the test gives them and each act recorded and answered as the test
   says) and a temporary worker root, whose action log it reads back by `parseForemanAction`, the
   production seams over a scripted runner (gh's among its commands), and compiles
@@ -105,15 +106,25 @@ temporary directories by `worker-scenarios.ts`, never the real `/`.
   on 127.0.0.2 with the real `GoogleProvider` and a placeholder client secret; an account signs in
   over its own OAuth routes with Google's token endpoint answered by `support/google-sign-in.ts`
   (`googleAnswering`, which passes every other request to the real `fetch`), so nothing reaches
-  Google, then reads and acts there. `foreman-acts.test.ts` runs the acts over an `actingTarget`
-  on a fake clock whose deadlines a test expires, logging under a temporary worker root; one
-  injects a fresh read (`readTargets`) answering without the call's target.
+  Google, then reads there, a reader whatever its email. Roles are exercised through the client
+  (a reader's tool list, its call to a tool that acts unknown to it, an operator's seven tools,
+  a caller becoming a reader mid-session), and `actingCall` handing the acts a reader's session,
+  which fastmcp never reaches; a read that throws through `readingCall` directly. Each read's line
+  is read back from the composed foreman's root (`composed`, the tools that act's too).
+  `foreman-acts.test.ts` runs the acts over an `actingTarget` on a fake clock whose deadlines a
+  test expires, logging under a temporary worker root, a reader's call refused there; one injects
+  a fresh read (`readTargets`) answering without the call's target.
   `peer-identity.test.ts` runs the authorization seam over a fake identity source and requests
   built in the test; `google-identity.test.ts` the Google rule over a fake sign-in source, and the
   `GoogleProvider` adapter through a whole sign-in by its proxy's own methods, which pins
-  fastmcp's ID-token claim passthrough; `foreman-actions.test.ts` appends the action log under a
-  temporary worker root, a failure made by a directory or a file where the log or its directory
-  would be, or by a short write through `openLog`; `tailscaled.test.ts` the tailscaled adapter,
+  fastmcp's ID-token claim passthrough, and its registrations' bound, fastmcp's own
+  `/oauth/register` route served by a bare `FastMCP` on loopback and a free port, which pins that
+  the route reaches the bounded method; `foreman-actions.test.ts` appends the action log under a
+  temporary worker root, a failure made by a directory, a file or a looping link where the log,
+  its directory or its oldest rotated file would be, or through `openLog` by a short write, a
+  write failing part way or a flush failing, each truncated back, and a truncation or a close
+  failing; it rotates past a small threshold given (`maxBytes`), and appends concurrently through an `openLog` writing each line in two halves, so
+  only the queue keeps them whole; `tailscaled.test.ts` the tailscaled adapter,
   and `instance-metadata.test.ts` the instance metadata adapter, over a scripted runner, never the
   host's `tailscale` or `curl` or a metadata service.
 - `apply.test.ts` runs `host apply` over fake steps: real bash scripts written into the

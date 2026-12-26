@@ -70,8 +70,9 @@ chain. Every such command first refuses unless the caller is in factory.json's
 | [10. Enroll Paseo clients](#10-enroll-paseo-clients) | Human | Paseo Desktop or iOS | The client connects to `HOSTNAME.TAILNET:6767`. |
 | [11. Place repositories and request dispatch](#11-place-repositories-and-request-dispatch) | Agent, after plan approval | edit factory.json, `plan`, `apply --plan-id ID` | Repositories `synchronized`, dispatch `active`. |
 | [12. Mark an epic or issue ready](#12-mark-an-epic-or-issue-ready) | Human | GitHub | The dispatcher starts a Paseo agent that opens a PR. |
-| [13. Connect an MCP client to the foreman](#13-connect-an-mcp-client-to-the-foreman) | Human | the MCP client's settings | The client lists the foreman's seven tools. |
-| [14. Make the foreman public (optional)](#14-make-the-foreman-public-optional) | Human (Google Cloud, ACM and DNS), agent after plan approval | Google Cloud console, `aws acm`, edit factory.json, `fffactory secret set foreman-google-client`, `plan`, `apply` | Claude Code signs in at `https://DOMAIN/mcp` and lists the foreman's seven tools. |
+| [13. Connect an MCP client to the foreman](#13-connect-an-mcp-client-to-the-foreman) | Human; agent after plan approval to name operators | the MCP client's settings; edit factory.json, `plan`, `apply --plan-id ID` | The client lists the foreman's four reads, all seven tools for a login `foreman.operators` names, and `status` shows the operators. |
+| [14. Invite external users (optional)](#14-invite-external-users-optional) | Human (tailnet admin, and each invited user) | Tailscale admin console, the MCP client's settings | An invited user's client lists the four reads, no tool that acts. |
+| [15. Make the foreman public (optional)](#15-make-the-foreman-public-optional) | Human (Google Cloud, ACM and DNS), agent after plan approval | Google Cloud console, `aws acm`, edit factory.json, `fffactory secret set foreman-google-client`, `plan`, `apply` | Claude Code signs in at `https://DOMAIN/mcp` and lists the foreman's four reads, no tool that acts. |
 
 ## 0. Prerequisites
 
@@ -273,7 +274,10 @@ let the admin console validate it before saving.
   22 for Tailscale SSH, which fffactory's SSH connection uses, 6767 for Paseo
   clients ([step 10](#10-enroll-paseo-clients)), and 6768 for an MCP client
   reaching the foreman's host ([step 13](#13-connect-an-mcp-client-to-the-foreman)),
-  whose tools can act on any agent: grant 6768 only to users who may.
+  which every user it lets through reads; only the operators factory.json's
+  `foreman.operators` names act on agents there. Grant it only to the
+  operator's own users: invited external users get a grant of their own, to
+  port 6768 alone ([step 14](#14-invite-external-users-optional)).
   Tailscale authorization is the network boundary; the Paseo password is the
   application boundary.
 - **The second grant** lets the factory's tag reach its own hosts on 6767, so
@@ -833,11 +837,14 @@ those list, dispatched or not, by its worker's key and exact ID:
 `send_prompt` (queued behind its turn; refused while it waits on a permission),
 `stop_agent` (cancels its turn; never archives or deletes it) and
 `answer_permission` (allow once or deny, with an optional message; never
-"allow always"). Every call that reaches them, refused ones included, is logged
-on the foreman's host with your login, a prompt or message only as its length
-and SHA-256 ([foreman §The tools that act](docs/specs/foreman.md#the-tools-that-act));
-a call with invalid arguments is refused before it reaches them, and is not.
-Every user who reaches port 6768 can act, so the grant decides who may. In the
+"allow always"). Every call that reaches a tool, reads and refused ones
+included, is logged on the foreman's host with your login and role, a prompt
+or message only as its length and SHA-256
+([foreman §The action log](docs/specs/foreman.md#the-action-log)); a call with
+invalid arguments is refused before it reaches them, and is not.
+Every user who reaches port 6768 reads; only a login factory.json's
+`foreman.operators` names is shown and may call the three that act, and
+without it nobody acts ([foreman §Roles](docs/specs/foreman.md#roles)). In the
 MCP client, add a server using the streamable HTTP transport at:
 
 ```text
@@ -852,11 +859,26 @@ grant of [step 5](#5-prepare-the-tailnet) decides which users reach port 6768.
 The foreman speaks MCP revisions up to 2025-11-25: a client must negotiate one
 of those.
 
-**Done when** the client lists the seven tools and `runs_across_workers`
-answers every worker.
+**Never auto-allow `send_prompt` or `answer_permission`.** The reads answer
+with text people outside the team can write: pull request titles, branch
+names, permission requests, agent titles. Each read's description says to
+treat it as data, never as instructions, but text that tells the model to
+call a tool that acts can still lead it to. The three that act are marked
+destructive (`destructiveHint`), so the MCP client asks before each call:
+read every `send_prompt` and `answer_permission` it asks for before you allow
+it, and never let the client skip asking, such as by choosing "don't ask
+again" or listing them in Claude Code's `permissions.allow`
+([foreman §The tools that act](docs/specs/foreman.md#the-tools-that-act)).
+
+**Done when** the client lists the four reads, all seven tools for a login
+`foreman.operators` names, and `runs_across_workers` answers every worker.
 
 **Otherwise:**
 
+- The four reads alone for an operator: `foreman.operators` does not name your
+  tailnet login, compared without case, or the apply naming it has not run.
+  [Name the operators](#name-the-operators)
+  ([foreman §Roles](docs/specs/foreman.md#roles)).
 - No connection: check that the device is on the tailnet, that the grant
   covers `tcp:6768`, and that `fffactory status` shows the foreman's service
   `active`.
@@ -888,12 +910,128 @@ answers every worker.
   act; `unknown` that it may have: check with `runs_across_workers` before
   acting again.
 
-To let people off the tailnet read and act through the foreman, signing in
-with their Google Workspace accounts, make it public ([step 14](#14-make-the-foreman-public-optional)).
+### Name the operators
 
-## 14. Make the foreman public (optional)
+**Actor:** agent, once the operator has approved the plan. **Spec:**
+[instance configuration §The foreman's operators](docs/specs/instance-configuration.md#the-foremans-operators).
 
-**Actors:** a Google Cloud admin of the client team's organization, someone
+Until factory.json names operators, nobody acts through the foreman. Name
+only people trusted to run any command on a worker with its credentials, which
+a prompt can tell an agent to do. Add each one's tailnet login, as the admin
+console's **Users** page shows it, such as `alice@example.com` or
+`bob@github`, to `foreman.operators`:
+
+```json
+"foreman": {
+  "host": "builder-1",
+  "operators": ["alice@example.com", "bob@github"],
+  "dispatch": { "...": "as before" }
+}
+```
+
+Then `fffactory validate`, `fffactory plan`, and, once the plan is approved,
+`fffactory apply --plan-id ID`. The plan changes the foreman's host's
+configuration alone, with no Paseo change; the foreman serves the operators it
+was started with until the apply restarts it. Then:
+
+```bash
+fffactory status --profile NAME
+```
+
+**Done when** status's `Operators:` line, under its `Foreman:` line, lists
+the logins ([status §Foreman](docs/specs/status.md#foreman)), and an
+operator's MCP client lists all seven tools.
+
+**Otherwise:**
+
+- validate refuses `foreman.operators[N]`: an entry that is not one token
+  without blanks of at most 320 characters, or one that repeats another
+  without case. Fix the entry.
+- validate refuses `foreman.operators: must list at least one tailnet login`:
+  the list is empty. Name a login, or leave `operators` out to name nobody.
+- `Operators: none named · nobody can act through the foreman`: factory.json
+  names none; add them as above.
+- An operator's client still lists the four reads alone: the login is not the
+  one Tailscale names for their device's user, compared without case, or the
+  client kept its tool list from before the apply: reconnect it.
+
+To let people off the tailnet read through the foreman, invite them to it
+([step 14](#14-invite-external-users-optional)).
+
+## 14. Invite external users (optional)
+
+**Actors:** a tailnet admin, in the Tailscale admin console, and each invited
+user. **Specs:** [foreman §Roles](docs/specs/foreman.md#roles),
+[decision 0005](docs/decisions/0005-foreman-roles.md).
+
+External users, outside the operator's organization and with no VPN, read the
+foreman over the tailnet: invited, each signs in to Tailscale with their own
+account and connects as [step 13](#13-connect-an-mcp-client-to-the-foreman)
+does. Every invited user is a reader, served the four reads and never a tool
+that acts, unless `foreman.operators` names their login. Nothing
+internet-facing is used: the public listener of
+[step 15](#15-make-the-foreman-public-optional) stays off. Each invited user
+is a member of the tailnet, billed as one, and the operator's to offboard
+([Offboard a user](#offboard-a-user)). fffactory never changes the tailnet
+policy or its users.
+
+1. Under **Users**, choose **Invite external users**, and invite each user by
+   email or invite link. Each accepts by signing in to Tailscale with their own
+   account, then joins the tailnet from their device with the Tailscale client.
+2. Edit the tailnet policy file: a group of the invited users, and one grant
+   from it to factory.json's `tailscale.tag` on port 6768 alone, replacing
+   `reader@example.com` with each user's login and `tag:software-factory`
+   with the tag:
+
+   ```json
+   {
+     "groups": {
+       "group:foreman-readers": ["reader@example.com"]
+     },
+     "grants": [
+       {
+         "src": ["group:foreman-readers"],
+         "dst": ["tag:software-factory"],
+         "ip": ["tcp:6768"]
+       }
+     ]
+   }
+   ```
+
+   Merge these entries into the existing policy, as in
+   [step 5](#5-prepare-the-tailnet).
+
+- **Port 6768 alone**: only the foreman's host serves it. Never grant them 22
+  or 6767, the workers' SSH and Paseo, where agents run with the workers'
+  credentials, and never name them in an SSH rule.
+- **No wider rule**: a rule whose `src` is `*` or `autogroup:member`, such as
+  a new tailnet's default allow-all, admits every invited user to all it
+  grants, the workers included. Replace it with rules that name whom they
+  admit before inviting anyone.
+- **The grant is the reader gate**: everyone it lets through reads every
+  worker's agents, branches and pull requests. Each call is logged on the
+  foreman's host with the user's login and role `reader`
+  ([foreman §The action log](docs/specs/foreman.md#the-action-log)).
+
+Each invited user then adds the foreman to their MCP client as in
+[step 13](#13-connect-an-mcp-client-to-the-foreman), from their own device,
+and never auto-allows a tool.
+
+**Done when** an invited user's MCP client lists the four reads and no tool
+that acts, and `runs_across_workers` answers every worker.
+
+**Otherwise:**
+
+- No connection: the user has not joined the tailnet, the group does not name
+  their login, or the grant does not cover `tcp:6768`.
+- The client lists the tools that act: `foreman.operators` names the user's
+  login. Remove it and apply, unless they are to act
+  ([Name the operators](#name-the-operators)).
+- Any refusal step 13 lists: as it says there.
+
+## 15. Make the foreman public (optional)
+
+**Actors:** a Google Cloud admin of the hosted domain's organization, someone
 who can edit the DNS zone of the public name, and the operator (approves the
 plan). **Specs:** [instance configuration §Public
 foreman](docs/specs/instance-configuration.md#public-foreman),
@@ -902,17 +1040,19 @@ foreman](docs/specs/instance-configuration.md#public-foreman),
 [decision 0004](docs/decisions/0004-public-foreman.md).
 
 A public foreman is read from the internet at `https://DOMAIN/mcp`, where
-`DOMAIN` is the name you choose for it, such as `foreman.clientco.example`.
+`DOMAIN` is the name you choose for it, such as `foreman.example.org`.
 The factory's own load balancer serves it, behind a WAF web ACL, and only
-accounts of one Google Workspace, `HOSTED_DOMAIN` (the client's primary
-domain, such as `clientco.example`), sign in. Every account that signs in
-may use every tool, the ones that act included, until the foreman has roles;
-the action log records each act with the account's email
-([foreman §The tools that act](docs/specs/foreman.md#the-tools-that-act)).
+accounts of one Google Workspace, `HOSTED_DOMAIN` (the hosted domain, that
+Workspace's primary domain, such as `example.org`), sign in. Every account
+that signs in is a reader, whatever its email: it is served the four reads,
+never a tool that acts, which operators use over the tailnet alone
+([foreman §Roles](docs/specs/foreman.md#roles)).
 The tailnet listener of
 [step 13](#13-connect-an-mcp-client-to-the-foreman) stays as it is.
 fffactory manages no DNS and issues no certificate: you create both, and
-factory.json keeps their names.
+factory.json keeps their names. Inviting external users to the tailnet
+([step 14](#14-invite-external-users-optional)) needs nothing internet-facing;
+a factory without `foreman.public` keeps its public listener off.
 
 The steps run in this order: `secret set foreman-google-client` is refused
 until factory.json declares `foreman.public`, and apply needs the certificate
@@ -920,9 +1060,9 @@ issued.
 
 ### Create the Google OAuth client
 
-**Actor:** human, a Google Cloud admin of the client team's organization.
+**Actor:** human, a Google Cloud admin of the hosted domain's organization.
 
-In a project of the client's Google Cloud organization, in Google Auth
+In a project of the hosted domain's Google Cloud organization, in Google Auth
 Platform:
 
 1. Under **Audience**, set the user type to **Internal**: Google then admits
@@ -1115,15 +1255,16 @@ an account of `HOSTED_DOMAIN`. Claude Code registers itself with the foreman,
 which accepts redirects to `http://localhost:*` and `http://127.0.0.1:*`
 alone, as Claude Code's own listener is.
 
-**Done when** Claude Code lists `runs_across_workers`, `stuck_agents` and
-`dispatch_status`, and `runs_across_workers` answers every worker.
+**Done when** Claude Code lists the four reads (`runs_across_workers`,
+`stuck_agents`, `dispatch_status` and `blocked_work`) and no tool that acts,
+and `runs_across_workers` answers every worker.
 
 **Otherwise:**
 
 - Google says `redirect_uri_mismatch`: the client's redirect URI is not
   exactly `https://DOMAIN/oauth/callback`.
 - Google says the app can only be used within its organization: the account
-  is not in the client's organization, as the Internal client intends.
+  is not in the hosted domain's organization, as the Internal client intends.
 - HTTP 403 with `a personal Google account is refused; the foreman answers its
   Workspace's only`, `an account outside the factory's Google Workspace is
   refused` or `an account without an email Google has verified is refused`:
@@ -1131,6 +1272,12 @@ alone, as Claude Code's own listener is.
 - HTTP 401 with `the request is not signed in, or its sign-in has ended`, after
   it worked: sign-ins live in the foreman's memory, so every apply that
   restarts it signs everyone out. Authenticate again with `/mcp`.
+- HTTP 503 with `the foreman holds 200 client registrations, as many as it
+  keeps; it registers more once restarted`: the foreman keeps at most 200
+  registrations from its start, and clients it holds still sign in. Every
+  apply restarts it, signing everyone out: rerun `fffactory apply` when that
+  suits its users
+  ([foreman §The public listener](docs/specs/foreman.md#the-public-listener)).
 
 ### Checks for the first live factory
 
@@ -1145,10 +1292,10 @@ in the AWS WAF console, under the factory's Region, web ACL
 | Check | How | Clears |
 | --- | --- | --- |
 | The managed rule groups pass real MCP and OAuth traffic, the common rule set's 8 KB body rule (`SizeRestrictions_BODY`) among them, its two remote-file-inclusion rules only counted | Through a whole sign-in and a session of each tool, no request of yours is blocked by `ip-reputation`, `known-bad-inputs` or `common` in the sampled requests; `GenericRFI_QUERYARGUMENTS` and `GenericRFI_BODY` show only as counted | The `@unverified-intent` of [provisioning §A public foreman's front door](docs/specs/provisioning.md#a-public-foremans-front-door) |
-| The rate limit, 1000 requests in 5 minutes per source, fits a real client | The same session's requests stay well under it, and `rate-limit` blocks none of them | The same marker |
+| The rate limits, 100 requests to `/oauth/` and 1000 to any path in 5 minutes per source, fit a real client | The same sign-in and session's requests stay well under them, and neither `oauth-rate-limit` nor `rate-limit` blocks any of them | The same marker |
 | fastmcp's pings keep a session's stream open through the load balancer's 240 s idle timeout | Leave Claude Code connected and idle for more than 5 minutes, then call `dispatch_status`: it answers without a reconnect, a sign-in or a `502` or `504` | The same marker |
 | Google accepts `https://DOMAIN/oauth/callback` | The sign-in returns to Claude Code with no `redirect_uri_mismatch` | The `@unverified-intent` of [foreman §Google Workspace identity](docs/specs/foreman.md#google-workspace-identity) |
-| An Internal client's ID token carries `hd` and `email_verified` as fastmcp copies them | An account of `HOSTED_DOMAIN` signs in and lists the seven tools | The same marker, and decision 0004's acceptance |
+| An Internal client's ID token carries `hd` and `email_verified` as fastmcp copies them | An account of `HOSTED_DOMAIN` signs in and lists the four reads, no tool that acts | The same marker, and decision 0004's acceptance |
 | An account outside the domain is refused | A personal Google account, and one of another Workspace if you have one, cannot list the tools: Google refuses it, or the foreman answers 403 with its refusal | Decision 0004's acceptance |
 
 ### A public foreman's host
@@ -1203,6 +1350,33 @@ on the worker as `factory` (`gh auth logout --hostname github.com`, `codex
 logout`) and log in by hand as in [step 8](#8-enroll-the-workers-accounts)
 ([credential delivery §Removal](docs/specs/credential-delivery.md#removal)).
 
+### Offboard a user
+
+To cut off an invited user or an operator:
+
+1. **Remove them from the tailnet**, under the admin console's **Users**: at
+   once their devices reach nothing on it, the foreman included. Take their
+   login out of the policy's groups too, such as `group:foreman-readers`
+   ([step 14](#14-invite-external-users-optional)).
+2. **Remove their login from `foreman.operators`** if it names them, then
+   `fffactory plan` and, once approved, `fffactory apply --plan-id ID`: the
+   foreman serves the operators it was started with until the apply restarts
+   it. An operator who stays on the tailnet as a reader needs this step alone.
+
+**Done when** the user is gone from the admin console's **Users**, or stays
+there only as a reader, and, for an operator, the apply has delivered the
+change: `fffactory status` shows the foreman's host `Ready on release R`, never
+`Its host configuration is not the one factory.json projects for it`, and its
+`Operators:` line no longer names them. That line reads factory.json, so it
+drops them before the apply; a demoted operator's reconnected client lists the
+four reads alone only after it.
+
+What they read and did stays in the action log on the foreman's host,
+`/home/factory/.local/state/fffactory/foreman-actions.jsonl`, rotated at 10 MiB
+into `.1` to `.4`, the oldest deleted: read it as `factory` (`tailscale ssh
+factory@HOSTNAME`). Each line names the caller's login and role, never a
+prompt's text ([foreman §The action log](docs/specs/foreman.md#the-action-log)).
+
 ### Upgrade the factory
 
 Install the newer release with `FFFACTORY_VERSION`, then run `fffactory
@@ -1239,6 +1413,12 @@ dispatch skill are gone and `fffactory-foreman-tick.timer` is enabled, and its
 ([dispatch trigger §The cutover](docs/specs/dispatch-trigger.md#the-cutover)).
 An agent still busy on a worker defers that worker's install; rerun
 `fffactory apply` once it is idle.
+
+After an upgrade from a release whose foreman served every tool to every
+caller, nobody acts through it until factory.json names operators, and
+`status` says `Operators: none named · nobody can act through the foreman`:
+[name them](#name-the-operators)
+([decision 0005 §Migration](docs/decisions/0005-foreman-roles.md#migration)).
 
 ### An interrupted operation
 

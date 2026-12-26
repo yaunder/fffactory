@@ -625,7 +625,7 @@ describe("fffactory apply (plan-apply §Apply)", () => {
 });
 
 describe("a public foreman's endpoint (plan-apply §What apply prints)", () => {
-  const DOMAIN = "foreman.clientco.example";
+  const DOMAIN = "foreman.example.org";
   const DNS_NAME = "fff-abcd1234-foreman-1234567890.eu-west-2.elb.amazonaws.com";
   /** builder-1 with the foreman placed on it, public at `DOMAIN`. */
   const publicFactory = () => {
@@ -645,7 +645,7 @@ describe("a public foreman's endpoint (plan-apply §What apply prints)", () => {
             "arn:aws:acm:eu-west-2:123456789012:certificate/0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b",
           identity: {
             kind: "google_workspace" as const,
-            hosted_domain: "clientco.example",
+            hosted_domain: "example.org",
             client_id: "123456789012-abc.apps.googleusercontent.com",
             client_secret_secret:
               "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-abcd1234/foreman-google-client-AbCdEf" as never,

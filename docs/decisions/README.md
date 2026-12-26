@@ -8,3 +8,4 @@ status line.
 - [0002 — fffactory v2](0002-fffactory-v2.md) (adopted)
 - [0003 — The factory foreman](0003-factory-foreman.md) (adopted)
 - [0004 — The public foreman](0004-public-foreman.md) (adopted)
+- [0005 — The foreman's roles](0005-foreman-roles.md) (adopted)

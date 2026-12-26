@@ -9,8 +9,8 @@ behind each choice.
 ## Decision
 
 A factory may declare a **public foreman**: its MCP reachable from the
-internet by a client team off the operator's tailnet, signing in with the
-Google Workspace accounts their company manages. A factory that declares
+internet by external users off the operator's tailnet, signing in with the
+Google Workspace accounts of one hosted domain. A factory that declares
 nothing changes in no way: same schema version, same host projection, same
 Terraform plan.
 
@@ -32,10 +32,10 @@ Rules are never composed: behind the ALB the peer is the ALB, which tailscaled
 cannot name, so Google identity alone decides there. Both serve the same three
 read-only tools.
 
-**Google Workspace identity** admits exactly one hosted domain, the client's,
-by the `hd` claim of the ID token Google returns, compared without case, with
-a verified email; a personal account and every other Workspace are refused on
-every request. The OAuth client is an Internal client in the client's own
+**Google Workspace identity** admits exactly one hosted domain, by the `hd`
+claim of the ID token Google returns, compared without case, with a verified
+email; a personal account and every other Workspace are refused on every
+request. The OAuth client is an Internal client in the hosted domain's own
 Google Cloud organization, so Google itself admits only that Workspace, a gate
 in front of fffactory's. Its client ID is configuration; its secret is a
 Secrets Manager reference set with `fffactory secret set`, read by the foreman
@@ -57,7 +57,7 @@ listener; until then it stays exactly as 0003 left it.
 
 ## Rejected alternatives
 
-- **Staying on the tailnet.** The client team would have to join the
+- **Staying on the tailnet.** External users would have to join the
   operator's tailnet.
 - **Tailscale Funnel.** Not AWS, and exposure outside the factory's own
   reviewed Terraform plan.
@@ -71,26 +71,26 @@ listener; until then it stays exactly as 0003 left it.
 - **One listener on every address, the rule chosen by arrival address.** It
   gives up listening on one address, leaving the host's public IP to its
   security group alone.
-- **Replacing the tailnet listener now.** Operators outside the client's
+- **Replacing the tailnet listener now.** Operators outside the hosted
   domain would lose access, and a tested path would go.
 - **An email allow-list, several domains or Google groups.** Unneeded while
-  the operator holds an account in the client's domain; groups need the
+  the operator holds an account in the hosted domain; groups need the
   Directory API and delegated administration. An email suffix is never the
-  check: a personal Google account can carry a client-domain address.
+  check: a personal Google account can carry an address in the hosted domain.
 - **An External OAuth client owned by the operator.** Any Google account
   would reach its consent page.
 - **Authorization modules loaded per factory.** They break "change a factory
   only with the release it pins".
 - **A fixed `foreman.public.google` object.** A second provider would change
   its meaning and need a new schema version.
-- **Sessions kept in Secrets Manager.** More secrets and IAM before a client
+- **Sessions kept in Secrets Manager.** More secrets and IAM before anyone
   asks for sign-in to survive an apply.
 
 ## Acceptance
 
 Pending. The decision is accepted when a release carrying it serves a public
-foreman on a live factory, a client-domain account signs in and lists the
-tools, and an account outside the domain is refused. That run also settles
+foreman on a live factory, an account of the hosted domain signs in and lists
+the tools, and an account outside the domain is refused. That run also settles
 what only a live factory can: WAF's managed rules pass real MCP and OAuth
 traffic, the rate limit fits a real client, Google accepts the redirect URI,
 and the ALB keeps streams open.

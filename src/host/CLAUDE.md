@@ -280,15 +280,29 @@ Rules:
   the challenge, any other 403. fastmcp is imported only once a server
   starts and given a silent logger; cross-origin headers are off and the legacy SSE endpoint
   disabled. Its seams carry each repository's pull request source, `ghPullRequests` over the
-  host's runner on a host, and the time each act ended (`now`). Its four read-only tools take no
+  host's runner on a host, and the time each call ended (`now`). Its four read-only tools take no
   arguments and answer `foreman-read.ts`'s reads as JSON text, `dispatch_status` and
-  `blocked_work` with the tick `readTick` reads under its system's root. Its three tools that
-  act (`FOREMAN_ACTING_TOOLS`, `readOnlyHint: false`) take string parameters given as a Standard
-  Schema of its own carrying their JSON Schema, so fastmcp loads no schema converter
+  `blocked_work` with the tick `readTick` reads under its system's root, each description ending
+  with `UNTRUSTED_TEXT`, the one sentence saying its text is data, never instructions; nothing
+  filters what a read returns. Its three tools that act (`FOREMAN_ACTING_TOOLS`, `readOnlyHint:
+  false`, `destructiveHint: true`, so a client asks before each call) take string parameters
+  given as a Standard Schema of its own carrying their JSON Schema, so fastmcp loads no schema
+  converter
   (`scripts/unbundled.ts`); it checks their types alone, naming a parameter, never a value or an
-  unknown field's name, and each tool takes `context.session.identity` as it starts and hands
-  the call to `foreman-acts.ts`. Every tool is served on every listener, to every caller the
-  seam accepts, until the foreman has roles (its TODO); a new listener registers them all.
+  unknown field's name, and each tool takes `context.session`'s identity and role as it starts
+  (`actingCall`) and hands both with the call to `foreman-acts.ts`, which checks the role again.
+  Each read's call (`readingCall`) appends its own line through the `ReadLog` it is given
+  (`appendForemanAction` under the system's root, at `seams.now`), with its caller and role,
+  `done`, or `failed` in fffactory's words (`the read could not be answered (CODE)`) when the read
+  throws, never the error's message; a line not written is a second text after the answer, never
+  failing the read. Every listener registers
+  every tool, each with fastmcp's `canAccess` on the session's role (`domain/foreman-role.ts`'s
+  `ROLE_TOOLS`, synchronous as fastmcp requires), never listener-specific tool code: `authenticate`
+  gives each request's accepted identity its role by `roleOf` over the operators it is given
+  (`ForemanServerOptions.operators`, the configuration's, none when absent, both listeners
+  alike), so a reader is shown the reads alone and a call to a tool that acts is unknown to it,
+  and the public listener, whose callers are all readers, serves the reads alone; a new listener
+  registers them all.
   `foremanSeams` is a host's wiring: tailscaled, `hostTargets` (`dispatchTarget`, each
   target's password read with `/usr/bin/aws` as `factory` with `INSTANCE_ROLE_AWS_ENV`,
   `secret-value.ts`, never `AWS_ENV`, whose home is root's), `systemClock`, and for a public
@@ -304,15 +318,16 @@ Rules:
   output (`inspectedTick`). It reports; the CLI judges (`domain/foreman.ts`'s `foremanVerdict`),
   never by the tick.
 - `foreman-acts.ts` is the foreman's tools that act as its host runs them (`docs/specs/foreman.md`
-  §The tools that act): `foremanActs` checks each call by `domain/foreman.ts`'s `admitAct` before
-  anything is read, reads its one target afresh through `foreman-read.ts`'s `readTargets` and
-  checks it by `actRefusal` (an agent matched by its exact listed ID, a request by its exact
-  pending ID; a read answering without the target refused as unreadable), acts through the
-  `DispatchTarget` port within the same budget (`foreman-read.ts`'s `within`: a port that throws
-  or overruns `unknown` in its own words), and appends one action log line per call, refused ones
-  included, with the caller's identity and any text as its digest alone; a line not written is
-  said in the answer (`ActAnswer`'s `log`) and never undoes the act. Its reasons are the rules',
-  the port's or its own, never the caller's text.
+  §The tools that act): `foremanActs` takes each call with its caller (`Caller`: identity and role),
+  refuses a role `ROLE_TOOLS` does not serve the tool (`READER_REFUSED`), then checks the call by
+  `domain/foreman.ts`'s `admitAct`, both before anything is read, reads its one target afresh
+  through `foreman-read.ts`'s `readTargets` and checks it by `actRefusal` (an agent matched by its
+  exact listed ID, a request by its exact pending ID; a read answering without the target refused as
+  unreadable), acts through the `DispatchTarget` port within the same budget (`foreman-read.ts`'s
+  `within`: a port that throws or overruns `unknown` in its own words), and appends one action log
+  line per call, refused ones included, with the caller's identity and role and any text as its
+  digest alone; a line not written is said in the answer (`ActAnswer`'s `log`) and never undoes the
+  act. Its reasons are the rules', the port's or its own, never the caller's text.
 - `peer-identity.ts` is the foreman's authorization seam (`docs/specs/foreman.md`
   §Authorization): `Authorize`, asked for every request and given it whole
   (`AuthorizationRequest`: the peer's address and the headers). `tailnetAuthorization`, its rule
@@ -321,11 +336,13 @@ Rules:
   user's login), and refuses a tagged node, an unresolved peer and a failing source, in
   fffactory's words, never an error's. The server refuses a browser page (an `Origin` header)
   before asking it, on either listener, and keeps the accepted identity with the session
-  (`ForemanSession`), every tool's `context.session`. Each listener's rule decides every tool,
-  the acting ones included. A refusal is `unauthenticated` only when the request presents no
+  (`ForemanSession`, with the role the server gives it), every tool's `context.session`. Each
+  listener's rule decides who is admitted, for every tool alike; the role decides which tools an
+  admitted caller is served. A refusal is `unauthenticated` only when the request presents no
   identity at all, which the tailnet rule never answers. Replace a rule whole, never branch
-  inside it, and never compose two (its TODO: operators signing in on the public listener retire
-  the tailnet listener); a replacement hands on its own identity kind.
+  inside it, and never compose two (its TODO: once a public caller can be an operator, the
+  tailnet listener, where operators alone act, may go); a replacement hands on its own identity
+  kind.
 - `google-identity.ts` is the public listener's rule, `googleWorkspaceAuthorization`, over the
   `GoogleSessions` port (the sign-ins the foreman holds): no sign-in `unauthenticated`; then the
   `hd` claim equal to the hosted domain, compared without case, none a personal account; then
@@ -334,25 +351,34 @@ Rules:
   reasons name no domain, claim or token. `googleSignIn` is its adapter, the only code naming
   fastmcp's `GoogleProvider`, imported only then: base URL `https://<domain_name>`, redirects
   `SIGN_IN_REDIRECTS` (loopback alone), PKCE by S256 alone, tokens and keys in memory (its TODO),
-  client registrations unbounded in memory, since no fastmcp option reaches its cache (its TODO),
-  and the client secret revealed to the provider alone. Its sessions are the provider's
-  `authenticate`, given the request's headers. `tests/host/google-identity.test.ts` pins that
-  fastmcp copies the ID token's claims into the session; keep it when fastmcp moves.
+  client registrations in memory too, at most `MAX_CLIENT_REGISTRATIONS` (200) since start, the
+  next refused with an OAuth error in fffactory's words: no fastmcp option reaches its cache, so
+  `boundRegistrations` wraps the proxy's own `registerClient`, a slot taken before fastmcp's checks
+  and given back when they refuse; and the client secret revealed to the provider alone. Its
+  sessions are the provider's `authenticate`, given the request's headers.
+  `tests/host/google-identity.test.ts` pins that fastmcp copies the ID token's claims into the
+  session and that its `/oauth/register` route calls the proxy's `registerClient`; keep both when
+  fastmcp moves.
 - `instance-metadata.ts` is the host's private address as EC2's instance metadata reports it,
   beside `tailscaled.ts`: IMDSv2, a token then `local-ipv4`, each with `/usr/bin/curl` through the
   injected runner with a fixed environment, no proxy and `INSTANCE_METADATA_TIMEOUT_MS`, the token
   on curl's standard input, never an argument; neither the token nor curl's output reaches a
   reason. The foreman asks it as `factory`, its install step as root.
-- `foreman-actions.ts` appends the foreman's action log (`docs/specs/foreman.md` §The action
-  log): `domain/foreman-action.ts`'s line for each acting tool's call, refused ones included, to
+- `foreman-actions.ts` appends the foreman's action log (`docs/specs/foreman.md` §The action log):
+  `domain/foreman-action.ts`'s line for each tool's call, reads and refused ones included, to
   `FOREMAN_ACTIONS` under the worker's root, in `factory`'s state directory (`FACTORY_STATE`,
-  `runtime-account.ts`, the dispatch lock's too), the directory created 0700 and the file 0600,
-  one append each, flushed. A line it cannot write answers `the action log could not be written
-  (CODE)`, and one written short `(short write)`, never thrown, for the tool's answer; it never
-  undoes the call; a time that is not a valid `Date`, or a text digest the reader would refuse,
-  builds no line and answers the same way.
-  A prompt or message reaches it only as `actionTextDigest`'s length and SHA-256, never as
-  text. `openLog`, opening the file for one append, is a test seam alone.
+  `runtime-account.ts`, the dispatch lock's too), the directory created 0700 and the file 0600, one
+  append each, flushed, every append waiting its turn in one in-process queue. Before an append
+  that would take a log already holding any past `ACTION_LOG_MAX_BYTES` (10 MiB) it rotates, by
+  renames in the state directory alone, keeping `ACTION_LOG_KEPT` (four) rotated files, `.1` the
+  newest, the oldest deleted (§Rotation); a rotation that fails appends nothing. A line it cannot
+  write answers `the action log could not be written (CODE)`, and one written short `(short
+  write)`, never thrown, for the tool's answer; it never undoes the call or fails a read. A write
+  short, failing or not flushed is truncated back to the file's length before the append, so no
+  line joins a partial one; a close that fails changes neither outcome. A time that is not a
+  valid `Date`, or a text digest the reader would refuse, builds no line and answers the same way. A prompt or message reaches it only as
+  `actionTextDigest`'s length and SHA-256, never as text. `openLog`, opening the file for one
+  append, and `maxBytes`, the rotation's threshold, are test seams alone.
 - `tailscaled.ts` is the host's tailscaled as the foreman asks it: `tailscale whois --json` for a
   peer (IPv4 addresses only, anything else unresolved without running anything) and `tailscale
   ip -4` for the host's address, `/usr/bin/tailscale` through the injected runner with a fixed

@@ -22,6 +22,7 @@ import {
   verification,
 } from "../support/fake-workers";
 import type { InspectedTick } from "../../src/domain/foreman-tick";
+import type { HostForeman } from "../../src/domain/host-projection";
 import { fakeProvisioner } from "../support/fake-provisioner";
 import { MemoryInstanceStore } from "../support/memory-instance-store";
 import { MemoryLockStore } from "../support/memory-lock-store";
@@ -89,7 +90,8 @@ function foremanReads(
   return foremanInspectionAnswer(B1, targets);
 }
 
-function ready(foreman = foremanReads()) {
+/** Both workers ready, builder-1's foreman answering `foreman` and told `told`. */
+function ready(foreman = foremanReads(), told: HostForeman = B1_FOREMAN) {
   return fakeTransport({
     [B1]: statusAnswers(
       readyWorker(
@@ -99,7 +101,7 @@ function ready(foreman = foremanReads()) {
         B1_PASEO_SECRET,
         undefined,
         EXAMPLE_ARCHIVE,
-        B1_FOREMAN,
+        told,
       ),
       undefined,
       undefined,
@@ -313,6 +315,7 @@ describe("fffactory status human output", () => {
         "             Agents: 1 working, 2 finished (busy)",
         "",
         "Foreman: builder-1 · unknown (its host was not inspected: Offline in the tailnet)",
+        "  Operators: none named · nobody can act through the foreman",
         "",
         "Not ready: 1 of 4 entries needs attention.",
       ].join("\n"),
@@ -374,7 +377,7 @@ describe("fffactory status, a stopped worker (status §Workers)", () => {
   test("exits 0, shows it stopped with the start command and never connects to it", async () => {
     const { context, out, transport } = stoppedScenario();
     expect(await run(["status"], context)).toBe(0);
-    expect(out.slice(-12)).toEqual([
+    expect(out.slice(-13)).toEqual([
       "Workers:",
       `  stopped    builder-1 (${B1}): Stopped`,
       "             Machine: stopped (i-0000000000000000a); Tailscale: not_checked; Release: unknown; Repositories: unknown; Dispatch: unknown",
@@ -385,6 +388,7 @@ describe("fffactory status, a stopped worker (status §Workers)", () => {
       "             Agents: 1 finished (idle)",
       "",
       "Foreman: builder-1 · unknown (its host is stopped)",
+      "  Operators: none named · nobody can act through the foreman",
       "",
       "Ready: 1 of 2 workers is ready; 1 is stopped.",
     ]);
@@ -657,7 +661,7 @@ describe("fffactory status --json", () => {
 const PUBLIC = JSON.parse(await Bun.file("examples/factory-public-foreman.json").text());
 
 describe("fffactory status, a public foreman (status §Foreman)", () => {
-  const DOMAIN = "foreman.clientco.example";
+  const DOMAIN = "foreman.example.org";
   const TARGET = "example-foreman-1234567890.us-east-1.elb.amazonaws.com";
   /** What builder-1 is told of its public foreman: factory.json's settings but the certificate. */
   const { certificate_arn: _certificate, ...told } = PUBLIC.foreman.public;
@@ -704,9 +708,10 @@ describe("fffactory status, a public foreman (status §Foreman)", () => {
   test("shows its domain name and the CNAME target, and the CNAME to point, never judged", async () => {
     const { context, out, provisioner } = publicScenario(created);
     expect(await run(["status"], context)).toBe(0);
-    expect(out.slice(-6)).toEqual([
+    expect(out.slice(-7)).toEqual([
       "Foreman: builder-1 · service active · reads 2/2 workers",
       "  Tick: none yet · timer not enabled, inactive, no next run",
+      "  Operators: none named · nobody can act through the foreman",
       `  Public: ${DOMAIN} · CNAME target ${TARGET}`,
       `  Next: Point a CNAME record for ${DOMAIN} at ${TARGET}, unless one already does: fffactory never reads or changes DNS.`,
       "",
@@ -783,9 +788,10 @@ describe("fffactory status, a public foreman (status §Foreman)", () => {
       );
     const human = scenario();
     expect(await run(["status"], human.context)).toBe(0);
-    expect(human.out.slice(-4)).toEqual([
+    expect(human.out.slice(-5)).toEqual([
       "Foreman: builder-1 · service active · reads 2/2 workers",
       "  Tick: none yet · timer not enabled, inactive, no next run",
+      "  Operators: none named · nobody can act through the foreman",
       "",
       "Ready: all 2 workers are ready.",
     ]);
@@ -799,6 +805,7 @@ describe("fffactory status, a public foreman (status §Foreman)", () => {
       "reason",
       "targets",
       "tick",
+      "operators",
     ]);
     expect(provisioner.calls).toEqual([]);
   });
@@ -812,6 +819,7 @@ describe("fffactory status, a public foreman (status §Foreman)", () => {
       reason: null,
       targets: [],
       tick: null,
+      operators: [],
     };
     const accepts = (endpoint: unknown) =>
       schemaAccepts({ ...expected, foreman: { ...foreman, public: endpoint } });
@@ -850,11 +858,12 @@ describe("fffactory status, the foreman (status §Foreman)", () => {
     );
     // Reported, never judged: every worker ready, the report is ready.
     expect(await run(["status"], context)).toBe(0);
-    expect(out.slice(-6)).toEqual([
+    expect(out.slice(-7)).toEqual([
       "",
       "Foreman: builder-1 · service active · reads 1/2 workers",
       "  Tick: none yet · timer not enabled, inactive, no next run",
       "  builder-2: unknown (Paseo could not be reached)",
+      "  Operators: none named · nobody can act through the foreman",
       "",
       "Ready: all 2 workers are ready.",
     ]);
@@ -873,9 +882,10 @@ describe("fffactory status, the foreman (status §Foreman)", () => {
     const targets = { "builder-1": null, "builder-2": null };
     const { context, out } = foremanScenario(foremanInspectionAnswer(B1, targets, "active", tick));
     expect(await run(["status"], context)).toBe(0);
-    expect(out.slice(-4)).toEqual([
+    expect(out.slice(-5)).toEqual([
       "Foreman: builder-1 · service active · reads 2/2 workers",
       "  Tick: last failed, finished 2026-12-13T10:00:03.000Z · timer enabled, active, next 2026-12-13T10:15:03.000Z",
+      "  Operators: none named · nobody can act through the foreman",
       "",
       "Ready: all 2 workers are ready.",
     ]);
@@ -937,6 +947,72 @@ describe("fffactory status, the foreman (status §Foreman)", () => {
     });
   });
 
+  const OPERATORS = ["alice@example.com", "Bob@github"];
+
+  /** `foremanScenario` with factory.json naming `operators`, builder-1 told them by its last apply. */
+  function operatorsScenario(operators: readonly string[]) {
+    return harness(
+      store({ foreman: { ...EXAMPLE.foreman, operators } }),
+      {},
+      {
+        machines: RUNNING,
+        tailnet: fakeTailnet(peers(peer(B1), peer(B2))).tailnet,
+        transport: ready(foremanReads(), { operators, ...B1_FOREMAN }).transport,
+      },
+    );
+  }
+
+  test("names its operators, as factory.json does, in its line and its JSON", async () => {
+    const { context, out } = operatorsScenario(OPERATORS);
+    expect(await run(["status"], context)).toBe(0);
+    expect(out.slice(-5)).toEqual([
+      "Foreman: builder-1 · service active · reads 2/2 workers",
+      "  Tick: none yet · timer not enabled, inactive, no next run",
+      "  Operators: alice@example.com, Bob@github",
+      "",
+      "Ready: all 2 workers are ready.",
+    ]);
+    const json = operatorsScenario(OPERATORS);
+    expect(await run(["status", "--json"], json.context)).toBe(0);
+    const document = JSON.parse(json.out[0] ?? "");
+    expect(schemaAccepts(document)).toBe(true);
+    expect(document.foreman.operators).toEqual(OPERATORS);
+  });
+
+  test("none named: it says nobody can act through the foreman, its JSON operators empty, never judged", async () => {
+    const { context, out } = foremanScenario();
+    expect(await run(["status"], context)).toBe(0);
+    expect(out).toContain("  Operators: none named · nobody can act through the foreman");
+    const json = foremanScenario();
+    expect(await run(["status", "--json"], json.context)).toBe(0);
+    const document = JSON.parse(json.out[0] ?? "");
+    expect(schemaAccepts(document)).toBe(true);
+    expect(document.status).toBe("ready");
+    expect(document.foreman.operators).toEqual([]);
+  });
+
+  test("the schema refuses operators that break their rules", () => {
+    const foreman = {
+      key: "builder-1",
+      hostname: B1,
+      state: "inspected",
+      service: "active",
+      reason: null,
+      targets: [],
+      tick: null,
+    };
+    const accepts = (operators: unknown) =>
+      schemaAccepts({ ...expected, foreman: { ...foreman, operators } });
+    expect(accepts(OPERATORS)).toBe(true);
+    expect(accepts([])).toBe(true);
+    expect(schemaAccepts({ ...expected, foreman })).toBe(false);
+    expect(accepts(null)).toBe(false);
+    expect(accepts("alice@example.com")).toBe(false);
+    expect(accepts(["alice example"])).toBe(false);
+    expect(accepts([""])).toBe(false);
+    expect(accepts(["alice@example.com", "alice@example.com"])).toBe(false);
+  });
+
   test("reading every worker, one line", async () => {
     const { context, out } = foremanScenario();
     expect(await run(["status"], context)).toBe(0);
@@ -965,6 +1041,7 @@ describe("fffactory status, the foreman (status §Foreman)", () => {
         last: { state: "none", outcome: null, started: null, finished: null, reason: null },
         timer: { enabled: false, active: "inactive", next: null },
       },
+      operators: [],
     });
   });
 
@@ -1015,6 +1092,7 @@ describe("fffactory status, the foreman (status §Foreman)", () => {
       reason: null,
       targets: [],
       tick: null,
+      operators: [],
     };
     const document = (foreman: unknown) => ({ ...expected, foreman });
     expect(schemaAccepts(document(base))).toBe(true);

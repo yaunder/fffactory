@@ -763,9 +763,28 @@ function publicForemanProblems(
     variation === "open" ? ["0.0.0.0/1", "128.0.0.0/1"] : ["203.0.113.0/24"],
   );
   const rules = endpoint("aws_wafv2_web_acl.foreman")?.rule;
-  const common = (Array.isArray(rules) ? rules : []).find(
-    (rule) => isJson(rule) && rule.name === "common",
+  const ruled = (Array.isArray(rules) ? rules : []).filter(isJson);
+  expect(
+    "the web ACL's rules in order",
+    [...ruled].sort((a, b) => Number(a.priority) - Number(b.priority)).map(({ name }) => name),
+    [
+      "ip-reputation",
+      "known-bad-inputs",
+      "common",
+      "oauth-rate-limit",
+      "rate-limit",
+      "admitted-sources",
+    ],
   );
+  const oauth = ruled.find((rule) => rule.name === "oauth-rate-limit");
+  expect(
+    "the OAuth routes' rate limit",
+    ["limit", "aggregate_key_type", "scope_down_statement.byte_match_statement.search_string"].map(
+      (path) => valueAt(oauth, `statement.rate_based_statement.${path}`),
+    ),
+    [100, "IP", "/oauth/"],
+  );
+  const common = ruled.find((rule) => rule.name === "common");
   const overrides = valueAt(common, "statement.managed_rule_group_statement.rule_action_override");
   expect(
     "the common rule set's overridden rules",

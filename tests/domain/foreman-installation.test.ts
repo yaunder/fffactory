@@ -323,12 +323,12 @@ describe("the foreman's configuration from the host projection (host protocol §
   const CLIENT_SECRET =
     "arn:aws:secretsmanager:eu-west-2:123456789012:secret:fff-aaaa1111/foreman-google-client-AbCdEf" as SecretReference;
   const PUBLIC = {
-    domain_name: "foreman.clientco.com",
+    domain_name: "foreman.example.org",
     certificate_arn: CERTIFICATE,
     allowed_cidrs: ["203.0.113.0/24"],
     identity: {
       kind: "google_workspace",
-      hosted_domain: "clientco.com",
+      hosted_domain: "example.org",
       client_id: "1234-abc.apps.googleusercontent.com",
       client_secret_secret: CLIENT_SECRET,
     },
@@ -346,11 +346,11 @@ describe("the foreman's configuration from the host projection (host protocol §
     const configured = foremanConfigurationOf(projection);
     if (configured.kind !== "configured") throw new Error("expected a configuration");
     expect(configured.configuration.public).toEqual({
-      domain_name: "foreman.clientco.com",
+      domain_name: "foreman.example.org",
       allowed_cidrs: ["203.0.113.0/24"],
       identity: {
         kind: "google_workspace",
-        hosted_domain: "clientco.com",
+        hosted_domain: "example.org",
         client_id: "1234-abc.apps.googleusercontent.com",
         client_secret_secret: CLIENT_SECRET,
       },
@@ -367,6 +367,31 @@ describe("the foreman's configuration from the host projection (host protocol §
     const before = unpublic && foremanConfigurationOf(unpublic);
     if (before?.kind !== "configured") throw new Error("expected a configuration");
     const { public: _, ...rest } = configured.configuration;
+    expect(rest).toEqual(before.configuration);
+  });
+
+  test("carries the foreman's operators as the projection tells them, and without them is what it was", () => {
+    const foreman = PLACED.foreman;
+    if (foreman === undefined) throw new Error("expected the foreman");
+    const operators = ["alice@example.com", "Bob@github"];
+    const [other, projection] = projectHosts(
+      { ...PLACED, foreman: { ...foreman, operators } },
+      FACTORY_ID,
+      RELEASE,
+    );
+    if (other === undefined || projection === undefined) throw new Error("expected projections");
+    expect(foremanConfigurationOf(other)).toEqual({ kind: "absent" });
+    const configured = foremanConfigurationOf(projection);
+    if (configured.kind !== "configured") throw new Error("expected a configuration");
+    expect(configured.configuration.operators).toEqual(operators);
+    expect(parseForemanConfiguration(foremanConfigurationText(configured.configuration))).toEqual({
+      ok: true,
+      document: configured.configuration,
+    });
+    const [, unnamed] = projectHosts(PLACED, FACTORY_ID, RELEASE);
+    const before = unnamed && foremanConfigurationOf(unnamed);
+    if (before?.kind !== "configured") throw new Error("expected a configuration");
+    const { operators: _, ...rest } = configured.configuration;
     expect(rest).toEqual(before.configuration);
   });
 

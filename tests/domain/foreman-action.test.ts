@@ -1,17 +1,21 @@
 /**
  * The foreman's action log's line (`docs/specs/foreman.md` §The action log): one JSON line per
- * acting tool's call, refused ones included, its fields in order, any text only as its length and
- * SHA-256, never the text itself, and read back exactly. Pure: the SHA-256 is given.
+ * tool call, reads included, refused and failed ones too, with the caller's identity and role, its
+ * fields in order, any text only as its length and SHA-256, never the text itself, and read back
+ * exactly. Pure: the SHA-256 is given.
  */
 import { describe, expect, test } from "bun:test";
 import {
   ACTION_LOG_VERSION,
+  type ActingAction,
   type ForemanAction,
   foremanActionLine,
   parseForemanAction,
+  type ReadAction,
   textDigest,
   UNRECORDED_REASON,
 } from "../../src/domain/foreman-action";
+import { ACTING_TOOLS, READ_TOOLS } from "../../src/domain/foreman-role";
 
 const SECRET = "secret-ish";
 /** Each text's SHA-256, as `sha256sum` gives it: the domain is given the hash, never computes it. */
@@ -30,9 +34,10 @@ const AT = new Date(AT_TEXT);
 const IDENTITY = { kind: "tailnet", login: "operator@example.com" } as const;
 const AGENT = "0f7d2b1c-9a4e-4c1b-8d3e-2a6f5b7c8d9e";
 
-const sendPrompt = (text: string): ForemanAction => ({
+const sendPrompt = (text: string): ActingAction => ({
   at: AT,
   identity: IDENTITY,
+  role: "operator",
   tool: "send_prompt",
   target: "builder-1",
   agent: AGENT,
@@ -65,6 +70,7 @@ describe("a call's line (foreman §The action log)", () => {
       "protocol_version",
       "at",
       "identity",
+      "role",
       "tool",
       "target",
       "agent",
@@ -72,9 +78,10 @@ describe("a call's line (foreman §The action log)", () => {
       "text",
     ]);
     expect(JSON.parse(line)).toEqual({
-      protocol_version: ACTION_LOG_VERSION,
+      protocol_version: 2,
       at: AT_TEXT,
       identity: { kind: "tailnet", login: "operator@example.com" },
+      role: "operator",
       tool: "send_prompt",
       target: "builder-1",
       agent: AGENT,
@@ -90,7 +97,7 @@ describe("a call's line (foreman §The action log)", () => {
       reason: "the agent waits on a permission; answer it with answer_permission",
     };
     const document = JSON.parse(foremanActionLine(refused));
-    expect(Object.keys(document).slice(6)).toEqual(["outcome", "reason", "text"]);
+    expect(Object.keys(document).slice(7)).toEqual(["outcome", "reason", "text"]);
     expect(document.reason).toBe(
       "the agent waits on a permission; answer it with answer_permission",
     );
@@ -100,6 +107,7 @@ describe("a call's line (foreman §The action log)", () => {
     const stop: ForemanAction = {
       at: AT,
       identity: IDENTITY,
+      role: "operator",
       tool: "stop_agent",
       target: "builder-1",
       agent: AGENT,
@@ -110,6 +118,7 @@ describe("a call's line (foreman §The action log)", () => {
       "protocol_version",
       "at",
       "identity",
+      "role",
       "tool",
       "target",
       "agent",
@@ -122,6 +131,7 @@ describe("a call's line (foreman §The action log)", () => {
     const answer: ForemanAction = {
       at: AT,
       identity: IDENTITY,
+      role: "operator",
       tool: "answer_permission",
       target: "builder-1",
       agent: AGENT,
@@ -133,10 +143,10 @@ describe("a call's line (foreman §The action log)", () => {
     const line = foremanActionLine(answer);
     expect(line).not.toContain(SECRET);
     const document = JSON.parse(line);
-    expect(Object.keys(document).slice(7)).toEqual(["request", "decision", "message"]);
+    expect(Object.keys(document).slice(8)).toEqual(["request", "decision", "message"]);
     expect(document.message).toEqual({ length: 10, sha256: DIGESTS[SECRET] });
     const { message: _, ...allowed } = { ...answer, decision: "allow" as const };
-    expect(Object.keys(JSON.parse(foremanActionLine(allowed))).slice(7)).toEqual([
+    expect(Object.keys(JSON.parse(foremanActionLine(allowed))).slice(8)).toEqual([
       "request",
       "decision",
     ]);
@@ -164,6 +174,7 @@ describe("a call's line (foreman §The action log)", () => {
     const answer = {
       at: AT,
       identity: IDENTITY,
+      role: "operator",
       tool: "answer_permission",
       target: "builder-1",
       agent: AGENT,
@@ -198,6 +209,7 @@ describe("a call's line (foreman §The action log)", () => {
     const answer: ForemanAction = {
       at: AT,
       identity: IDENTITY,
+      role: "operator",
       tool: "answer_permission",
       target: "builder-1",
       agent: AGENT,
@@ -214,6 +226,7 @@ describe("a call's line (foreman §The action log)", () => {
     const line = foremanActionLine({
       at: AT,
       identity: IDENTITY,
+      role: "operator",
       tool: "answer_permission",
       target: "Builder 1; rm -rf",
       agent: pasted,
@@ -251,10 +264,139 @@ describe("a call's line (foreman §The action log)", () => {
   });
 });
 
+describe("a read's line (foreman §The action log)", () => {
+  const read = (tool: ReadAction["tool"]): ReadAction => ({
+    at: AT,
+    identity: { kind: "tailnet", login: "reader@example.com" },
+    role: "reader",
+    tool,
+    outcome: "done",
+  });
+
+  test.each([...READ_TOOLS])(
+    "%s's line: who, with what role, and how it ended, given nothing",
+    (tool) => {
+      const line = foremanActionLine(read(tool));
+      expect(JSON.parse(line)).toEqual({
+        protocol_version: 2,
+        at: AT_TEXT,
+        identity: { kind: "tailnet", login: "reader@example.com" },
+        role: "reader",
+        tool,
+        outcome: "done",
+      });
+      expect(Object.keys(JSON.parse(line))).toEqual([
+        "protocol_version",
+        "at",
+        "identity",
+        "role",
+        "tool",
+        "outcome",
+      ]);
+      expect(parseForemanAction(line)).toEqual({ ok: true, document: read(tool) });
+    },
+  );
+
+  test("a read that failed carries its reason, and reads back", () => {
+    const failed: ForemanAction = {
+      ...read("blocked_work"),
+      outcome: "failed",
+      reason: "the read could not be answered (EACCES)",
+    };
+    const line = foremanActionLine(failed);
+    expect(Object.keys(JSON.parse(line)).slice(5)).toEqual(["outcome", "reason"]);
+    expect(parseForemanAction(line)).toEqual({ ok: true, document: failed });
+  });
+
+  test("a read's line carries no target, agent or text, whatever its call was given", () => {
+    const smuggled = {
+      ...read("stuck_agents"),
+      target: "builder-1",
+      agent: AGENT,
+      text: textDigest(SECRET, sha256),
+      request: "permission-7",
+      decision: "allow",
+    } as unknown as ForemanAction;
+    expect(Object.keys(JSON.parse(foremanActionLine(smuggled)))).toEqual([
+      "protocol_version",
+      "at",
+      "identity",
+      "role",
+      "tool",
+      "outcome",
+    ]);
+  });
+
+  test.each([
+    ["refused", { outcome: "refused", reason: "no" }],
+    ["unknown", { outcome: "unknown", reason: "no" }],
+  ])("a read %s is invalid: a read is done or failed", (_, change) => {
+    const document = { ...JSON.parse(foremanActionLine(read("dispatch_status"))), ...change };
+    const parsed = parseForemanAction(JSON.stringify(document));
+    expect(parsed.ok).toBe(false);
+  });
+});
+
+describe("a caller's role on each line (foreman §The action log)", () => {
+  test("a reader's refused call of a tool that acts is written and reads back, its role reader", () => {
+    const refused: ForemanAction = {
+      ...sendPrompt(SECRET),
+      identity: { kind: "google_workspace", login: "reader@example.com" },
+      role: "reader",
+      outcome: "refused",
+      reason:
+        "the caller is a reader and may not act: only an operator, a tailnet login factory.json's foreman.operators names, acts",
+    };
+    const line = foremanActionLine(refused);
+    expect(JSON.parse(line).role).toBe("reader");
+    expect(parseForemanAction(line)).toEqual({ ok: true, document: refused });
+  });
+
+  test("every tool's line names it and reads back", () => {
+    expect(ACTION_LOG_VERSION).toBe(2);
+    const lines = [
+      ...READ_TOOLS.map(
+        (tool): ForemanAction => ({
+          at: AT,
+          identity: IDENTITY,
+          role: "operator",
+          tool,
+          outcome: "done",
+        }),
+      ),
+      sendPrompt(SECRET),
+      {
+        at: AT,
+        identity: IDENTITY,
+        role: "operator",
+        tool: "stop_agent",
+        target: "builder-1",
+        agent: AGENT,
+        outcome: "done",
+      } as ForemanAction,
+      {
+        at: AT,
+        identity: IDENTITY,
+        role: "operator",
+        tool: "answer_permission",
+        target: "builder-1",
+        agent: AGENT,
+        outcome: "done",
+        request: "permission-7",
+        decision: "allow",
+      } as ForemanAction,
+    ];
+    expect(lines.map(({ tool }) => tool)).toEqual([...READ_TOOLS, ...ACTING_TOOLS]);
+    for (const action of lines)
+      expect(parseForemanAction(foremanActionLine(action))).toEqual({ ok: true, document: action });
+  });
+});
+
 describe("reading a line back (foreman §The action log)", () => {
   const answer: ForemanAction = {
     at: AT,
     identity: IDENTITY,
+    role: "operator",
     tool: "answer_permission",
     target: "builder-1",
     agent: AGENT,
@@ -273,6 +415,7 @@ describe("reading a line back (foreman §The action log)", () => {
       {
         at: AT,
         identity: IDENTITY,
+        role: "operator",
         tool: "stop_agent",
         target: null,
         agent: null,
@@ -285,6 +428,7 @@ describe("reading a line back (foreman §The action log)", () => {
       {
         at: AT,
         identity: IDENTITY,
+        role: "operator",
         tool: "answer_permission",
         target: "builder-1",
         agent: AGENT,
@@ -309,6 +453,7 @@ describe("reading a line back (foreman §The action log)", () => {
       {
         at: AT,
         identity: { kind: "google_workspace", login: "two words" },
+        role: "reader",
         tool: "stop_agent",
         target: "Builder 1",
         agent: "an agent",
@@ -321,6 +466,7 @@ describe("reading a line back (foreman §The action log)", () => {
       {
         at: AT,
         identity: { kind: "tailnet", login: "" },
+        role: "operator",
         tool: "answer_permission",
         target: "",
         agent: "",
@@ -370,16 +516,18 @@ describe("reading a line back (foreman §The action log)", () => {
     },
   );
 
-  test("another version is refused before anything else is read", () => {
-    expect(parseForemanAction('{"protocol_version":2}')).toEqual({
+  test.each([1, 3])("version %d is refused before anything else is read", (version) => {
+    expect(parseForemanAction(`{"protocol_version":${version}}`)).toEqual({
       ok: false,
       kind: "unsupported_version",
-      version: 2,
+      version,
     });
   });
 
   test.each([
-    ["a tool that does not act", { tool: "dispatch_status" }, "tool is not a known state"],
+    ["a tool the foreman does not serve", { tool: "launch_agent" }, "tool is not a known state"],
+    ["a role the foreman does not give", { role: "approver" }, "role is not a known state"],
+    ["a line without a role", { role: undefined }, "role is not a known state"],
     ["an unknown identity kind", { identity: { kind: "github", login: "x" } }, "identity.kind"],
     [
       "a login that is not one",

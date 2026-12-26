@@ -56,7 +56,8 @@ Shipped in the release bundle and run only by the managed Terraform through the
   plans exactly what it did. The hosts' security group admits nothing else, and that only from
   the load balancer's group; one HTTPS listener on 443 with a pinned TLS policy, no port 80;
   the web ACL always associated, overriding to `count` only the common rule set's
-  `GenericRFI_QUERYARGUMENTS` and `GenericRFI_BODY` (an OAuth loopback `redirect_uri`); the idle
+  `GenericRFI_QUERYARGUMENTS` and `GenericRFI_BODY` (an OAuth loopback `redirect_uri`), its
+  per-source rate limit on `/oauth/` paths (100 in 5 minutes) before every path's (1000); the idle
   timeout `FOREMAN_ENDPOINT_IDLE_TIMEOUT_S`, below the foreman's keep-alive. `guardrails.test.ts` and `just terraform-check` assert each
   (`docs/specs/provisioning.md` §A public foreman's front door). The foreman's public port is
   the root's `local.foreman_public_port`, `FOREMAN_PUBLIC_PORT`'s value.

@@ -69,7 +69,7 @@ function instance(overrides: Record<string, unknown> = {}): FactoryInstance {
 /** This release's Terraform tree, as the CLI materializes it. */
 const TERRAFORM = "/cache/releases/0.1.0/terraform";
 const PUBLIC_EXAMPLE = JSON.parse(await Bun.file("examples/factory-public-foreman.json").text());
-const DOMAIN = "foreman.clientco.example";
+const DOMAIN = "foreman.example.org";
 const TARGET = "example-foreman-1234567890.us-east-1.elb.amazonaws.com";
 
 /** The two-host factory with its foreman public, as `examples/factory-public-foreman.json`. */
@@ -197,6 +197,7 @@ describe("factory status", () => {
         { key: K2, state: "readable" },
       ],
       tick: DORMANT_TICK,
+      operators: [],
     });
   });
 
@@ -688,6 +689,7 @@ describe("factory status", () => {
       reason: "its host was not inspected: Offline in the tailnet",
       targets: null,
       tick: null,
+      operators: [],
     });
     const stopped = world({
       inventory: {
@@ -712,6 +714,24 @@ describe("factory status", () => {
     );
     for (const { transport } of [offline, stopped, releaseless])
       expect(transport.calls.some(({ command }) => command.includes("foreman"))).toBe(false);
+  });
+
+  test("the foreman's operators are factory.json's, whether or not its host was reached, never judged", async () => {
+    const operators = ["alice@example.com", "Bob@github"];
+    const named = instance({ foreman: { ...EXAMPLE.foreman, operators } });
+    const { deps } = world();
+    const { report: result } = await report(deps, named);
+    expect(result.foreman?.operators).toEqual(operators);
+    expect(result.status).toBe("ready");
+    const offline = world({ view: peers(peer(B1, { online: false }), peer(B2)) });
+    expect((await report(offline.deps, named)).report.foreman).toMatchObject({
+      state: "unknown",
+      operators,
+    });
+    // None named: nobody acts through the foreman, and the report is still ready.
+    const { report: unnamed } = await report(world().deps);
+    expect(unnamed.foreman?.operators).toEqual([]);
+    expect(unnamed.status).toBe("ready");
   });
 
   test("a foreman inspection that cannot be had is unknown, in fffactory's words", async () => {

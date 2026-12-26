@@ -365,6 +365,7 @@ describe("fffactory status executable", () => {
         },
         timer: { enabled: true, active: "active", next: "2026-12-13T10:15:42.000Z" },
       },
+      operators: [],
     });
     expect(await readFile(join(tools.log, "known_hosts"), "utf8")).toBe(`${WORKER} ${HOST_KEY}\n`);
     const env = await readFile(join(tools.log, "env"), "utf8");

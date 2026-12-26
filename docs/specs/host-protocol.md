@@ -551,6 +551,13 @@ malformed, a certificate among it (`foreman.public is missing or malformed`),
 or out of order. Without it the projection is byte for byte what it was before
 public foremen, so a factory without `foreman.public` changes in no
 projection's digest, and declaring it changes the foreman's host's alone.
+Its `operators`, after `public` and only while factory.json names
+`foreman.operators`, is that list as declared, in its order; the worker reads
+it by factory.json's own rule (`readOperators`) and refuses it empty, with an
+entry that is not a login, or naming one twice without case
+(`foreman.operators is missing or malformed`), never quoting a login. Without
+it the projection is byte for byte what it was before operators, and naming
+them changes the foreman's host's digest alone.
 Its `dispatch` is factory.json's `foreman.dispatch` as declared, its fields
 in factory.json's order (`canonicalDispatchSettings`), `{}` when it declares
 none, never defaulted; the worker reads it by factory.json's own rule
@@ -596,8 +603,8 @@ control-plane plan digests only that part
 inspect` reports its digest apart from the file's, so adding, changing or
 removing a credential reference, turning the log archive on or off, adding,
 removing or changing a host the foreman reads, changing the foreman's
-dispatch settings or its public settings, or placing a repository elsewhere,
-plans no Paseo change.
+dispatch settings, its public settings or its operators, or placing a
+repository elsewhere, plans no Paseo change.
 `status` still compares the whole file's digest: a changed reference, the
 archive turned on or off, or a host added or removed, the foreman's dispatch
 settings changed or a placement changed (which changes the foreman's host's
@@ -901,7 +908,8 @@ With `foreman` in the projection, in order:
 1. `/etc/fffactory/foreman.json` (`FOREMAN_CONFIGURATION`): the foreman's
    configuration ([foreman §Its configuration](foreman.md#its-configuration)),
    from the projection alone (`foremanConfigurationOf`): its `factory_id` and
-   `host_key`, `foreman.public` when the projection carries it,
+   `host_key`, `foreman.public` and `foreman.operators` when the projection
+   carries them,
    `foreman.dispatch` as the projection carries it,
    `foreman.repositories` and `foreman.targets`, written by
    `foremanConfigurationText`, one final newline. It is made only as the
@@ -1098,7 +1106,8 @@ by the foreman's own parser, none on another host and none from targets the
 foreman could not read, nor from a target naming a repository not carried or
 one carried twice, nor from a public identity without its client secret's
 reference, and carries a public foreman's settings as told, its certificate
-never; `tests/host/foreman-step.test.ts`
+never, and the foreman's operators as told, the configuration without them
+what it was; `tests/host/foreman-step.test.ts`
 runs the step over a worker in a temporary directory with a scripted
 `systemctl`, `tailscale` and `curl` (installing, the tick's units written and
 the timer never named to systemd, a changed interval rewriting the timer, no
@@ -2028,7 +2037,10 @@ target, every placed repository once in `repositories[]`'s order, a host added
 or a placement changed changing the foreman's host's projection alone and never
 its control-plane part, each malformed target, repository or placement refused
 without quoting a value; a public foreman's settings there alone, its certificate
-never, and every host's digest of a factory without one pinned), and
+never, and every host's digest of a factory without one pinned; the foreman's
+operators there alone, after the public settings, malformed or repeated ones
+refused without quoting a login, naming them changing the foreman's host's
+digest alone), and
 `tests/application/plan-control-plane.test.ts` a host added or removed, or a
 placement changed, planning no Paseo change.
 So is `tests/host/fixtures/projection-public-foreman.json`, the same foreman's
@@ -2125,4 +2137,5 @@ foreman's tick alone since
 collect` by [#121](https://github.com/yaunder/fffactory/issues/121); the
 projection's `foreman` by [#195](https://github.com/yaunder/fffactory/issues/195),
 its dispatch settings and the `foreman` step by
-[#199](https://github.com/yaunder/fffactory/issues/199).
+[#199](https://github.com/yaunder/fffactory/issues/199); its `operators` by
+[#252](https://github.com/yaunder/fffactory/issues/252).

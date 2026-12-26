@@ -183,12 +183,12 @@ export type ForemanInstallation =
   | { readonly kind: "unconfigurable"; readonly reason: string };
 
 /**
- * The foreman's configuration for the projection's host: its placement, its public settings while
- * it has them, its dispatch settings, the repositories placed and its targets, exactly as the
- * projection tells it; absent without the projection's `foreman`. Only one the foreman itself would
- * read back (`parseForemanConfiguration`) is made: a target without lanes, whose slots the foreman
- * could not show, makes none, and nor does a public identity without its client secret's
- * reference, with which the foreman could sign no one in.
+ * The foreman's configuration for the projection's host: its placement, its public settings and
+ * its operators while it has them, its dispatch settings, the repositories placed and its targets,
+ * exactly as the projection tells it; absent without the projection's `foreman`. Only one the
+ * foreman itself would read back (`parseForemanConfiguration`) is made: a target without lanes,
+ * whose slots the foreman could not show, makes none, and nor does a public identity without its
+ * client secret's reference, with which the foreman could sign no one in.
  */
 export function foremanConfigurationOf(
   projection: Pick<HostProjection, "factory_id" | "host_key" | "foreman">,
@@ -210,6 +210,7 @@ export function foremanConfigurationOf(
     factory_id: projection.factory_id,
     host_key: projection.host_key,
     ...(settings === undefined ? {} : { public: settings }),
+    ...(foreman.operators === undefined ? {} : { operators: foreman.operators }),
     dispatch: foreman.dispatch,
     repositories: foreman.repositories,
     targets,
